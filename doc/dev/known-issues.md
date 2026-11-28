@@ -115,6 +115,16 @@ planned work stays in `todo.md`.
   the first lines, and again when lines come after the pane went, with
   completion opening its popup through it; tested in a host test that
   looks at every frame the daemon could send (`!holds_frames()`).
+- **The last history line can miss the disk when the session is killed
+  at once.** Found on 2026-11-28: `history.add` in
+  `crates/temzdf-script/runtime/history.ts` writes to `storage.local`
+  after the line runs, asynchronously (a storage task, then the
+  session's storage worker in `crates/temzdf-server/src/session/storage.rs`).
+  A session killed within milliseconds of `<CR>` can lose that line; a
+  line typed just before `<C-b>q` or `temzdf kill-session` was seen to
+  reach the file. Left as is with the user (Vim loses its history to a
+  kill too). A fix: the session waits for the storage worker's queue
+  before it ends.
 
 ## GUI client
 
