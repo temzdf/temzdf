@@ -23,19 +23,18 @@ import { scenario } from "../../scripts/e2e/scenario.ts";
 
 export default scenario(
   {
-    command: [
+    command: (files) => [
       "target/debug/temzdf",
       "--config",
       "tests/e2e/configs/markdown.ts",
       "-s",
       "e2e-md",
-      "target/e2e-markdown/sample.md",
+      `${files}/sample.md`,
     ],
     shellAfter: true,
-    prepare(fs) {
-      fs.mkdir("target/e2e-markdown");
-      fs.copy("tests/fixtures/sample.md", "target/e2e-markdown/sample.md");
-      fs.copy("tests/fixtures/sample-figure.svg", "target/e2e-markdown/sample-figure.svg");
+    prepare(fs, files) {
+      fs.copy("tests/fixtures/sample.md", `${files}/sample.md`);
+      fs.copy("tests/fixtures/sample-figure.svg", `${files}/sample-figure.svg`);
     },
   },
   async (_t, { pause, expect, keys, dragto, type, run, mark, waitChange, waitStill }) => {

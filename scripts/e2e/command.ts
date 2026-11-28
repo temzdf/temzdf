@@ -5,6 +5,8 @@
 // path for both a scenario module's command and `SCENARIO -- COMMAND`: the
 // module's is turned into the same argument list first (`commandLine`).
 
+import path from "node:path";
+
 /** Quotes a word for POSIX sh (single quotes; nothing is special inside). */
 export function shQuote(word: string): string {
   if (/^[A-Za-z0-9_@%+=:,./-]+$/.test(word)) return word;
@@ -117,8 +119,9 @@ export function isSession(term: string, argv: readonly string[]): boolean {
 
 /** What a scenario module declares as its command. */
 export interface CommandSpec {
-  /** The program and its arguments. */
-  command: string[];
+  /** The program and its arguments; a function of the run's directory for
+   * its files ({@link runFiles}) when they name some there. */
+  command: string[] | ((files: string) => string[]);
   /** Variables for the command (inside `sh -c` when a shell follows); a
    * function of the run's OUTDIR when one names a file there. */
   env?: Record<string, string> | ((outdir: string) => Record<string, string>);
@@ -128,8 +131,17 @@ export interface CommandSpec {
   outerEnv?: Record<string, string>;
 }
 
+/** The directory where a run with OUTDIR keeps the files its scenario
+ * makes (OUTDIR/files, relative to the repository's root, where the
+ * commands run): runs of a scenario at once (scripts/e2e-all.sh -j, one
+ * per terminal) each have their own. */
+export function runFiles(outdir: string): string {
+  return path.join(path.relative(process.cwd(), outdir) || ".", "files");
+}
+
 /** A module's command as the argument list scripts/e2e.sh was given. */
 export function commandLine(spec: CommandSpec, outdir = ""): string[] {
+  const command = typeof spec.command === "function" ? spec.command(runFiles(outdir)) : spec.command;
   const vars = typeof spec.env === "function" ? spec.env(outdir) : (spec.env ?? {});
   const env = Object.entries(vars).map(([k, v]) => `${k}=${v}`);
   const outer = Object.entries(spec.outerEnv ?? {}).map(([k, v]) => `${k}=${v}`);
@@ -137,7 +149,7 @@ export function commandLine(spec: CommandSpec, outdir = ""): string[] {
   if (spec.shellAfter) {
     // An assignment's name stays bare (quoted it would be a command).
     const assignments = Object.entries(vars).map(([k, v]) => `${k}=${shQuote(v)}`);
-    line = ["sh", "-c", `${[...assignments, ...spec.command.map(shQuote)].join(" ")}; exec sh`];
-  } else line = env.length > 0 ? ["env", ...env, ...spec.command] : [...spec.command];
+    line = ["sh", "-c", `${[...assignments, ...command.map(shQuote)].join(" ")}; exec sh`];
+  } else line = env.length > 0 ? ["env", ...env, ...command] : [...command];
   return outer.length > 0 ? ["env", ...outer, ...line] : line;
 }

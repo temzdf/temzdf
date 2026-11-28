@@ -18,7 +18,7 @@ import { scenario } from "../../scripts/e2e/scenario.ts";
 import { session } from "./lib/commands.ts";
 
 export default scenario(
-  { ...session("e2e-f"), prepare: (fs) => fs.mkdir("target/e2e-floats") },
+  session("e2e-f"),
   async (_t, { magick, outdir, type, pause, run, keys, expect, down, move, up }) => {
     await magick(["-size", "300x300", "gradient:red-blue", `${outdir}/img.png`]);
     await type(

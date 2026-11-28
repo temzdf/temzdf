@@ -16,6 +16,7 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
+import { runFiles } from "./command.ts";
 import * as judge from "./judge.ts";
 import { magick } from "./magick.ts";
 import type { Display, Term } from "./options.ts";
@@ -25,6 +26,9 @@ import { type Geometry, type Run, Skip } from "./run.ts";
 export interface Helpers {
   /** Where screenshots and logs go (absolute). */
   readonly outdir: string;
+  /** Where the run keeps the files the scenario makes (`runFiles`:
+   * OUTDIR/files, relative to the repository's root). */
+  readonly files: string;
   readonly term: Term;
   readonly display: Display;
   /** The terminal's (or the GUI's) process. */
@@ -175,6 +179,9 @@ export function helpers(r: Run): Helpers {
   const live = () => r.signal.throwIfAborted();
   return {
     outdir: r.outdir,
+    get files() {
+      return runFiles(r.outdir);
+    },
     term: r.opts.term,
     display: r.opts.display,
     termPid: r.termPid,

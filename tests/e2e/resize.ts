@@ -11,25 +11,22 @@
 import { scenario } from "../../scripts/e2e/scenario.ts";
 import { session } from "./lib/commands.ts";
 
-export default scenario(
-  { ...session("e2e-r"), prepare: (fs) => fs.mkdir("target/e2e-resize") },
-  async (_t, { keys, pause, down, move, up, type, expect, run }) => {
-    await keys("ctrl+b", "percent");
-    await pause(1);
-    // The border is column 44 (x 440-449).
-    await down(445, 200);
-    await move(500, 200);
-    await move(605, 200);
-    await pause(0.3);
-    await up();
-    await pause(0.5);
-    await type("clear; stty size\n");
-    await pause(1);
-    await expect("dragged");
-    await keys("ctrl+b", "5", "greater", "Escape");
-    await type("clear; stty size\n");
-    await pause(1);
-    await expect("keys");
-    await run(["target/debug/temzdf", "kill-session", "e2e-r"]);
-  },
-);
+export default scenario(session("e2e-r"), async (_t, { keys, pause, down, move, up, type, expect, run }) => {
+  await keys("ctrl+b", "percent");
+  await pause(1);
+  // The border is column 44 (x 440-449).
+  await down(445, 200);
+  await move(500, 200);
+  await move(605, 200);
+  await pause(0.3);
+  await up();
+  await pause(0.5);
+  await type("clear; stty size\n");
+  await pause(1);
+  await expect("dragged");
+  await keys("ctrl+b", "5", "greater", "Escape");
+  await type("clear; stty size\n");
+  await pause(1);
+  await expect("keys");
+  await run(["target/debug/temzdf", "kill-session", "e2e-r"]);
+});

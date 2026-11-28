@@ -21,7 +21,7 @@ import { scenario } from "../../scripts/e2e/scenario.ts";
 import { session } from "./lib/commands.ts";
 
 export default scenario(
-  { ...session("e2e-term"), prepare: (fs) => fs.mkdir("target/e2e-terminal") },
+  session("e2e-term"),
   async (_t, { pause, type, expect, keys, shot, check, screenContains, run, drawLines, screenRestored }) => {
     await pause(1);
     await type(

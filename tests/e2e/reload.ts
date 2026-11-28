@@ -14,17 +14,15 @@
 import { scenario } from "../../scripts/e2e/scenario.ts";
 import { pdf } from "./lib/commands.ts";
 
-const doc = "target/e2e-reload/doc.pdf";
-
 export default scenario(
   {
-    ...pdf(doc),
-    prepare(fs) {
-      fs.mkdir("target/e2e-reload");
-      fs.copy("target/fixtures/sample.pdf", doc);
+    ...pdf((files) => `${files}/doc.pdf`),
+    prepare(fs, files) {
+      fs.copy("target/fixtures/sample.pdf", `${files}/doc.pdf`);
     },
   },
-  async (_t, { keys, pause, expect, fs, shot, check, sameScreen, screenContains }) => {
+  async (_t, { keys, pause, expect, fs, shot, check, sameScreen, screenContains, files }) => {
+    const doc = `${files}/doc.pdf`;
     await keys("2", "shift+g");
     await pause(1.2);
     await expect("before", "2G");
@@ -33,8 +31,8 @@ export default scenario(
     await shot("truncated");
     await check("truncated", () => sameScreen("truncated", "before"));
     await check("reloading", () => screenContains("reloading…"));
-    fs.copy("target/fixtures/sample-short.pdf", "target/e2e-reload/.doc.pdf.tmp");
-    fs.rename("target/e2e-reload/.doc.pdf.tmp", doc);
+    fs.copy("target/fixtures/sample-short.pdf", `${files}/.doc.pdf.tmp`);
+    fs.rename(`${files}/.doc.pdf.tmp`, doc);
     await pause(1.5);
     await expect("short", "2G");
     fs.remove(doc);

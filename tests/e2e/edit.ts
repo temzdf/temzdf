@@ -18,21 +18,20 @@ import { scenario } from "../../scripts/e2e/scenario.ts";
 
 export default scenario(
   {
-    command: [
+    command: (files) => [
       "target/debug/temzdf",
       "--config",
       "tests/e2e/configs/notepad.ts",
       "-s",
       "e2e-ed",
-      "target/e2e-edit/notes.txt",
+      `${files}/notes.txt`,
     ],
     shellAfter: true,
-    prepare(fs) {
-      fs.mkdir("target/e2e-edit");
-      fs.write("target/e2e-edit/notes.txt", "hello world\n数式 wide\n\tindented\n");
+    prepare(fs, files) {
+      fs.write(`${files}/notes.txt`, "hello world\n数式 wide\n\tindented\n");
     },
   },
-  async (_t, { pause, expect, type, keys, check, fs, run }) => {
+  async (_t, { pause, expect, type, keys, check, fs, run, files }) => {
     await pause(1);
     await expect("start");
     await type(">> ");
@@ -47,7 +46,7 @@ export default scenario(
     await keys("ctrl+s");
     await pause(0.5);
     await expect("written");
-    await check("saved", () => fs.read("target/e2e-edit/notes.txt") === ">> hello there\n数式 wide\n\tindented\n");
+    await check("saved", () => fs.read(`${files}/notes.txt`) === ">> hello there\n数式 wide\n\tindented\n");
     await run(["target/debug/temzdf", "kill-session", "e2e-ed"]);
     await pause(0.5);
   },

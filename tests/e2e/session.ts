@@ -19,9 +19,8 @@ export default scenario(
   {
     command: ["target/debug/temzdf", "--clean", "-s", "e2e", "target/fixtures/sample.pdf"],
     shellAfter: true,
-    prepare: (fs) => fs.mkdir("target/e2e-session"),
   },
-  async (_t, { pause, keys, expect, shot, check, screenContains, type, fs, run, drawLines, screenRestored }) => {
+  async (_t, { pause, keys, expect, shot, check, screenContains, type, fs, run, drawLines, screenRestored, files }) => {
     await pause(1);
     await keys("ctrl+b", "percent");
     await pause(1.5);
@@ -32,10 +31,9 @@ export default scenario(
     await pause(1);
     await shot("detached");
     await check("detached-text", () => screenContains("[detached from session e2e]"));
-    fs.remove("target/e2e-session/ls.txt");
-    await type("target/debug/temzdf ls > target/e2e-session/ls.txt; target/debug/temzdf attach e2e\n");
+    await type(`target/debug/temzdf ls > ${files}/ls.txt; target/debug/temzdf attach e2e\n`);
     await pause(2.5);
-    await check("ls", () => /^e2e .*detached/m.test(fs.read("target/e2e-session/ls.txt")));
+    await check("ls", () => /^e2e .*detached/m.test(fs.read(`${files}/ls.txt`)));
     await expect("reattached");
     await run(["target/debug/temzdf", "action", "-s", "e2e", "new-pane", "target/fixtures/sample-short.pdf"]);
     await pause(2);

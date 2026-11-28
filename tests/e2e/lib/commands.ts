@@ -8,10 +8,15 @@ const shell = { SHELL: "/bin/sh", PS1: "$ " };
 
 /** The viewer on a PDF, and a shell after it: there the harness has the
  * terminal draw the cells of each expect, to compare with its screen
- * during the run. */
-export function pdf(file = "target/fixtures/sample.pdf", outerEnv?: Record<string, string>): CommandSpec {
+ * during the run. FILE may be a function of the run's directory for its
+ * files (`runFiles`). */
+export function pdf(
+  file: string | ((files: string) => string) = "target/fixtures/sample.pdf",
+  outerEnv?: Record<string, string>,
+): CommandSpec {
+  const viewer = (f: string) => ["target/debug/temzdf", "standalone", "pdf", "--clean", f];
   return {
-    command: ["target/debug/temzdf", "standalone", "pdf", "--clean", file],
+    command: typeof file === "function" ? (files) => viewer(file(files)) : viewer(file),
     env: shell,
     shellAfter: true,
     outerEnv,

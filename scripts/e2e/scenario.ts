@@ -8,17 +8,19 @@
 // and a line of OUTDIR/expect.txt as scripts/e2e.sh wrote it. Imported
 // anywhere else, it only returns the definition.
 
-import { writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { type TestContext, test } from "node:test";
-import { type CommandSpec, commandLine } from "./command.ts";
+import { type CommandSpec, commandLine, runFiles } from "./command.ts";
 import { type Helpers, helpers } from "./helpers.ts";
 import { drawReferences } from "./judge.ts";
 import { type Options, received, type Term } from "./options.ts";
 import { Run, StartError } from "./run.ts";
 
 export interface ScenarioDef extends CommandSpec {
-  /** Files to set up before the run (relative to the repository's root). */
-  prepare?: (fs: Helpers["fs"]) => void | Promise<void>;
+  /** Files to set up before the run (relative to the repository's root),
+   * those the scenario changes in FILES, the run's own directory
+   * ({@link runFiles}, made empty before). */
+  prepare?: (fs: Helpers["fs"], files: string) => void | Promise<void>;
   /** The window's size, when not 900x600 (`-s`). */
   size?: { width: number; height: number };
   /** Japanese input (`-I`). */
@@ -85,7 +87,10 @@ async function runScenario(t: TestContext, o: Options, def: ScenarioDef, body: B
     });
   };
   try {
-    await def.prepare?.(helpers(r).fs);
+    const files = runFiles(o.outdir);
+    rmSync(files, { recursive: true, force: true });
+    mkdirSync(files, { recursive: true });
+    await def.prepare?.(helpers(r).fs, files);
     await r.start();
     // The recorded times start here (the first screen is up).
     r.rec.startEvents();

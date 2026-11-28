@@ -14,7 +14,7 @@ import { scenario } from "../../scripts/e2e/scenario.ts";
 import { session } from "./lib/commands.ts";
 
 export default scenario(
-  { ...session("e2e-x"), prepare: (fs) => fs.mkdir("target/e2e-term-extras") },
+  session("e2e-x"),
   async (
     _t,
     { magick, outdir, keys, pause, type, expect, down, move, up, wheel, run, mark, waitChange, waitStill },

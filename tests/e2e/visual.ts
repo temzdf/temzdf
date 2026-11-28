@@ -9,7 +9,7 @@ import { scenario } from "../../scripts/e2e/scenario.ts";
 import { session } from "./lib/commands.ts";
 
 export default scenario(
-  { ...session("e2e-v"), prepare: (fs) => fs.mkdir("target/e2e-visual") },
+  session("e2e-v"),
   async (_t, { pause, type, keys, clipboard, fs, outdir, check, shot, screenContains, run }) => {
     /** The clipboard into OUTDIR/NAME.txt (empty when it cannot be read). */
     const save = async (name: string) => {

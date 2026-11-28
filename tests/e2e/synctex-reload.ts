@@ -12,11 +12,9 @@
 import { scenario } from "../../scripts/e2e/scenario.ts";
 import { lineOf } from "./lib/commands.ts";
 
-const dir = "target/e2e-sync-reload";
-
 export default scenario(
   {
-    command: [
+    command: (dir) => [
       "target/debug/temzdf",
       "standalone",
       "pdf",
@@ -25,13 +23,12 @@ export default scenario(
       `${dir}/sample.pdf`,
     ],
     shellAfter: true,
-    prepare(fs) {
-      fs.mkdir(dir);
+    prepare(fs, dir) {
       fs.copy("target/fixtures/sample.pdf", `${dir}/sample.pdf`);
       fs.copy("target/fixtures/sample.synctex.gz", `${dir}/sample.synctex.gz`);
     },
   },
-  async (_t, { fs, pause, forward, keys, check, expect }) => {
+  async (_t, { fs, pause, forward, keys, check, expect, files: dir }) => {
     const line = lineOf(fs.read("tests/fixtures/sample-insert.tex"), /^This document exercises/);
     await pause(1);
     // A first forward search loads the old SyncTeX data into the viewer.
