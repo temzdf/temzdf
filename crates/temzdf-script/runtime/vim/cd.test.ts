@@ -148,3 +148,17 @@ test("after :cd, :e, :sp, :tabnew and :w take relative names from it", async (as
   assert.equal(path(), join(d, "four.txt"));
   assert.equal(dirname(path()), d);
 });
+
+test(":sp FILE takes the name from the pane's own directory", async (assert, t) => {
+  const root = await tree("d");
+  const d = join(root, "d");
+  t.run(() => {
+    const b = t.action.newBuffer({ path: join(d, "one.txt"), text: "one\n" });
+    t.action.write({ buffer: b });
+    t.action.setVar("buffer", "forceDelete", true, b);
+    t.action.deleteBuffer(b);
+  });
+  assert.deepEqual(await ex(t, `lcd ${d}`, "sp one.txt"), []);
+  t.after(() => t.action.closePane());
+  assert.equal(t.action.text.info().path, join(d, "one.txt"));
+});

@@ -72,8 +72,10 @@ function workPanes(): ReturnType<typeof action.panes> {
  * file `file` (o.splitbelow and o.splitright say where). */
 function splitPane(vertical: boolean, buffer: number, file: string): void {
   const side = vertical ? (o.splitright ? "right" : "left") : o.splitbelow ? "bottom" : "top";
+  // From this pane's directory: the new one gets its copy only later.
+  const path = file === "" ? "" : pwd.resolve(file);
   const pane = action.split({ side, buffer });
-  if (!isNullish(pane) && file !== "") action.openFile(pwd.resolve(file), { pane });
+  if (!isNullish(pane) && path !== "") action.openFile(path, { pane });
 }
 
 /** The focused pane's buffer (in any kind of pane). */
@@ -664,7 +666,8 @@ export function exCommands(add: Define["command"]): void {
  * the directory in effect becomes `scope`'s; once that worked, the scopes
  * inside it are forgotten (`:cd` the tab page's and the pane's, `:tcd` the
  * pane's). A failure changes nothing and shows why. Keys typed meanwhile
- * wait (`:cd x | e y` reads y in x). */
+ * wait for it, but not the rest of the command line: `:cd x | e y` reads
+ * y where it was before (the check is asynchronous). */
 function chdir(scope: PwdScope, arg: string): void {
   const dir = arg === "" ? stdpath("home") : pwd.resolve(arg);
   if (dir === undefined) throw new Error("E472: Command failed (no home directory)");
