@@ -367,7 +367,7 @@ pub fn utf8(p: &Path) -> Result<String> {
 
 /// Where logs go: `$TEMZDF_LOG_DIR`, else the state directory.
 pub fn log_dir() -> Option<PathBuf> {
-    std::env::var_os("TEMZDF_LOG_DIR").filter(|d| !d.is_empty()).map(PathBuf::from).or_else(state_dir)
+    proto::log_dir()
 }
 
 /// Where the viewer's (or a client's) own output goes while it runs:

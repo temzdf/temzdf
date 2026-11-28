@@ -832,6 +832,22 @@ was (2026-10-26). They keep the numbers of the first list (1-7 became
     it loads) are refused. The first version checks what the API shows;
     the screen stays with `crates/temzdf/tests/tui.rs`.
 
+32. *Decided (2026-11-28)*: **the session server never changes its
+    working directory**, so it is where the session was started for the
+    session's life, and scripts get it as `startDir` (the `temzdf`
+    module), with `stdpath(kind)` for temzdf's standard directories
+    (Neovim's `stdpath()`). The guest has no environment and no working
+    directory of its own: the server sends both in `ToHost::Load`
+    (`HostEnv`, found when the first host starts and sent again unchanged
+    to the hosts a reload starts; `host_env` in
+    `crates/temzdf-server/src/session/script.rs`, the directories from
+    `temzdf_protocol::StdDirs`, which `config_dir`, `state_dir` and
+    `log_dir` read too). Paths from clients are made absolute where they
+    are typed, programs get theirs with `current_dir`, and the scripts'
+    own working directories (`:cd`, `:tcd`, `:lcd`) are variables
+    (`doc/design/working-directories.md`), never the process's: one
+    process serves every client and pane.
+
 ## Prior art: modes and keys in tmux and zellij
 
 Read from the sources (tmux `acee541`, zellij 0.45.1 `efd8fd5`, 2026-10-26),

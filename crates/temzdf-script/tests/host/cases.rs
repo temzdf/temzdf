@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use temzdf_protocol::Stream;
 use temzdf_protocol::script::{
-    Code, CodeResult, CodeStep, FromHost, HostOp, PathStyle, Printed, ScriptValue, ToHost, Token,
+    Code, CodeResult, CodeStep, FromHost, HostEnv, HostOp, PathStyle, Printed, ScriptValue, StdPaths, ToHost, Token,
 };
 
 pub(crate) struct Session {
@@ -64,7 +64,7 @@ impl Session {
     fn load_as(&mut self, file: &str, paths: PathStyle) {
         let config = Some(self.dir.join(file));
         let commands = command_names().into_iter().collect();
-        self.send(ToHost::Load { config, commands, paths });
+        self.send(ToHost::Load { config, commands, paths, env: test_env() });
     }
 
     /// Answer requests with `null` until the host sends something else.
@@ -738,6 +738,36 @@ fn a_configuration_linked_to_an_absolute_path_loads_with_its_imports() {
     let mut log = Vec::new();
     ready_ok(s.serve(&mut log));
     assert_eq!(log, ["load message(linked)"]);
+}
+
+/// Where the fake session says it is (`ToHost::Load`'s `env`).
+fn test_env() -> HostEnv {
+    HostEnv {
+        start_dir: "/start".into(),
+        stdpath: StdPaths {
+            config: Some("/c/temzdf".into()),
+            state: Some("/s/temzdf".into()),
+            home: Some("/home/me".into()),
+            ..StdPaths::default()
+        },
+    }
+}
+
+/// `startDir` and `stdpath()` are what the session sent with `Load`.
+#[test]
+fn start_dir_and_stdpath_come_from_the_session() {
+    let config = r#"import { action, startDir, stdpath } from "temzdf";
+import * as temzdf from "temzdf";
+action.message(`${startDir} ${temzdf.startDir} ${stdpath("config")} ${stdpath("state")} ${stdpath("home")} ${stdpath("cache")}`);
+try { stdpath("runtime" as never); } catch (e) { action.message(String(e)); }
+"#;
+    let mut s = Session::start(&[("config.ts", config)]);
+    s.load("config.ts");
+    let mut log = Vec::new();
+    ready_ok(s.serve(&mut log));
+    assert_eq!(log.len(), 2, "{log:?}");
+    assert_eq!(log[0], "load message(/start /start /c/temzdf /s/temzdf /home/me undefined)");
+    assert!(log[1].starts_with("load message(TypeError: stdpath"), "{log:?}");
 }
 
 /// The session names its style; temzdf/path follows it (the configuration

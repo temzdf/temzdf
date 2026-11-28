@@ -267,15 +267,87 @@ pub fn ms(d: Duration) -> f64 {
 /// when neither variable is set.
 /// On Windows `$XDG_STATE_HOME/temzdf`, else `%LOCALAPPDATA%\temzdf\state`.
 pub fn state_dir() -> Option<PathBuf> {
-    let xdg = std::env::var_os("XDG_STATE_HOME");
-    if cfg!(windows) {
-        return windows_state_dir(xdg, std::env::var_os("LOCALAPPDATA"));
+    StdDirs::of(&env_var, cfg!(windows)).state
+}
+
+/// Where logs go: `$TEMZDF_LOG_DIR`, else the state directory.
+pub fn log_dir() -> Option<PathBuf> {
+    StdDirs::of(&env_var, cfg!(windows)).log
+}
+
+/// The configuration's directory: `$XDG_CONFIG_HOME/temzdf` (falling back
+/// to `~/.config/temzdf`). A relative `$XDG_CONFIG_HOME` is ignored, as the
+/// XDG specification says (the script host reads absolute paths only).
+pub fn config_dir() -> Option<PathBuf> {
+    StdDirs::of(&env_var, cfg!(windows)).config
+}
+
+fn env_var(name: &str) -> Option<OsString> {
+    std::env::var_os(name)
+}
+
+/// temzdf's standard directories, as scripts' `stdpath()` gives them
+/// (Neovim's `stdpath()`): where they are, whether or not they exist.
+/// `None` where the environment does not say.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StdDirs {
+    /// [`config_dir`].
+    pub config: Option<PathBuf>,
+    /// [`state_dir`].
+    pub state: Option<PathBuf>,
+    /// [`log_dir`].
+    pub log: Option<PathBuf>,
+    /// `$XDG_CACHE_HOME/temzdf`, else `~/.cache/temzdf`; on Windows
+    /// `%LOCALAPPDATA%\temzdf\cache` unless the XDG variable is set.
+    pub cache: Option<PathBuf>,
+    /// `$XDG_DATA_HOME/temzdf`, else `~/.local/share/temzdf`; on Windows
+    /// `%LOCALAPPDATA%\temzdf\data` unless the XDG variable is set.
+    pub data: Option<PathBuf>,
+    /// The home directory: `$HOME`, on Windows else `%USERPROFILE%`.
+    pub home: Option<PathBuf>,
+}
+
+impl StdDirs {
+    /// The directories the environment variables `var` gives, on Windows
+    /// if `windows` (tests pass both rather than change the process's
+    /// environment).
+    pub fn of(var: &dyn Fn(&str) -> Option<OsString>, windows: bool) -> Self {
+        let home_var = var("HOME");
+        let home = set(home_var.clone()).or_else(|| if windows { set(var("USERPROFILE")) } else { None });
+        // XDG's base directories ignore relative values.
+        let xdg = |name: &str| var(name).filter(|v| Path::new(v).is_absolute()).map(PathBuf::from);
+        let config = xdg("XDG_CONFIG_HOME").or_else(|| home_var.as_ref().map(|h| PathBuf::from(h).join(".config")));
+        let state = if windows {
+            windows_state_dir(var("XDG_STATE_HOME"), var("LOCALAPPDATA"))
+        } else {
+            set(var("XDG_STATE_HOME"))
+                .map(PathBuf::from)
+                .or_else(|| home_var.as_ref().map(|h| PathBuf::from(h).join(".local/state")))
+                .map(|b| b.join("temzdf"))
+        };
+        let log = set(var("TEMZDF_LOG_DIR")).map(PathBuf::from).or_else(|| state.clone());
+        // On Windows beside the state directory (`%LOCALAPPDATA%\temzdf\NAME`).
+        let local = |xdg_name: &str, name: &str, unix: &str| -> Option<PathBuf> {
+            match xdg(xdg_name) {
+                Some(x) => Some(x.join("temzdf")),
+                None if windows => set(var("LOCALAPPDATA")).map(|l| PathBuf::from(l).join("temzdf").join(name)),
+                None => set(home_var.clone()).map(|h| PathBuf::from(h).join(unix).join("temzdf")),
+            }
+        };
+        Self {
+            config: config.map(|b| b.join("temzdf")),
+            state,
+            log,
+            cache: local("XDG_CACHE_HOME", "cache", ".cache"),
+            data: local("XDG_DATA_HOME", "data", ".local/share"),
+            home: home.map(PathBuf::from),
+        }
     }
-    let base = xdg
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))?;
-    Some(base.join("temzdf"))
+
+    /// This process's.
+    pub fn of_env() -> Self {
+        Self::of(&env_var, cfg!(windows))
+    }
 }
 
 /// [`state_dir`] on Windows, from `$XDG_STATE_HOME` (`xdg`) and
@@ -482,6 +554,62 @@ mod tests {
         let e = socket_in(dir, &"n".repeat(max + 1)).unwrap_err();
         assert!(e.to_string().contains(&format!("at most {max} characters")), "{e}");
         assert_eq!(max_name_in(Path::new("/run/user/1000/temzdf/sessions")), 64, "the name rule's limit");
+    }
+
+    // (The XDG paths here are absolute on Unix only.)
+    #[test]
+    #[cfg(unix)]
+    fn standard_directories_follow_xdg_and_fall_back_to_home() {
+        let of = |vars: &[(&str, &str)], windows: bool| {
+            let vars: Vec<(String, OsString)> = vars.iter().map(|(k, v)| ((*k).to_owned(), (*v).into())).collect();
+            StdDirs::of(&|name| vars.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone()), windows)
+        };
+        let p = |s: &str| Some(PathBuf::from(s));
+        // Nothing set but the home directory.
+        let home = of(&[("HOME", "/home/me")], false);
+        assert_eq!(
+            home,
+            StdDirs {
+                config: p("/home/me/.config/temzdf"),
+                state: p("/home/me/.local/state/temzdf"),
+                log: p("/home/me/.local/state/temzdf"),
+                cache: p("/home/me/.cache/temzdf"),
+                data: p("/home/me/.local/share/temzdf"),
+                home: p("/home/me"),
+            }
+        );
+        // XDG's variables, and the log directory's own.
+        let xdg = [
+            ("HOME", "/home/me"),
+            ("XDG_CONFIG_HOME", "/x/config"),
+            ("XDG_STATE_HOME", "/x/state"),
+            ("XDG_CACHE_HOME", "/x/cache"),
+            ("XDG_DATA_HOME", "/x/data"),
+        ];
+        let set = of(&xdg, false);
+        assert_eq!(set.config, p("/x/config/temzdf"));
+        assert_eq!(set.state, p("/x/state/temzdf"));
+        assert_eq!(set.log, p("/x/state/temzdf"), "the state directory");
+        assert_eq!(set.cache, p("/x/cache/temzdf"));
+        assert_eq!(set.data, p("/x/data/temzdf"));
+        let mut logged = xdg.to_vec();
+        logged.push(("TEMZDF_LOG_DIR", "/logs"));
+        assert_eq!(of(&logged, false).log, p("/logs"));
+        // Relative XDG directories are ignored (cache, data and config).
+        let relative = of(&[("HOME", "/home/me"), ("XDG_CACHE_HOME", "rel"), ("XDG_DATA_HOME", "rel")], false);
+        assert_eq!((relative.cache, relative.data), (p("/home/me/.cache/temzdf"), p("/home/me/.local/share/temzdf")));
+        // Nothing set: nothing known.
+        assert_eq!(of(&[], false), StdDirs::default());
+        // Windows: beside the state directory, unless XDG says.
+        let local = [("LOCALAPPDATA", "/l"), ("USERPROFILE", "/u")];
+        let win = of(&local, true);
+        assert_eq!(win.state, p("/l/temzdf/state"));
+        assert_eq!(win.cache, p("/l/temzdf/cache"));
+        assert_eq!(win.data, p("/l/temzdf/data"));
+        assert_eq!(win.home, p("/u"), "%USERPROFILE% without $HOME");
+        let mut win_xdg = local.to_vec();
+        win_xdg.push(("XDG_CACHE_HOME", "/x/cache"));
+        assert_eq!(of(&win_xdg, true).cache, p("/x/cache/temzdf"));
     }
 
     #[test]

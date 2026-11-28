@@ -122,6 +122,30 @@ impl PathStyle {
     }
 }
 
+/// Where the session is, for scripts (`startDir` and `stdpath()` of the
+/// `temzdf` module), sent with [`ToHost::Load`]: the guest sees no
+/// environment and no working directory of its own. Paths as the session's
+/// OS writes them; `None` where it could not say (or not in UTF-8).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostEnv {
+    /// The session server's working directory, where the session was
+    /// started (the server never changes it).
+    pub start_dir: String,
+    pub stdpath: StdPaths,
+}
+
+/// temzdf's standard directories (`stdpath(kind)`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StdPaths {
+    pub config: Option<String>,
+    pub state: Option<String>,
+    pub log: Option<String>,
+    pub cache: Option<String>,
+    pub data: Option<String>,
+    pub home: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum ToHost {
     /// Evaluate the shipped defaults, then the user's configuration (none
@@ -133,6 +157,8 @@ pub enum ToHost {
         /// How the session's OS writes paths (the guest is one build for
         /// every OS).
         paths: PathStyle,
+        /// Where the session is (the same for every host it starts).
+        env: HostEnv,
     },
     /// Run a registered function; answered by [`FromHost::Done`].
     Call {
@@ -375,6 +401,10 @@ mod tests {
             config: Some("config.ts".into()),
             commands: vec!["split".into()],
             paths: PathStyle::Windows,
+            env: HostEnv {
+                start_dir: "/w".into(),
+                stdpath: StdPaths { home: Some("/h".into()), ..StdPaths::default() },
+            },
         });
         round_trip(&FromHost::Request {
             req: 1,

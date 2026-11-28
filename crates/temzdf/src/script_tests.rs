@@ -128,6 +128,8 @@ impl Job {
             .env("XDG_RUNTIME_DIR", sub("run")?)
             .env("XDG_STATE_HOME", sub("state")?)
             .env("XDG_CONFIG_HOME", sub("config")?)
+            .env("XDG_CACHE_HOME", sub("cache")?)
+            .env("XDG_DATA_HOME", sub("data")?)
             .env("TEMZDF_LOG_DIR", sub("log")?)
             .env("TMPDIR", sub("tmp")?)
             .env_remove("TEMZDF_SESSION_NAME")

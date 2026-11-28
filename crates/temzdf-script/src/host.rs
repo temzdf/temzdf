@@ -151,6 +151,7 @@ fn run(link: Box<dyn Link>, limit: Duration, log: Box<dyn Fn(&str)>) -> Result<(
         log,
         files,
         paths,
+        env: RefCell::new("null".into()),
     });
     context.with(|ctx| install(&ctx, &st)).map_err(|e| format!("cannot start the scripting API: {e}"))?;
     while !st.gone.get() {
@@ -191,9 +192,10 @@ fn run(link: Box<dyn Link>, limit: Duration, log: Box<dyn Fn(&str)>) -> Result<(
         let next = st.timers.borrow().keys().next().map(|(at, _)| *at);
         let timeout = next.map_or(Duration::from_secs(3600), |at| at.saturating_duration_since(Instant::now()));
         match st.recv(Some(timeout)) {
-            Ok(ToHost::Load { config, commands, paths }) => {
+            Ok(ToHost::Load { config, commands, paths, env }) => {
                 *st.commands.borrow_mut() = commands;
                 st.paths.set(paths);
+                *st.env.borrow_mut() = serde_json::to_string(&env).unwrap_or_else(|_| "null".into());
                 // For temzdf/path, before any module loads (runtime/path.ts).
                 let style = if paths == PathStyle::Windows { "windows" } else { "posix" };
                 context.with(|ctx| ctx.globals().set("__temzdfPathStyle", style)).ok();
@@ -333,6 +335,10 @@ struct State {
     files: Files,
     /// How the session's OS writes paths (`ToHost::Load`).
     paths: Rc<Cell<PathStyle>>,
+    /// Where the session is (`ToHost::Load`'s `HostEnv`, as JSON): the
+    /// prelude's `startDir` and `stdpath()`. The server never changes its
+    /// working directory, so `startDir` stays true for the session's life.
+    env: RefCell<String>,
 }
 
 /// A `temzdf eval` running as a task: its request's number, what it
@@ -1462,7 +1468,8 @@ fn load_config(ctx: &Ctx<'_>, st: &Rc<State>, path: Option<&Path>) -> Result<(),
     st.rejections.held.set(true);
     let result = (|| {
         let fill: Function = ctx.globals().get("__temzdfLoad").map_err(|e| error_of(ctx, e))?;
-        fill.call::<_, ()>(()).map_err(|e| error_of(ctx, e))?;
+        let env = st.env.borrow().clone();
+        fill.call::<_, ()>((env,)).map_err(|e| error_of(ctx, e))?;
         evaluate(ctx, DEFAULTS_NAME, DEFAULTS.to_owned())?;
         let Some(path) = path else { return Ok(()) };
         let path = path.display().to_string();

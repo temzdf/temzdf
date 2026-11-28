@@ -176,10 +176,27 @@ function commands(tokenOf: () => Token, action: Record<string, unknown> = {}): A
   }
   return deepFreeze(action) as unknown as Actions;
 }
-// Filled once the session has said which commands it has (before the
-// configuration runs).
+// Where the session is (ToHost::Load's env), from host.rs's load_config.
+const stdpathKind = z.enum(["config", "state", "log", "cache", "data", "home"]);
+const optionalPath = z.optional(z.string());
+const hostEnvSchema = z.object({
+  startDir: z.string(),
+  stdpath: z.object({
+    config: optionalPath,
+    state: optionalPath,
+    log: optionalPath,
+    cache: optionalPath,
+    data: optionalPath,
+    home: optionalPath,
+  }),
+});
+let hostEnv: z.output<typeof hostEnvSchema> = { startDir: "", stdpath: {} };
+
+// Filled once the session has said which commands it has and where it is
+// (before the configuration runs).
 const globalAction = {} as Actions;
-g.__temzdfLoad = () => {
+g.__temzdfLoad = (envJson: string) => {
+  hostEnv = parse("the session's env", hostEnvSchema, fromSession(envJson));
   if (Object.isFrozen(globalAction)) return;
   commands(current, globalAction as unknown as Record<string, unknown>);
 };
@@ -336,6 +353,14 @@ const mappingAnswers = z.array(
 
 const temzdf: Temzdf = {
   action: globalAction,
+  // (A getter: the session says it after this object is made.)
+  get startDir() {
+    return hostEnv.startDir;
+  },
+  stdpath(kind) {
+    check("stdpath", stdpathKind, kind, "kind");
+    return hostEnv.stdpath[kind];
+  },
   keymap: Object.freeze({
     // keymap.add(mode | modes, lhs, rhs, { nowait, desc, when, namespace,
     // priority }): rhs and `when` are synchronous functions of the key's

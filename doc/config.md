@@ -179,6 +179,26 @@ keymap.add("vim/normal", "<Space>d", () =>
 );
 ```
 
+Places: `startDir` is the directory the session was started in (the
+session server's working directory, which never changes; relative paths
+in Ex commands start from it until `:cd` says otherwise, `temzdf/pwd`),
+and `stdpath(kind)` where temzdf's directories are, as Neovim's
+`stdpath()` (nothing is made; undefined when the environment does not
+say): `"config"` (`$XDG_CONFIG_HOME/temzdf`, else `~/.config/temzdf`; not
+`--config`'s file), `"state"` (`$XDG_STATE_HOME/temzdf`, else
+`~/.local/state/temzdf`), `"log"` (`$TEMZDF_LOG_DIR`, else the state
+directory), `"cache"` (`$XDG_CACHE_HOME/temzdf`, else `~/.cache/temzdf`),
+`"data"` (`$XDG_DATA_HOME/temzdf`, else `~/.local/share/temzdf`) and
+`"home"` (the home directory). On Windows the state, cache and data
+directories are `%LOCALAPPDATA%\temzdf\state`, `cache` and `data` unless
+the XDG variable is set.
+
+```ts
+import { startDir, stdpath } from "temzdf";
+import { join } from "temzdf/path";
+const notes = join(stdpath("data") ?? startDir, "notes.md");
+```
+
 Storage: `temzdf/storage` keeps keys and values for scripts, in the
 server's memory or on disk, shaped as browsers' extension `storage` API
 ("Storage" below).

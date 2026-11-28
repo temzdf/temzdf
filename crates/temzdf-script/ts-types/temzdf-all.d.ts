@@ -466,6 +466,12 @@ declare module "temzdf" {
   export function isPrompt(buffer?: number): boolean;
   /** The pane that was focused when the prompt (the focused pane's, or `buffer`) opened, where the focus goes back when it closes; undefined when there was none or `buffer` is not a prompt. */
   export function promptOrigin(buffer?: number): number | undefined;
+  /** The kinds of directories stdpath() knows. */
+  export type StdpathKind = "config" | "state" | "log" | "cache" | "data" | "home";
+  /** Where temzdf's directory of `kind` is (Neovim's stdpath()), whether or not it exists (nothing is made); undefined when the environment does not say. `config`: $XDG_CONFIG_HOME/temzdf (~/.config/temzdf; not --config's), `state`: $XDG_STATE_HOME/temzdf (~/.local/state/temzdf), `log`: $TEMZDF_LOG_DIR, else the state directory, `cache`: $XDG_CACHE_HOME/temzdf (~/.cache/temzdf), `data`: $XDG_DATA_HOME/temzdf (~/.local/share/temzdf), `home`: the home directory. On Windows state, cache and data are %LOCALAPPDATA%\temzdf\state, cache and data unless the XDG variable is set. */
+  export function stdpath(kind: StdpathKind): string | undefined;
+  /** The directory the session was started in (the session server's working directory, which never changes): what relative paths are taken from when no working directory is set (temzdf/pwd). */
+  export const startDir: string;
   /** Start an asynchronous task without waiting for it. */
   export function dispatch(fn: (ctx: TaskContext) => Promise<void> | void): void;
   /** Start an asynchronous task, as dispatch does, holding the user's input (keys, the mouse, pastes, other clients, `temzdf action`) until it is done: what was typed meanwhile is handled after it, as after a synchronous mapped function (Vim's `:r !cmd`). Other tasks, timers and hooks go on meanwhile. <C-c> gives it up: the held input is dropped, `ctx.signal` aborted and its further commands refused. No time limit. */

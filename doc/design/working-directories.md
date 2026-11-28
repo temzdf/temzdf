@@ -54,3 +54,24 @@ user's decisions.
   arguments go on working.
 - It is what a working directory set for a pane (`:lcd`) is copied from,
   as Vim's new window takes its window's local directory.
+
+## Where the session started, and the standard directories
+
+- `startDir` (the `temzdf` module) is the directory the session was
+  started in: the session server's working directory, which the server
+  never changes **(user)** (`doc/design/scripting.md`, decision 32).
+  It is what a relative path is taken from while no working directory is
+  set, as the server itself took them before.
+- `stdpath(kind)` **(user)**, as Neovim's: `config`, `state`, `log`,
+  `cache`, `data` and `home`, where they are (nothing is made), undefined
+  when the environment does not say. `config` is the default place, not
+  `--config`'s file; the sockets' directory is not given **(user)**. On
+  Windows `cache` and `data` go beside `state`, under
+  `%LOCALAPPDATA%\temzdf\` **(user)**.
+- How they reach scripts **(user)**: no action asks for them. The server
+  sends them with `ToHost::Load` when it starts the host (`HostEnv`, found
+  once and sent unchanged by a reload), `crates/temzdf-script/src/host.rs`
+  hands them to the prelude when it loads the configuration, and the
+  prelude gives them to the `temzdf` module. A host on the server's thread
+  of its own has no environment to read (WASI gives it none), and an
+  action would be a round trip for values that never change.

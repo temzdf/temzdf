@@ -18,8 +18,10 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use temzdf_protocol::StdDirs;
 use temzdf_protocol::script::{
-    CallId, Code, CodeResult, FromHost, FuncId, HostOp, ScriptError, ScriptValue, TaskId, ToHost, Token,
+    CallId, Code, CodeResult, FromHost, FuncId, HostEnv, HostOp, ScriptError, ScriptValue, StdPaths, TaskId, ToHost,
+    Token,
 };
 use temzdf_script_runner::{Event, Options, ScriptHost};
 use termpix_core::input::{KeyCode, KeyEvent, Modifiers, MouseEvent, MouseEventKind};
@@ -150,6 +152,37 @@ pub struct Bridge {
     next_eval: u64,
     /// Those that ended, for the server to answer (`take_evaluated`).
     evaluated: Vec<(u64, CodeResult)>,
+    /// Where the session is, for scripts: found when the first host
+    /// starts, and the same for every host after it (a reload).
+    env: Option<HostEnv>,
+}
+
+/// What `ToHost::Load` tells scripts of where the session is: `cwd` (this
+/// process's working directory, `None` when it cannot be read) as
+/// `startDir`, `dirs` as `stdpath()`. The server never changes its working
+/// directory (relative paths from clients are made absolute where they are
+/// typed, and programs get theirs with `current_dir`), so `startDir` stays
+/// where the session was started.
+pub(super) fn host_env(dirs: &StdDirs, cwd: Option<PathBuf>) -> HostEnv {
+    // (Scripts take paths as strings: one that is not UTF-8 is unknown.)
+    let text = |p: &Option<PathBuf>| p.as_ref().and_then(|p| p.to_str()).map(str::to_owned);
+    let start_dir = cwd
+        .as_ref()
+        .and_then(|p| p.to_str())
+        .map(str::to_owned)
+        .or_else(|| text(&dirs.home))
+        .unwrap_or_else(|| std::path::MAIN_SEPARATOR_STR.to_owned());
+    HostEnv {
+        start_dir,
+        stdpath: StdPaths {
+            config: text(&dirs.config),
+            state: text(&dirs.state),
+            log: text(&dirs.log),
+            cache: text(&dirs.cache),
+            data: text(&dirs.data),
+            home: text(&dirs.home),
+        },
+    }
 }
 
 /// `<C-c>`, whatever the lock keys (kitty's keyboard protocol reports Caps
@@ -304,10 +337,13 @@ impl Session {
         self.clear_host_notice();
         self.script.loading = Some(Instant::now() + LOAD_TIMEOUT);
         self.script.busy_since = Some(Instant::now());
+        let env =
+            self.script.env.get_or_insert_with(|| host_env(&StdDirs::of_env(), std::env::current_dir().ok())).clone();
         self.script.send(&ToHost::Load {
             config: s.config.clone(),
             commands: super::commands::action_names().iter().map(|n| (*n).to_owned()).collect(),
             paths: temzdf_protocol::script::PathStyle::native(),
+            env,
         })
     }
 
@@ -1379,6 +1415,36 @@ fn mapping_value(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scripts_are_told_the_working_directory_and_the_standard_directories() {
+        let p = |s: &str| Some(PathBuf::from(s));
+        let dirs = StdDirs {
+            config: p("/c/temzdf"),
+            state: p("/s/temzdf"),
+            log: p("/l"),
+            cache: None,
+            data: p("/d/temzdf"),
+            home: p("/home/me"),
+        };
+        let env = host_env(&dirs, p("/work"));
+        assert_eq!(env.start_dir, "/work");
+        let s = |s: &str| Some(s.to_owned());
+        assert_eq!(
+            env.stdpath,
+            StdPaths {
+                config: s("/c/temzdf"),
+                state: s("/s/temzdf"),
+                log: s("/l"),
+                cache: None,
+                data: s("/d/temzdf"),
+                home: s("/home/me")
+            }
+        );
+        // No working directory to read: the home directory, else the root.
+        assert_eq!(host_env(&dirs, None).start_dir, "/home/me");
+        assert_eq!(host_env(&StdDirs::default(), None).start_dir, std::path::MAIN_SEPARATOR_STR);
+    }
 
     #[test]
     fn ctrl_c_releases_a_tasks_atomic_section_the_host_never_ended() {

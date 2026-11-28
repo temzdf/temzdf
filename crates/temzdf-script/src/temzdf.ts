@@ -24,6 +24,8 @@ export const {
   cancelPrompt,
   isPrompt,
   promptOrigin,
+  stdpath,
+  startDir,
 } = t;
 
 // Exactly the exports (and types) the declarations give `temzdf`: one
