@@ -66,11 +66,16 @@ tasks:
       inside the Nix dev shell.
   fetch-fonts [--manifest PATH]
       Download the fonts temzdf-gui embeds (crates/temzdf-gui/fonts.toml)
-      into target/fonts/, checking their sha256; files already there and
-      right are kept. For builds without Nix (Nix fetches them itself).
+      into target/fonts/, checking their sha256 and what they are (family
+      name, color tables); files already there and right are kept. For
+      builds without Nix (Nix fetches them itself).
   update-fonts [--check] [--manifest PATH] [REPO=TAG ...]
       Move the fonts to the latest releases of their GitHub repositories
       (or to TAG for REPO), writing the new tags and sha256 into the list.
+      A new release's files are checked against the list (family name,
+      color tables) first. A repository moves only when all its fonts
+      download and pass; a failing one is skipped, the others are still
+      updated, and the command then fails, listing the failures.
       --check only shows what would change.
 ";
 

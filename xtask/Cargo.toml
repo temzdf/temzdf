@@ -10,6 +10,8 @@ publish = false
 [dependencies]
 anyhow.workspace = true
 ctrlc = { version = "3", features = ["termination"] }
+# The version parley uses (Cargo.lock), to check fonts before the list takes them.
+read-fonts = "0.41.0"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 temzdf-fixtures.workspace = true

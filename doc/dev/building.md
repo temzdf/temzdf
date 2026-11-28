@@ -23,7 +23,16 @@ compiler only.
 
 `cargo xtask update-fonts --check` shows newer releases,
 `cargo xtask update-fonts` rewrites the list (then run the tests and
-restart the dev shell).
+restart the dev shell). The list also says what each file must be
+(`family`, and `color` for Noto Color Emoji): `update-fonts` checks a new
+release's files against it before it takes them (a raw URL answers 200
+with a Git LFS pointer or another kind of font file too), `fetch-fonts`
+after their sha256, and a test of `xtask` checks the files at hand
+(`TEMZDF_BUNDLED_FONTS`, else `target/fonts/`). A repository moves only
+when all its fonts download and pass (the four JetBrains Mono files keep
+one tag); one that fails (no latest release, a 404, a file that does not
+pass) is reported and skipped, the others are still updated, and the
+command then fails with the list of failures.
 
 ## nix build
 
