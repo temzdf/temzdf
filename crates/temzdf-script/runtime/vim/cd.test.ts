@@ -149,6 +149,35 @@ test("after :cd, :e, :sp, :tabnew and :w take relative names from it", async (as
   assert.equal(dirname(path()), d);
 });
 
+test(":cd x | sp y reads y in x, as Vim (the rest runs once the directory is set)", async (assert, t) => {
+  const root = await tree("d");
+  const d = join(root, "d");
+  t.run(() => {
+    const b = t.action.newBuffer({ path: join(d, "one.txt"), text: "one\n" });
+    t.action.write({ buffer: b });
+    t.action.setVar("buffer", "forceDelete", true, b);
+    t.action.deleteBuffer(b);
+  });
+  assert.deepEqual(await ex(t, `cd ${root}`, "cd d | sp one.txt"), []);
+  t.after(() => t.action.closePane());
+  assert.equal(t.action.text.info().path, join(d, "one.txt"));
+  assert.equal(dirs(t).workspace, d);
+});
+
+test("a failed :cd runs nothing after its |, and keeps the scopes inside it", async (assert, t) => {
+  const root = await tree("a", "b");
+  assert.deepEqual(await ex(t, `cd ${root}`, "tcd a", "lcd ../b"), []);
+  const before = dirs(t);
+  const path = t.action.text.info().path;
+  for (const cmd of ["cd", "tcd", "lcd"]) {
+    const errors = await ex(t, `${cmd} missing | tcd ${root}`);
+    assert.equal(errors.length, 1, `${cmd}: ${errors}`);
+    assert.true(errors[0]!.includes("missing"), errors[0]);
+    assert.deepEqual(dirs(t), before, `${cmd}: nothing changed, the :tcd after | not run`);
+    assert.equal(t.action.text.info().path, path);
+  }
+});
+
 test(":sp FILE takes the name from the pane's own directory", async (assert, t) => {
   const root = await tree("d");
   const d = join(root, "d");

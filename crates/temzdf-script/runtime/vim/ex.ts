@@ -613,9 +613,14 @@ export function exCommands(add: Define["command"]): void {
   add("xall", writeQuitAll, { shortName: "xa" });
   // Working directories (temzdf/pwd): relative to the one in effect, as
   // Vim does; each also forgets the scopes inside it (Vim's post_chdir).
-  add("cd", (c) => chdir("workspace", bangArg(c.args)[1]));
-  add("tcd", (c) => chdir("tab", bangArg(c.args)[1]), { shortName: "tc" });
-  add("lcd", (c) => chdir("pane", bangArg(c.args)[1]), { shortName: "lc" });
+  // `bar: "handle"`: what follows `|` runs once the directory is set.
+  const cd = (scope: PwdScope) => (c: CmdCtx) => {
+    const [head, then] = splitBar(c.args);
+    chdir(scope, bangArg(head.replace(/\\\|/g, "|"))[1], then);
+  };
+  add("cd", cd("workspace"), { bar: "handle" });
+  add("tcd", cd("tab"), { shortName: "tc", bar: "handle" });
+  add("lcd", cd("pane"), { shortName: "lc", bar: "handle" });
   add("pwd", () => action.message(pwd.get({ scope: "auto" })!), { shortName: "pw" });
   add("marks", () => action.message(listMarks()), text);
   add(
@@ -665,10 +670,11 @@ export function exCommands(add: Define["command"]): void {
 /** `:cd`, `:tcd`, `:lcd`: `arg` (the home directory when empty) relative to
  * the directory in effect becomes `scope`'s; once that worked, the scopes
  * inside it are forgotten (`:cd` the tab page's and the pane's, `:tcd` the
- * pane's). A failure changes nothing and shows why. Keys typed meanwhile
- * wait for it, but not the rest of the command line: `:cd x | e y` reads
- * y where it was before (the check is asynchronous). */
-function chdir(scope: PwdScope, arg: string): void {
+ * pane's) and `then` (what followed `|`) runs, as `:s///c` runs it once
+ * answered: `:cd x | e y` reads y in x, as Vim does (the check is
+ * asynchronous). A failure changes nothing, shows why and runs no `then`.
+ * Keys typed meanwhile wait for it. */
+function chdir(scope: PwdScope, arg: string, then: string | undefined): void {
   const dir = arg === "" ? stdpath("home") : pwd.resolve(arg);
   if (dir === undefined) throw new Error("E472: Command failed (no home directory)");
   // The pane and tab page of now, whatever happens before it is set.
@@ -687,6 +693,12 @@ function chdir(scope: PwdScope, arg: string): void {
       if (scope === "workspace") pwd.unset({ scope: "tab", id: tab });
       if (scope !== "pane" && pane !== undefined) pwd.unset({ scope: "pane", id: pane });
     });
+    if (then === undefined) return;
+    try {
+      ctx.atomic(() => command.execute(then));
+    } catch (e) {
+      ctx.action.message(e instanceof Error ? e.message : String(e), { error: true });
+    }
   });
 }
 

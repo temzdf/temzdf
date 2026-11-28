@@ -117,10 +117,11 @@ user's decisions.
   `:lcd sub` gives `A/T/sub` (`crates/temzdf-script/runtime/vim/cd.test.ts`
   has the three). No argument is the home directory. A failure changes
   nothing and shows `E344` with why; the commands run their `set` in
-  `waitResolved`, so keys typed after them wait for it. The rest of the
-  same command line does not: `set` checks the directory asynchronously,
-  so in `:cd x | e y` the `:e` runs first and reads `y` where it was
-  before (Vim reads it in `x`); not settled yet.
+  `waitResolved`, so keys typed after them wait for it. So does the rest
+  of the command line **(user)**: what follows `|` runs once the directory
+  is set, as `:s///c` runs it once answered, so `:cd x | e y` reads `y` in
+  `x`, as Vim does (`set` checks the directory asynchronously); after a
+  failure it does not run, as in Vim.
 - `:pwd` shows the directory in effect only **(user)**: no scope shown,
   no `:verbose`.
 - File names of `:e`, `:sp`, `:vs`, `:new`, `:vnew`, `:tabnew`,
