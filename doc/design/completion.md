@@ -552,7 +552,8 @@ item fields; the rest is how the code settled it.
   completion runs (for mappings' `when`, as Vim's `pumvisible()`).
 - **Keys** (`keys`, a keyset in namespace `builtin-ff-completion`,
   enabled by the defaults): `<C-n>` / `<C-p>` select (starting a
-  completion when none runs), `<C-y>` accepts and `<C-e>` cancels while
+  completion when none runs, except in a prompt with a `promptType`,
+  where they go through the history then: `doc/design/prompt-history.md`), `<C-y>` accepts and `<C-e>` cancels while
   one runs (`when: active`, priority 1 over the modes' own `<C-y>` and
   `<C-e>`). `<Tab>` / `<S-Tab>` start and select only in the command
   line (`isCmdline`, below); in other text panes `<Tab>` stays a tab.
@@ -571,7 +572,8 @@ item fields; the rest is how the code settled it.
 
 Ex commands complete in the command line (`runtime/ff/completion/
 cmdline.ts`), decided with the user (2026-11-22): by hand (`<Tab>` as
-Vim's `wildchar` and cmdwin, or `<C-n>`), command and option names by
+Vim's `wildchar` and cmdwin; `<C-n>` too until 2026-11-28, when it went
+to the prompt history), command and option names by
 prefix and buffer names by substring (Vim's defaults), no file paths yet.
 
 - **The marker**: the openers of a command line (the Vim mode's `:`, `/`
@@ -582,8 +584,8 @@ prefix and buffer names by substring (Vim's defaults), no file paths yet.
   Ex completion. A variable rather than a prompt
   option: any script opening a command line of its own can set it.
 - **`<Tab>` / `<S-Tab>`** are in the completion keys with `when:
-  isCmdline` and priority 1, doing what `<C-n>` / `<C-p>` do (start, then
-  select); in other text panes `<Tab>` stays the mode's own.
+  isCmdline` and priority 1, starting a completion and selecting; in
+  other text panes `<Tab>` stays the mode's own.
 - **One source** (`exCommands`, registered by the keyset `commandLine`
   with `when: isCmdline`, not `auto`): `findContext` parses the line up to
   the cursor as `command.execute` would (blanks and `:`, a range with

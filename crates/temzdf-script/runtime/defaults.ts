@@ -19,6 +19,7 @@ import markdown from "temzdf/pane/markdown";
 import terminal from "temzdf/pane/terminal";
 import { commandLine as cmdlineCompletion, keys as completionKeys } from "temzdf/ff/completion";
 import { finderCommand, finderKeys } from "temzdf/ff";
+import history from "temzdf/history";
 
 pdf.enable();
 terminal.enable();
@@ -32,8 +33,8 @@ markdown.enable();
 // :preview FILE: a PDF or Markdown file in its viewer, in the focused pane.
 preview.enable();
 // Completion's keys in the modes where text is typed: <C-n>/<C-p> select
-// (starting a completion), <C-y> accepts, <C-e> cancels; <Tab>/<S-Tab> in
-// the command line.
+// (starting a completion, but in prompts with a promptType), <C-y>
+// accepts, <C-e> cancels; <Tab>/<S-Tab> in the command line.
 completionKeys.enable();
 // Ex command names and arguments completed in the command line.
 cmdlineCompletion.enable();
@@ -41,3 +42,7 @@ cmdlineCompletion.enable();
 // the finder's prompt.
 finderCommand.enable();
 finderKeys.enable();
+// The prompts' history (in memory): the lines run in :, <C-b>: (cmdline)
+// and / ? (search), brought back with <Up>/<Down> (those starting as the
+// line) and <C-p>/<C-n> (all) while no completion runs.
+history.enable();

@@ -22,6 +22,7 @@ removing the hooks), `enabled` says which:
 | `temzdf/mode/input` | `builtin-mode-input` | prompts' `input` mode (readline's keys, `<CR>`, `<Esc>`) |
 | `temzdf/buffers` | `builtin-buffers` | hooks: unsaved changes kept, files changed elsewhere read again |
 | `temzdf/preview` | `builtin-preview` | `:preview FILE`: a PDF or Markdown file in its viewer, in the focused pane (as `:edit`) |
+| `temzdf/history` | `builtin-history` | the prompts' line history: `<Up>`/`<Down>`, `<C-p>`/`<C-n>` in `:`, `<C-b>:`, `/` and `?` |
 | `temzdf/edit/vim` | `builtin-edit-vim` | text panes edit as Vim does (the default) |
 | `temzdf/edit/notepad` | `builtin-edit-notepad` | text panes edit without modes, as Notepad does (not enabled by default) |
 
@@ -387,7 +388,7 @@ panes and the Markdown graphics mode do not fire it.
 | `input` | `<BS>` `<C-h>` / `<Del>` `<C-d>` | delete the character before / after the caret; `<BS>` `<C-h>` on an empty `<C-b>:` command line cancels it, as the Vim mode's `:` does |
 | `input` | `<Left>` / `<Right>` / `<Home>` `<C-a>` / `<End>` `<C-e>` | caret: a character left / right, the start / end |
 | `input` | `<M-b>` `<C-Left>` / `<M-f>` `<C-Right>` | caret: a word left / right |
-| `input` | `<Up>` / `<Down>` | caret: a line up / down |
+| `input` | `<Up>` / `<Down>` | caret: a line up / down (in `:`, `<C-b>:`, `/` and `?`: the history, "Prompt history") |
 | `input` | `<C-w>` / `<C-u>` / `<C-k>` | delete the word before the caret / to the start / to the end |
 | `input` | `<CR>` / `<Esc>` | accept / cancel the prompt (a search: search / cancel; the input closes) |
 | `input` | `<C-S-v>`, `<D-v>` | paste the clipboard (GUI clients) |
@@ -720,6 +721,48 @@ PROMPT_TYPE_VAR, "cmdline", buffer)`). The `input`
 mode maps readline's keys (`<C-a>`, `<C-e>`, `<C-w>`, `<C-u>`, `<C-k>`,
 `<M-b>`, `<M-f>`, arrows) to `text.*`.
 
+### Prompt history
+
+`temzdf/history` keeps the lines run in prompts, by namespace, in the
+script host's memory (reloading the configuration or restarting the
+script host empties it; `doc/design/prompt-history.md`). The shipped
+prompts use their `promptType` as the namespace: `cmdline` (the Vim
+mode's `:`, `<C-b>:`, the commands finder's `edit`) and `search` (the Vim
+mode's `/` and `?`). Each prompt adds its line when it runs it (`<CR>`);
+a line cancelled with `<Esc>` is not kept, nor one a script runs with
+`command.execute`.
+
+- `history.add(ns, line)`: keep `line` as the newest of `ns`. An empty or
+  blank line is not kept; the same line already there moves to the
+  front; the oldest beyond the namespace's `maxCount` go. A prompt of
+  your own calls it in its `onLine`.
+- `history.list(ns)`: the lines, the newest first (a copy).
+- `history.set(ns, lines)`: replace them as given (the newest first),
+  without tidying: empty lines, repeats and more than `maxCount` stay
+  until the next `add`. `history.set(ns, [])` empties it.
+- `history.options.maxCount` (1000): how many lines a namespace keeps;
+  `history.options.namespaces[ns] = { maxCount }` sets a namespace's own.
+
+```ts
+import history from "temzdf/history";
+history.options.maxCount = 200;
+history.options.namespaces.search = { maxCount: 50 };
+```
+
+The keys (namespace `builtin-history`, in the modes `vim/cmdline` and
+`input`, only in a prompt with a `promptType`):
+
+| Keys | Action |
+|---|---|
+| `<Up>` / `<Down>` | an older / newer line starting with the line as it was when you began (put in place of the cursor's line, the cursor at its end); nothing when no older one matches; past the newest, the line you typed comes back |
+| `<C-p>` / `<C-n>` | while a completion runs: its previous / next candidate; otherwise an older / newer line, of all of them |
+
+Editing the line (typing, deleting) ends the walk: the next `<Up>` starts
+from the newest with the line as it is now. `history.disable()` takes the
+keys away (`<Up>`/`<Down>` move between the lines again, and
+`<C-p>`/`<C-n>` do nothing in those prompts while no completion runs);
+the API keeps working.
+
 ## Ex commands
 
 `temzdf/command` keeps the Ex commands scripts define and runs command
@@ -1024,8 +1067,8 @@ The keys (namespace `builtin-ff-completion`, in the modes above):
 
 | Keys | Action |
 |---|---|
-| `<C-n>` / `<C-p>` | the next / previous candidate (put in); without a completion, start one |
-| `<Tab>` / `<S-Tab>` | in the Ex command line only (`isCmdline`): as `<C-n>` / `<C-p>`; elsewhere `<Tab>` stays the mode's own |
+| `<C-n>` / `<C-p>` | the next / previous candidate (put in); without a completion, start one, except in a prompt with a `promptType` (`:`, `/`, ...), where they go through the history ("Prompt history") |
+| `<Tab>` / `<S-Tab>` | in the Ex command line only (`isCmdline`): start a completion, then the next / previous candidate; elsewhere `<Tab>` stays the mode's own |
 | `<C-y>` | while completing: keep the candidate |
 | `<C-e>` | while completing: put back what was typed, and stop |
 
@@ -1035,7 +1078,8 @@ away; mapping the same keys in your configuration replaces them (map with
 and `<C-e>`).
 
 In the Ex command line (`:` and `<C-b>:`) the defaults complete Ex
-commands by hand (`<Tab>`): the command's name where one is typed (at the
+commands by hand (`<Tab>`; `<C-n>`/`<C-p>` select once it runs): the
+command's name where one is typed (at the
 start, after a range, which leaves only the commands taking one, and
 after a `|` of a command that stops there), by prefix as Vim, and its
 arguments as its `complete` option says. The commands and their `when`

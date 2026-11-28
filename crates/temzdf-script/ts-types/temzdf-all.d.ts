@@ -1213,6 +1213,53 @@ export {
 
 }
 
+declare module "temzdf/history" {
+/** Settings of the history (history.options in a configuration). */
+export const options: {
+	/** How many lines a namespace keeps (the oldest go first), when
+	 * `namespaces[ns].maxCount` does not say. */
+	maxCount: number;
+	/** Settings by namespace. */
+	namespaces: Record<string, {
+		maxCount?: number;
+	}>;
+};
+/** Add `line` as the newest of `ns`: an empty or blank line is not
+ * kept, the same line already there moves to the front, the oldest beyond
+ * the namespace's maxCount go. */
+export function add(ns: string, line: string): void;
+/** The lines of `ns`, the newest first (a copy). */
+export function list(ns: string): string[];
+/** Replace the lines of `ns` with `lines` (the newest first) as they are:
+ * empty lines, repeats and more than maxCount stay (maxCount applies at
+ * the next add). */
+export function set(ns: string, lines: readonly string[]): void;
+/** The prompts' history (doc/config.md, "Prompt history"): add, list and
+ * set by namespace, options, and the keys (namespace builtin-history). */
+const history: {
+	enable: () => void;
+	disable: () => void;
+	readonly enabled: boolean;
+	add: typeof add;
+	list: typeof list;
+	set: typeof set;
+	options: {
+		/** How many lines a namespace keeps (the oldest go first), when
+		 * `namespaces[ns].maxCount` does not say. */
+		maxCount: number;
+		/** Settings by namespace. */
+		namespaces: Record<string, {
+			maxCount?: number;
+		}>;
+	};
+};
+
+export {
+	history as default,
+};
+
+}
+
 declare module "temzdf/command" {
 import { KeyContext } from 'temzdf';
 
@@ -2551,18 +2598,19 @@ export function accept(): void;
 /** Put the original text back and end. */
 export function cancel(): void;
 /** The keys: <C-n> and <C-p> select (starting a completion when none
- * runs), <C-y> accepts and <C-e> cancels while one runs; in the modes
- * where text is typed (settings.modes when enabled). <Tab> and <S-Tab> do
- * as <C-n> and <C-p> in the command line only (isCmdline). Namespace
- * builtin-ff-completion. */
+ * runs, except in a prompt with a promptType, where they are the
+ * history's: temzdf/history), <C-y> accepts and <C-e> cancels while one
+ * runs; in the modes where text is typed (settings.modes when enabled).
+ * <Tab> and <S-Tab> start and select in the command line only
+ * (isCmdline). Namespace builtin-ff-completion. */
 export const keys: Keyset;
 /** The source of Ex commands in the command line (exCommandSource()),
  * registered by `commandLine`. */
 export const exCommands: CompletionSource<ExContext, ExDetail>;
 /** Completing Ex commands in the command line (isCmdline): command names
  * (where a name is typed: at the start, after a range, after `|`) and
- * arguments (the command's `complete` option), started by hand (<Tab>,
- * <C-n>), names and options by prefix as Vim. Namespace
+ * arguments (the command's `complete` option), started by hand (<Tab>),
+ * names and options by prefix as Vim. Namespace
  * builtin-ff-cmdline. */
 export const commandLine: Keyset;
 

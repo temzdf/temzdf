@@ -35,6 +35,7 @@ const MODULES: &[(&str, &str)] = &[
     ("mode/input", "mode/input.ts"),
     ("buffers", "buffers.ts"),
     ("preview", "preview.ts"),
+    ("history", "history.ts"),
     ("command", "command.ts"),
     ("keyset", "lib/keyset.ts"),
     ("test", "test/index.ts"),

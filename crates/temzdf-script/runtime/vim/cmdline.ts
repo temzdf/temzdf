@@ -4,6 +4,7 @@
 import { acceptPrompt, action, cancelPrompt, openPrompt } from "temzdf";
 import type { Position } from "temzdf";
 import { PROMPT_TYPE_VAR, command } from "temzdf/command";
+import history from "temzdf/history";
 import { rememberEx } from "./macros";
 import { recordJump } from "./marks";
 import { combine, leaveTransient, operator } from "./normal";
@@ -35,7 +36,10 @@ export function openCmdline(kind: "/" | "?" | ":", count: number | null): void {
     onChange: (line) => {
       if (open === o && kind !== ":" && options.incsearch) preview(o, line);
     },
-    onLine: (line) => finish(o, line, true),
+    onLine: (line) => {
+      history.add(kind === ":" ? "cmdline" : "search", line);
+      finish(o, line, true);
+    },
     onCancel: () => finish(o, "", false),
   });
   if (isNullish(p)) {

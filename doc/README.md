@@ -56,6 +56,9 @@ the way, with the reasons.
   history kept by the session (every pane's copies, Vim's registers as
   queries of it, the system clipboard read asynchronously, `temzdf
   copy`/`paste`).
+- [design/prompt-history.md](design/prompt-history.md): the prompts'
+  line history (`temzdf/history`): namespaces, the API, recording in
+  `onLine`, `promptType`, the keys, and stage 2 kept by the server.
 - [design/dot-repeat.md](design/dot-repeat.md): Vim's `.` for the text
   editor, an earlier draft superseded in part (`.` is built in the Vim
   script, `repeatLast`): recorded as actions, units, `repeat.set`, nesting.

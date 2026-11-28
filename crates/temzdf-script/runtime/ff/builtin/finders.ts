@@ -6,6 +6,7 @@
 import { action, openPrompt } from "temzdf";
 import type { Actions, PaneKind } from "temzdf";
 import { PROMPT_TYPE_VAR, command } from "temzdf/command";
+import history from "temzdf/history";
 import type { Action, Decoration, Detail, InvokeParams, Item, Renderer, Source } from "temzdf/ff";
 
 /** The items an action acts on: the marked ones, else the cursor's. */
@@ -213,6 +214,7 @@ export function commandActions(): Record<"execute" | "edit", Action<CommandDetai
             prompt: ":",
             text: `${name} `,
             onLine: (l) => {
+              history.add("cmdline", l);
               try {
                 command.execute(l);
               } catch (e) {

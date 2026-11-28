@@ -35,7 +35,7 @@ import type {
   Sorter,
 } from "temzdf/ff";
 import { byScore, fuzzy } from "temzdf/ff/builtin";
-import { isCmdline } from "temzdf/command";
+import { isCmdline, promptType } from "temzdf/command";
 import { keyset } from "temzdf/keyset";
 import { byMatch, exCommandSource } from "./cmdline";
 import { Merged } from "./merged";
@@ -1051,14 +1051,18 @@ export function cancel(): void {
 // ------------------------------------------------------------- mappings
 
 /** The keys: <C-n> and <C-p> select (starting a completion when none
- * runs), <C-y> accepts and <C-e> cancels while one runs; in the modes
- * where text is typed (settings.modes when enabled). <Tab> and <S-Tab> do
- * as <C-n> and <C-p> in the command line only (isCmdline). Namespace
- * builtin-ff-completion. */
+ * runs, except in a prompt with a promptType, where they are the
+ * history's: temzdf/history), <C-y> accepts and <C-e> cancels while one
+ * runs; in the modes where text is typed (settings.modes when enabled).
+ * <Tab> and <S-Tab> start and select in the command line only
+ * (isCmdline). Namespace builtin-ff-completion. */
 export const keys = keyset("builtin-ff-completion", (d) => {
   const modes = [...settings.modes];
-  d.map(modes, ["<C-n>"], () => next(), { desc: "completion: next" });
-  d.map(modes, ["<C-p>"], () => prev(), { desc: "completion: previous" });
+  // In prompts with a promptType only while a completion runs: the
+  // history's (priority -1) otherwise.
+  const selecting = (ctx: KeyContext) => active() || promptType(ctx) === undefined;
+  d.map(modes, ["<C-n>"], () => next(), { when: selecting, desc: "completion: next" });
+  d.map(modes, ["<C-p>"], () => prev(), { when: selecting, desc: "completion: previous" });
   // Vim's wildchar: in the command line, over the modes' own <Tab>.
   d.map(modes, ["<Tab>"], () => next(), { when: isCmdline, priority: 1, desc: "completion: next" });
   d.map(modes, ["<S-Tab>"], () => prev(), { when: isCmdline, priority: 1, desc: "completion: previous" });
@@ -1078,8 +1082,8 @@ export const exCommands = exCommandSource();
 
 /** Completing Ex commands in the command line (isCmdline): command names
  * (where a name is typed: at the start, after a range, after `|`) and
- * arguments (the command's `complete` option), started by hand (<Tab>,
- * <C-n>), names and options by prefix as Vim. Namespace
+ * arguments (the command's `complete` option), started by hand (<Tab>),
+ * names and options by prefix as Vim. Namespace
  * builtin-ff-cmdline. */
 export const commandLine = keyset(
   "builtin-ff-cmdline",
