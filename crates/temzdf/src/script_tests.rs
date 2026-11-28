@@ -265,8 +265,9 @@ pub fn run_one(file: &Path) -> Result<i32> {
     let settings = Settings { serve_forward: false, script: Some(ScriptSettings { config: Some(file), clean: false }) };
     let name = format!("test-{}", std::process::id());
     let mut s = Session::new(name, GEOMETRY, Hints::default(), settings, sink);
-    // Terminal panes run a known shell, not the user's $SHELL.
-    s.set_shell(Some(vec!["/bin/sh".into()]));
+    // Terminal panes run a known shell, not the user's $SHELL (%COMSPEC%).
+    let shell = if cfg!(windows) { "cmd.exe" } else { "/bin/sh" };
+    s.set_shell(Some(vec![shell.into()]));
     s.enable_test_reports();
     s.start(PaneSpec::File(scratch), Some(dir))?;
     let mut clipboard = String::new();

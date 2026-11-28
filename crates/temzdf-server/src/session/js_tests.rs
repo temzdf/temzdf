@@ -47,7 +47,7 @@ fn run_tests(name: &str, text: &str, tests: &str) -> Run {
     // past its deadline) is named before the process aborts.
     let watchdog = crate::watchdog::Watchdog::new(format!("run_tests({name})"), STEPS, Duration::from_secs(45));
     let mut s = Session::new(format!("js-{name}"), GEOMETRY, Hints::default(), settings, sink);
-    s.set_shell(Some(vec!["/bin/sh".into()]));
+    s.set_shell(Some(vec![if cfg!(windows) { "cmd.exe" } else { "/bin/sh" }.into()]));
     s.enable_test_reports();
     s.start(PaneSpec::File(file), None).unwrap();
     let mut run = Run { lines: Vec::new(), end: None };
