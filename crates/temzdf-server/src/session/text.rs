@@ -168,7 +168,7 @@ pub(super) fn undo_file_of(dir: &Path, file: &Path) -> PathBuf {
 fn write_undo_file(dir: Option<&Path>, buf: &Buffer, file: &Path) -> Result<(), String> {
     let dir = dir.ok_or("no state directory (HOME and XDG_STATE_HOME unset)")?;
     let json = buf.undo_tree().to_file(buf.text(), file);
-    super::swap::write_private(&undo_file_of(dir, file), json.as_bytes())
+    super::files::write_private(&undo_file_of(dir, file), json.as_bytes())
 }
 
 /// The undo tree kept for `file`, read as `text`; none when there is none,

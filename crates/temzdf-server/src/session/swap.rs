@@ -101,32 +101,7 @@ pub(super) fn read(path: &Path) -> Result<SwapFile, String> {
 /// replaced whole.
 pub(super) fn write(path: &Path, f: &SwapFile) -> Result<(), String> {
     let json = serde_json::to_string(f).map_err(|e| e.to_string())?;
-    write_private(path, json.as_bytes())
-}
-
-/// Write `bytes` to `path` for the user's eyes only, replaced whole: its
-/// directory made (0700) if missing, the bytes written to `PATH.tmp` (0600)
-/// and renamed over `path`.
-pub(super) fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    use std::io::Write;
-    let dir = path.parent().expect("in a directory");
-    let mut builder = std::fs::DirBuilder::new();
-    builder.recursive(true);
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    builder.create(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(".tmp");
-    let tmp = PathBuf::from(tmp);
-    let mut open = std::fs::OpenOptions::new();
-    open.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut open, 0o600);
-    let written = open.open(&tmp).and_then(|mut w| w.write_all(bytes).and_then(|()| w.sync_all()));
-    written.and_then(|()| std::fs::rename(&tmp, path)).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        format!("{}: {e}", path.display())
-    })
+    super::files::write_private(path, json.as_bytes())
 }
 
 impl Session {

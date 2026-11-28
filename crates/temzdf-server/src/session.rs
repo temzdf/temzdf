@@ -29,6 +29,7 @@ use temzdf_protocol::script::{FromHost, ScriptValue};
 
 mod borders;
 mod commands;
+mod files;
 mod floats;
 mod frame;
 #[cfg(test)]
