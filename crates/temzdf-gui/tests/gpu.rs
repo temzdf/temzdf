@@ -10,6 +10,17 @@ use temzdf_scene::{Attrs, Cell, Color, CursorShape, Frame, GlyphOverflow, Images
 use termpix_core::raster::{Blending, RgbaImage, RgbaRef, blit_blended};
 
 fn main() {
+    // cargo-nextest asks a test program for its tests first, as libtest
+    // answers (`--list --format terse`, and `--ignored` for the ignored
+    // ones): to it this program is one test, `gpu`, run with any other
+    // arguments.
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|a| a == "--list") {
+        if !args.iter().any(|a| a == "--ignored") {
+            println!("gpu: test");
+        }
+        return;
+    }
     if let Ok(icd) = std::env::var("TEMZDF_LAVAPIPE_ICD") {
         // SAFETY: the first thing this test program does, before any other
         // thread exists (no test harness: `harness = false`).
