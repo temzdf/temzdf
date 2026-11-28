@@ -3,7 +3,7 @@
 A workspace is a bundle of tab pages. Decided with the user on
 2026-11-28; **(user)** marks the user's decisions. So far only the
 core's data structures are ready for it: there is one workspace, and
-nothing a script, a key or a client sees changed.
+scripts see nothing of it but its variables.
 
 ## The model
 
@@ -43,6 +43,10 @@ nothing a script, a key or a client sees changed.
   (`WorkspaceId`) are numbered the same way **(user)**. Panes, their ids,
   buffers, the mouse state, `visual`, options, registers, storage, the
   script host, modes and highlights stay the session's **(user)**.
+- A workspace has variables, as buffers, panes and tab pages do
+  (`getVar("workspace", name)`, `VarOwner::Workspace`; decided with the
+  user on 2026-11-28, for the working directories of `:cd`). Only the current workspace's are
+  reached: `id` is refused until something names workspaces.
 - What counts every pane counts every workspace's: a terminal's size (the
   largest pane showing it), whether a pane is shown anywhere, laying out
   the panes and the floats. What answers in tab page numbers (`tabs()`,

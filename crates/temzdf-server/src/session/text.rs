@@ -886,9 +886,10 @@ impl Session {
     }
 
     /// `getVar(scope, name, id?)`, `setVar(scope, name, value, id?)`: a
-    /// buffer's, pane's or tab page's variable (the focused one's; tabs by
-    /// number from 1), held by the server (it outlives script host
-    /// restarts), gone with its owner.
+    /// buffer's, pane's, tab page's or the current workspace's variable
+    /// (the focused one's; tabs by number from 1; workspaces take no `id`
+    /// yet), held by the server (it outlives script host restarts), gone
+    /// with its owner.
     fn var_command(&mut self, name: &str, args: &[ScriptValue]) -> Result<(ScriptValue, Outcome), String> {
         let scope = args.first().and_then(ScriptValue::as_str).ok_or("which scope?")?;
         let var = args.get(1).and_then(ScriptValue::as_str).ok_or("which variable?")?.to_owned();
@@ -907,7 +908,12 @@ impl Session {
                 let i = id.map_or(self.cur_ws().tab, |n| (n as usize).wrapping_sub(1));
                 self.cur_ws().tabs.get(i).map(|t| super::VarOwner::Tab(t.id))
             }
-            other => return Err(format!("no scope {other:?} (buffer, pane, tab)")),
+            // (Nothing names a workspace yet: the current one's.)
+            "workspace" if id_arg.is_some_and(|v| *v != ScriptValue::Null) => {
+                return Err("a workspace takes no id (only the current one has variables)".into());
+            }
+            "workspace" => Some(super::VarOwner::Workspace(self.cur_ws().id)),
+            other => return Err(format!("no scope {other:?} (buffer, pane, tab, workspace)")),
         }
         .ok_or_else(|| format!("no {scope} {}", id.map_or("focused".into(), |i| i.to_string())))?;
         // Owners are never reused: forget those that went.
@@ -929,6 +935,7 @@ impl Session {
             super::VarOwner::Buffer(b) => self.has_buffer(b),
             super::VarOwner::Pane(p) => self.panes.contains_key(&p),
             super::VarOwner::Tab(t) => self.tab_index(t).is_some(),
+            super::VarOwner::Workspace(w) => self.workspaces.iter().any(|ws| ws.id == w),
         }
     }
 

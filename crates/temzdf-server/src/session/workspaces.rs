@@ -9,9 +9,9 @@ use super::tabs::{Tab, TabId};
 pub(super) type WorkspaceId = u32;
 
 pub(super) struct Workspace {
-    // (Nothing looks a workspace up or names it yet.)
-    #[allow(dead_code)]
+    /// Its variables' owner (`VarOwner::Workspace`).
     pub id: WorkspaceId,
+    // (Nothing names a workspace yet.)
     #[allow(dead_code)]
     pub name: Option<String>,
     /// The tab pages, and the current one's index.

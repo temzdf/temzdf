@@ -1024,8 +1024,9 @@ JavaScript strings index; out of range is clamped), ranges
   `text.setWordchars(class)` (a buffer's word characters, a regex class:
   Vim's `iskeyword`), `getVar(scope, name, id?)` and
   `setVar(scope, name, value, id?)` (`"buffer"`, `"pane"`, `"tab"`: Vim's
-  `b:`, `w:`, `t:`; JSON values, kept by the server, gone with their
-  owner);
+  `b:`, `w:`, `t:`; `"workspace"`: the current workspace's, which Vim has
+  nothing for, and which takes no `id`; JSON values, kept by the server,
+  gone with their owner);
 - undo: `text.undo()` and `text.redo()` (return the changed ranges; the
   cursor goes back where the step started), `text.undoBegin()` /
   `text.undoEnd()` (one step across mappings, e.g. a Vim Insert session),

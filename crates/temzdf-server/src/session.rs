@@ -337,7 +337,7 @@ pub struct Session {
     storage: storage::Storage,
     /// Highlight groups for text panes (scripts define them).
     highlights: temzdf_texteditor::Stamped<temzdf_texteditor::Highlights>,
-    /// Buffer, pane and tab page variables (`getVar`, `setVar`).
+    /// Buffer, pane, tab page and workspace variables (`getVar`, `setVar`).
     vars: HashMap<(VarOwner, String), ScriptValue>,
     /// `highlightPattern`: (namespace, pattern, style), painted in text panes.
     patterns: temzdf_texteditor::Stamped<Vec<(String, temzdf_texteditor::Pattern, String)>>,
@@ -1728,6 +1728,7 @@ pub(super) enum VarOwner {
     Buffer(BufferId),
     Pane(PaneId),
     Tab(tabs::TabId),
+    Workspace(workspaces::WorkspaceId),
 }
 
 /// The built-in modes, without mappings (the shipped JavaScript defaults,

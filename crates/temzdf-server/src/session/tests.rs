@@ -1406,6 +1406,35 @@ fn cmd(s: &mut Session, name: &str, args: &[&str]) -> Result<Outcome, String> {
     s.run_command(name, &args, Instant::now()).map(|(_, o)| o)
 }
 
+#[test]
+fn workspace_variables_are_the_current_workspaces_across_tab_pages() {
+    let sink: EventSink = Arc::new(|_| true);
+    let settings = Settings { serve_forward: false, script: None };
+    let mut s = Session::new("t".into(), GEOMETRY, Hints::default(), settings, sink);
+    let str = |x: &str| ScriptValue::Str(x.into());
+    let run = |s: &mut Session, name: &str, args: &[ScriptValue]| s.run_command(name, args, Instant::now());
+    let get = |s: &mut Session| run(s, "get-var", &[str("workspace"), str("x")]).unwrap().0;
+    assert_eq!(get(&mut s), ScriptValue::Null, "unset");
+    run(&mut s, "set-var", &[str("workspace"), str("x"), ScriptValue::Num(1.0)]).unwrap();
+    assert_eq!(get(&mut s), ScriptValue::Num(1.0));
+    // Not a tab page's: another tab page sees it too, and its own tab
+    // variable stays apart.
+    s.open_tab();
+    assert_eq!(s.cur_ws().tab, 1);
+    assert_eq!(get(&mut s), ScriptValue::Num(1.0), "on another tab page");
+    assert_eq!(run(&mut s, "get-var", &[str("tab"), str("x")]).unwrap().0, ScriptValue::Null);
+    s.enter_tab(0);
+    assert_eq!(get(&mut s), ScriptValue::Num(1.0), "back on the first");
+    // No way to name a workspace yet: an id is an error, either call's.
+    assert!(run(&mut s, "get-var", &[str("workspace"), str("x"), ScriptValue::Num(1.0)]).is_err());
+    let set = [str("workspace"), str("x"), ScriptValue::Num(2.0), ScriptValue::Num(1.0)];
+    assert!(run(&mut s, "set-var", &set).is_err());
+    assert_eq!(get(&mut s), ScriptValue::Num(1.0), "the refused set changed nothing");
+    // Unset.
+    run(&mut s, "set-var", &[str("workspace"), str("x"), ScriptValue::Null]).unwrap();
+    assert_eq!(get(&mut s), ScriptValue::Null);
+}
+
 /// The tab line's labels, in order (`tabs()`).
 fn labels(s: &mut Session) -> Vec<String> {
     let (list, _) = s.run_command("tabs", &[], Instant::now()).unwrap();

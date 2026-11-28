@@ -661,10 +661,10 @@ declare module "temzdf" {
     write(opts?: { path?: string; force?: boolean; buffer?: number }): void;
     /** Read a text buffer (the focused pane's) from its file again: the difference is one undoable edit, and the result the saved state */
     reload(buffer?: number): void;
-    /** A buffer's, pane's or tab page's variable (Vim's b:, w:, t:; the focused one's; tabs by number from 1); undefined when unset */
-    getVar(scope: "buffer" | "pane" | "tab", name: string, id?: number): unknown;
+    /** A buffer's, pane's, tab page's or the current workspace's variable (Vim's b:, w:, t:; a workspace's has no counterpart in Vim; the focused one's; tabs by number from 1; "workspace" takes no `id`: only the current one is reached); undefined when unset */
+    getVar(scope: "buffer" | "pane" | "tab" | "workspace", name: string, id?: number): unknown;
     /** Set one (JSON values; undefined unsets it). Held by the server: it outlives script host restarts and goes with its owner */
-    setVar(scope: "buffer" | "pane" | "tab", name: string, value: unknown, id?: number): void;
+    setVar(scope: "buffer" | "pane" | "tab" | "workspace", name: string, value: unknown, id?: number): void;
     /** Define a highlight group for text panes: colours "#rrggbb", a palette index or "default" (left out: unchanged under it) */
     highlight(
       name: string,
