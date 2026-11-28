@@ -339,7 +339,8 @@ declare module "temzdf" {
   export interface Events {
     SessionReady: [];
     SessionEndPre: [];
-    PaneOpened: [pane: number, kind: PaneKind];
+    /** `from`: the pane it came from (the pane split; else the pane focused when it was asked for: a float, a new tab page, newPane, a document's pane once the document opened), undefined for none */
+    PaneOpened: [pane: number, kind: PaneKind, from: number | undefined];
     PaneClosePre: [pane: number];
     PaneClosed: [pane: number];
     PaneFocused: [pane: number];

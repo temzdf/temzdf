@@ -8,14 +8,23 @@ pub(super) struct DocEntry {
     pub(super) name: String,
     pub(super) host: Option<DocumentHost>,
     pub(super) opening: Option<Opening>,
-    /// Panes to create once it opened, and the tabs they were asked for.
-    pub(super) waiting: Vec<(Spot, tabs::TabId)>,
+    /// Panes to create once it opened.
+    pub(super) waiting: Vec<Waiting>,
     forward: Option<forward::Server>,
     /// A forward search that came while it opened (its socket listens from
     /// the start: `temzdf --forward` sends one to the session it started).
     pub(super) forward_waiting: Option<Forward>,
     /// How the last pane showed it, for the next one.
     pub(super) view: Option<ViewState>,
+}
+
+/// A pane waiting for its document to open: where it goes, the tab it was
+/// asked for (see `Session::pin_spot`) and the pane focused then (its
+/// `PaneOpened`'s `from`).
+pub(super) struct Waiting {
+    pub(super) spot: Spot,
+    pub(super) tab: tabs::TabId,
+    pub(super) from: Option<PaneId>,
 }
 
 /// A file opens as a PDF by its extension, otherwise as text.
@@ -105,23 +114,27 @@ impl Session {
     }
 
     /// `spot` as asked for now, to wait for a document: a float goes to the
-    /// current tab rather than the one current once the file opened, and a
-    /// pane in the layout to this tab's layout.
-    pub(super) fn pin_spot(&self, spot: Spot) -> (Spot, tabs::TabId) {
+    /// current tab rather than the one current once the file opened, a
+    /// pane in the layout to this tab's layout, and it comes from the pane
+    /// it would come from now.
+    pub(super) fn pin_spot(&self, spot: Spot) -> Waiting {
+        let from = self.spot_origin(&spot);
         let spot = match spot {
             Spot::Float(spec) if spec.tab.is_none() => {
                 Spot::Float(floats::FloatSpec { tab: Some(tabs::FloatTab::Only(self.tab_id())), ..spec })
             }
             spot => spot,
         };
-        (spot, self.tab_id())
+        Waiting { spot, tab: self.tab_id(), from }
     }
 
     /// A pane that waited for document `doc` to open: in the tab it was
     /// asked for (see `pin_spot`), without taking the focus from this one.
-    pub(super) fn add_waiting_pane(&mut self, doc: DocId, spot: Spot, tab: tabs::TabId) {
+    pub(super) fn add_waiting_pane(&mut self, doc: DocId, w: Waiting) {
+        let Waiting { spot, tab, from } = w;
         if !matches!(spot, Spot::Split { .. }) || tab == self.tab_id() {
-            self.add_pdf_pane(doc, spot);
+            let focus = self.takes_focus(&spot);
+            self.add_pdf_pane_focused(doc, spot, focus, from);
             return;
         }
         // Its tab closed meanwhile: so did the pane.
@@ -132,7 +145,7 @@ impl Session {
             self.float_drag = None;
             let id = self.alloc_id();
             let placed = self.place_in(i, id, spot).map_err(|e| format!("{e:#}"));
-            match placed.and_then(|rect| self.insert_pane(id, rect, doc, false)) {
+            match placed.and_then(|rect| self.insert_pane(id, rect, doc, false, from)) {
                 // The pane that tab shows focused when entered.
                 Ok(()) => {
                     let tab = &mut self.cur_ws_mut().tabs[i];
@@ -147,13 +160,14 @@ impl Session {
     /// Create a pane on an open document (or show it in a pane).
     pub(super) fn add_pdf_pane(&mut self, doc: DocId, spot: Spot) -> Option<PaneId> {
         let focus = self.takes_focus(&spot);
-        self.add_pdf_pane_focused(doc, spot, focus)
+        let from = self.spot_origin(&spot);
+        self.add_pdf_pane_focused(doc, spot, focus, from)
     }
 
-    /// `add_pdf_pane`, the new pane focused if `focus`. Unlike `add_pane`,
-    /// what goes wrong is a message (the document opened in the
-    /// background, nobody waits for an answer).
-    fn add_pdf_pane_focused(&mut self, doc: DocId, spot: Spot, focus: bool) -> Option<PaneId> {
+    /// `add_pdf_pane`, the new pane focused if `focus` and coming from
+    /// `from`. Unlike `add_pane`, what goes wrong is a message (the
+    /// document opened in the background, nobody waits for an answer).
+    fn add_pdf_pane_focused(&mut self, doc: DocId, spot: Spot, focus: bool, from: Option<PaneId>) -> Option<PaneId> {
         self.docs.get(&doc)?.host.as_ref()?;
         if let Spot::Replace(p) = spot {
             if let Err(e) = self.show_in(p, doc) {
@@ -161,7 +175,7 @@ impl Session {
             }
             return Some(p);
         }
-        match self.open_pane(doc, spot, focus) {
+        match self.open_pane_from(doc, spot, focus, from) {
             Ok(id) => Some(id),
             Err(e) => {
                 self.message(&e);

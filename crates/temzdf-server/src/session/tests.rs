@@ -2372,7 +2372,14 @@ fn a_markdown_viewer_s_pane_kind_is_markdown_in_either_mode() {
     assert_eq!(s.md_mode(new), Some("text"));
     assert_eq!(
         s.script_events,
-        [("PaneOpened".to_owned(), vec![ScriptValue::Num(f64::from(new)), ScriptValue::Str("markdown".into())])]
+        [(
+            "PaneOpened".to_owned(),
+            vec![
+                ScriptValue::Num(f64::from(new)),
+                ScriptValue::Str("markdown".into()),
+                ScriptValue::Num(f64::from(text))
+            ]
+        )]
     );
     run(&mut s, "markdown.set-mode", &[ScriptValue::Str("graphics".into())]).unwrap();
     assert_eq!(kind(&mut s, new).as_deref(), Some("markdown"));
@@ -2813,6 +2820,53 @@ fn text_session(name: &str, content: &str) -> (Session, PathBuf) {
     default_mappings(&mut s.modes);
     s.start(PaneSpec::File(path.clone()), None).unwrap();
     (s, path)
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "the file system")]
+fn panes_record_when_they_were_focused_and_new_panes_where_they_came_from() {
+    let (mut s, path) = text_session("from.txt", "x\n");
+    let num = |n: PaneId| ScriptValue::Num(f64::from(n));
+    let run = |s: &mut Session, name: &str, args: &[ScriptValue]| s.run_command(name, args, Instant::now()).unwrap().0;
+    let used = |s: &mut Session, p: PaneId| pane_info(s, p).get("useTime").and_then(ScriptValue::as_num);
+    let first = s.focus();
+    let buf = pane_info(&mut s, first).get("buffer").cloned().unwrap();
+    assert!(used(&mut s, first).is_some(), "the first pane was focused");
+    s.listen(&["PaneOpened"]);
+    // The events' `from`s, in order, and none else.
+    let froms = |s: &mut Session| -> Vec<ScriptValue> {
+        std::mem::take(&mut s.script_events).into_iter().map(|(_, args)| args[2].clone()).collect()
+    };
+    s.script_events.clear();
+    // A split of the focused pane comes from it, and takes the focus.
+    let a = split_focused(&mut s, "right");
+    assert_eq!(froms(&mut s), [num(first)]);
+    assert!(used(&mut s, a) > used(&mut s, first), "focused after");
+    // A split of another pane comes from that one.
+    let opts = ScriptValue::map([("side", ScriptValue::Str("bottom".into())), ("pane", num(first))]);
+    let b = run(&mut s, "split", &[opts]).as_num().unwrap() as PaneId;
+    assert_eq!(froms(&mut s), [num(first)], "the pane split, not the focused {a}");
+    assert!(used(&mut s, b) > used(&mut s, a));
+    // A float that never took the focus: no time; from the focused pane.
+    let what = ScriptValue::map([("buffer", buf.clone())]);
+    let no_focus = ScriptValue::map([("focus", ScriptValue::Bool(false))]);
+    let f = run(&mut s, "open-float", &[what.clone(), no_focus]).as_num().unwrap() as PaneId;
+    assert_eq!(froms(&mut s), [num(b)]);
+    assert_eq!(used(&mut s, f), None, "never focused");
+    // Each focus change counts, session-wide.
+    run(&mut s, "focus-pane", &[num(first)]);
+    let t = used(&mut s, first).unwrap();
+    assert!(t > used(&mut s, b).unwrap(), "focused again");
+    run(&mut s, "focus-pane", &[num(first)]);
+    assert_eq!(used(&mut s, first), Some(t), "no change, no count");
+    // A new tab page's pane comes from the pane focused before it.
+    let n = run(&mut s, "new-tab", &[what]).as_num().unwrap() as PaneId;
+    assert_eq!(froms(&mut s), [num(first)]);
+    assert!(used(&mut s, n) > Some(t));
+    // Entering a tab page focuses its pane: that counts too.
+    run(&mut s, "goto-tab", &[ScriptValue::Num(1.0)]);
+    assert!(used(&mut s, first) > used(&mut s, n), "back on the first tab page");
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
 
 #[test]

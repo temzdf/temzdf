@@ -725,6 +725,36 @@ largest pane in any of them. All clients show the same tab page.
 - `panes()` gives each pane's `tab` (undefined for a float on every tab page).
 - Hooks: `TabEntered(n)`, `TabClosed(n)`.
 
+## The previous pane
+
+`panes()` gives each pane's `useTime`: when it last got the focus, a count
+of the focus changes of the whole session (larger is later), undefined for
+a pane never focused. `PaneOpened(pane, kind, from)` gives the pane a new
+pane came from: the pane split, else the pane focused when it was asked
+for (a float, a new tab page, `newPane`, a PDF's pane once its file
+opened), undefined for none. `temzdf/panes` decides from them
+(`doc/design/working-directories.md`):
+
+- `prevPane(tab?)`: the pane focused last in tab page `tab` (counted from
+  1; the current one by default), leaving out the focused pane, prompts,
+  panes never focused and panes whose variable `skipFocusBack` is `true`
+  (`action.setVar("pane", "skipFocusBack", true, pane)` for a popup of
+  your own); undefined when there is none (Vim's `winnr("#")`);
+- `contextPane()`: the focused pane, or while a prompt is focused the pane
+  it was opened from (`promptOrigin()`): what code run from a prompt passes
+  as `pane` where `action.*` would take the focused one.
+
+```ts
+import { action, keymap } from "temzdf";
+import { prevPane } from "temzdf/panes";
+// <C-b>; back to the pane focused before, as tmux's last-pane.
+keymap.add("normal", ";", () => {
+  const p = prevPane();
+  if (p !== undefined) action.focusPane(p);
+  action.exitMode();
+});
+```
+
 ## Status lines
 
 Each pane's bottom row is its status line, drawn by the session as text: a

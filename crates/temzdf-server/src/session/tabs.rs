@@ -188,6 +188,7 @@ impl Session {
         self.term_focus(focus, true);
         self.event("TabEntered", vec![ScriptValue::Num((number + 1) as f64)]);
         if self.panes.contains_key(&focus) && focus != old {
+            self.used(focus);
             self.event("PaneFocused", vec![ScriptValue::Num(focus as f64)]);
         }
         self.reset_mode(focus);

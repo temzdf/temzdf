@@ -62,6 +62,9 @@ the way, with the reasons.
 - [design/prompt-history.md](design/prompt-history.md): the prompts'
   line history (`temzdf/history`): namespaces, the API, recording in
   `onLine`, `promptType`, the keys, and stage 2 kept by the server.
+- [design/working-directories.md](design/working-directories.md): the
+  previous pane (`useTime`, `temzdf/panes`) and the pane a new pane came
+  from (`PaneOpened`'s `from`).
 - [design/storage.md](design/storage.md): the scripts' key-value
   storage (`temzdf/storage`): browsers' `storage` API, `storage.session`
   and `storage.local` shared by every session, the files, the limit, broken

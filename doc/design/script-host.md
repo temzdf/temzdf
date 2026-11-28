@@ -274,7 +274,8 @@ declarations. In short, `import { ... } from "temzdf"`:
   `feedkeys(keys, { remap })`, `currentMode()` (doc/design/keymaps.md).
 - `o.<option>` reads and sets options.
 - `on(event, fn, { nested })` (returns a function removing the hook,
-  `HostOp::Off`): `SessionReady`, `PaneOpened(id, kind)`,
+  `HostOp::Off`): `SessionReady`, `PaneOpened(id, kind, from)` (`from`:
+  the pane it came from, `doc/design/working-directories.md`),
   `PaneClosePre(id)` (also for each pane of a tab page `closeTab` or a
   middle click closes; not when `deleteBuffer` closes the pane: the buffer
   goes either way), `PaneClosed(id)`, `PaneFocused(id)`, `TabEntered(n)`,

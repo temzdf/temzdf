@@ -140,12 +140,13 @@ declare module "temzdf" {
     exitMode(): void;
     /** The current mode's name */
     currentMode(): string;
-    /** The panes of every tab (tab: its index from 1, undefined for a float on all tabs; focusable: false for a float that never takes the focus; rect: the pane in cells from the screen's top left, its status line included, a float's frame not) */
+    /** The panes of every tab (tab: its index from 1, undefined for a float on all tabs; focusable: false for a float that never takes the focus; useTime: when it last got the focus, a count of focus changes across the session (larger: later), undefined for a pane never focused (Emacs' window use time); rect: the pane in cells from the screen's top left, its status line included, a float's frame not) */
     panes(): {
       id: number;
       kind: PaneKind;
       buffer: number;
       focused: boolean;
+      useTime: number | undefined;
       floating: boolean;
       focusable: boolean;
       tab: number | undefined;

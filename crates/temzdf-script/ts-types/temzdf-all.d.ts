@@ -343,7 +343,8 @@ declare module "temzdf" {
   export interface Events {
     SessionReady: [];
     SessionEndPre: [];
-    PaneOpened: [pane: number, kind: PaneKind];
+    /** `from`: the pane it came from (the pane split; else the pane focused when it was asked for: a float, a new tab page, newPane, a document's pane once the document opened), undefined for none */
+    PaneOpened: [pane: number, kind: PaneKind, from: number | undefined];
     PaneClosePre: [pane: number];
     PaneClosed: [pane: number];
     PaneFocused: [pane: number];
@@ -614,12 +615,13 @@ declare module "temzdf" {
     exitMode(): void;
     /** The current mode's name */
     currentMode(): string;
-    /** The panes of every tab (tab: its index from 1, undefined for a float on all tabs; focusable: false for a float that never takes the focus; rect: the pane in cells from the screen's top left, its status line included, a float's frame not) */
+    /** The panes of every tab (tab: its index from 1, undefined for a float on all tabs; focusable: false for a float that never takes the focus; useTime: when it last got the focus, a count of focus changes across the session (larger: later), undefined for a pane never focused (Emacs' window use time); rect: the pane in cells from the screen's top left, its status line included, a float's frame not) */
     panes(): {
       id: number;
       kind: PaneKind;
       buffer: number;
       focused: boolean;
+      useTime: number | undefined;
       floating: boolean;
       focusable: boolean;
       tab: number | undefined;
@@ -1284,6 +1286,21 @@ const history: {
 export {
 	history as default,
 };
+
+}
+
+declare module "temzdf/panes" {
+/** The pane focused last in tab page `tab` (counted from 1; the current
+ * one by default), but the focused pane, prompts, panes whose variable
+ * `skipFocusBack` is `true` and panes never focused; undefined when there
+ * is none. Vim's `winnr("#")`, by the panes' useTime. */
+export function prevPane(tab?: number): number | undefined;
+/** The pane the user works in: the focused pane, or while a prompt is
+ * focused the pane it was opened from (`promptOrigin()`, when it is still
+ * there); undefined when there is none. What the `action.*` defaults act
+ * on is the focused pane; code run from a prompt (completing a file name)
+ * passes this instead. Vim's `prevwin_curwin()`. */
+export function contextPane(): number | undefined;
 
 }
 

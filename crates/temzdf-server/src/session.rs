@@ -60,7 +60,7 @@ mod workspaces;
 
 use frame::Keys;
 use input::Invoked;
-use pdf::DocEntry;
+use pdf::{DocEntry, Waiting};
 
 pub use commands::action_names;
 pub use options::{Options, ShowTabline, TextOptions};
@@ -233,6 +233,9 @@ struct PaneEntry {
     rect: Rect,
     /// The status line shows (its bottom row); on by default.
     status_line: bool,
+    /// When it last got the focus (`Session::focus_clock`; `None`: never):
+    /// `panes()`'s `useTime`, which scripts find the previous pane by.
+    use_time: Option<u64>,
 }
 
 /// Where a pane's content goes in `rect`: all of it, or the rows above its
@@ -252,7 +255,7 @@ fn content_geometry(r: Rect, cell: termpix_core::geom::CellSize, old: Option<Geo
 
 impl PaneEntry {
     fn new(kind: Kind, rect: Rect) -> Self {
-        Self { kind, rect, status_line: true }
+        Self { kind, rect, status_line: true, use_time: None }
     }
 
     /// Where its content goes (see [`content_rect`]).
@@ -368,6 +371,8 @@ pub struct Session {
     next_workspace: workspaces::WorkspaceId,
     next_tab: tabs::TabId,
     next_id: u32,
+    /// Counts focus changes, session-wide: each pane's `use_time`.
+    focus_clock: u64,
     modes: Modes<Target>,
     matcher: Matcher,
     history: History,
@@ -458,6 +463,7 @@ impl Session {
             next_workspace: 2,
             next_tab: 2,
             next_id: 1,
+            focus_clock: 0,
             modes,
             matcher: Matcher::default(),
             history: History::new("normal", Options::default().modehistory),
@@ -687,18 +693,50 @@ impl Session {
     }
 
     /// A new pane at `spot` (not `Spot::Replace`) showing buffer `buf`
-    /// (a terminal, a text or an open document), focused if `focus`.
+    /// (a terminal, a text or an open document), focused if `focus`; it
+    /// comes from `spot_origin`'s pane.
     fn open_pane(&mut self, buf: BufferId, spot: Spot, focus: bool) -> Result<PaneId, String> {
+        let from = self.spot_origin(&spot);
+        self.open_pane_from(buf, spot, focus, from)
+    }
+
+    /// `open_pane`, the pane said to come from `from` (a pane that waited
+    /// for its document: the pane focused when it was asked for).
+    fn open_pane_from(
+        &mut self,
+        buf: BufferId,
+        spot: Spot,
+        focus: bool,
+        from: Option<PaneId>,
+    ) -> Result<PaneId, String> {
         let id = self.alloc_id();
         let rect = self.place(id, spot).map_err(|e| format!("{e:#}"))?;
-        self.insert_pane(id, rect, buf, focus)?;
+        self.insert_pane(id, rect, buf, focus, from)?;
         Ok(id)
     }
 
+    /// The pane a new pane at `spot` comes from (`PaneOpened`'s `from`): the
+    /// pane it splits, else the focused one; asked before it is placed (a
+    /// new tab page has no focus yet).
+    fn spot_origin(&self, spot: &Spot) -> Option<PaneId> {
+        match spot {
+            Spot::Split { target: Some(t), .. } if self.panes.contains_key(t) => Some(*t),
+            _ => Some(self.focus()).filter(|p| self.panes.contains_key(p)),
+        }
+    }
+
     /// Pane `id`, placed at `rect`, shows buffer `buf`: hooks hear
-    /// `PaneOpened` (then `PaneFocused` if `focus`). A document no other
-    /// pane shows is shown the way its last pane did.
-    fn insert_pane(&mut self, id: PaneId, rect: Rect, buf: BufferId, focus: bool) -> Result<(), String> {
+    /// `PaneOpened` with `from`, the pane it came from (`spot_origin`;
+    /// then `PaneFocused` if `focus`). A document no other pane shows is
+    /// shown the way its last pane did.
+    fn insert_pane(
+        &mut self,
+        id: PaneId,
+        rect: Rect,
+        buf: BufferId,
+        focus: bool,
+        from: Option<PaneId>,
+    ) -> Result<(), String> {
         // The size its pane gives it (a status line shows by default).
         let g = content_geometry(content_rect(rect, true), self.geometry.cell, None);
         let kind = match self.kind_for(buf, id, g) {
@@ -711,7 +749,10 @@ impl Session {
         let restore = matches!(kind, Kind::Pdf { .. }) && !self.shown(buf);
         let name = self.kind_buffer(&kind).1;
         self.panes.insert(id, PaneEntry::new(kind, rect));
-        self.event("PaneOpened", vec![ScriptValue::Num(id as f64), ScriptValue::Str(name.into())]);
+        // (Gone meanwhile: from nowhere.)
+        let from =
+            from.filter(|p| self.panes.contains_key(p)).map_or(ScriptValue::Null, |p| ScriptValue::Num(p as f64));
+        self.event("PaneOpened", vec![ScriptValue::Num(id as f64), ScriptValue::Str(name.into()), from]);
         if focus {
             self.set_focus(id);
         }
@@ -837,7 +878,7 @@ impl Session {
         if let Some(d) = self.docs.get_mut(&buf)
             && d.host.is_none()
         {
-            d.waiting.push((Spot::Replace(pane), tab));
+            d.waiting.push(Waiting { spot: Spot::Replace(pane), tab, from: Some(pane) });
             return Ok(Outcome::None);
         }
         // A terminal shown again shows its end.
@@ -1057,6 +1098,7 @@ impl Session {
         }
         let id = self.alloc_id();
         let focus = self.takes_focus(&spot);
+        let from = self.spot_origin(&spot);
         let rect = self.place(id, spot)?;
         // The size its pane will give it (status lines show by default).
         let geometry = content_geometry(content_rect(rect, true), self.geometry.cell, None);
@@ -1067,7 +1109,7 @@ impl Session {
                 return Err(e);
             }
         };
-        self.insert_pane(id, rect, buf, focus).map_err(anyhow::Error::msg)?;
+        self.insert_pane(id, rect, buf, focus, from).map_err(anyhow::Error::msg)?;
         Ok(id)
     }
 
@@ -1109,9 +1151,19 @@ impl Session {
             self.term_focus(p, gained);
         }
         self.cur_tab_mut().focus = id;
+        self.used(id);
         self.event("PaneFocused", vec![ScriptValue::Num(id as f64)]);
         // The history starts again from the pane's own mode.
         self.reset_mode(id);
+    }
+
+    /// Pane `id` got the focus now (its `use_time`): wherever `PaneFocused`
+    /// is heard, not where the focus moves for a moment (`text.type`).
+    pub(super) fn used(&mut self, id: PaneId) {
+        if let Some(e) = self.panes.get_mut(&id) {
+            self.focus_clock += 1;
+            e.use_time = Some(self.focus_clock);
+        }
     }
 
     /// An error message, in a floating notice until the next key.
@@ -1262,8 +1314,8 @@ impl Session {
                         self.buffer_created(id);
                         let Some(entry) = self.docs.get_mut(&id) else { return Outcome::Redraw };
                         let forward = entry.forward_waiting.take();
-                        for (spot, tab) in std::mem::take(&mut entry.waiting) {
-                            self.add_waiting_pane(id, spot, tab);
+                        for w in std::mem::take(&mut entry.waiting) {
+                            self.add_waiting_pane(id, w);
                         }
                         if let Some(req) = forward {
                             let _ = self.handle_inner(SessionEvent::Forward(id, req), now);

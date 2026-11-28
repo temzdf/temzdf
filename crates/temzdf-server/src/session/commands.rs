@@ -610,6 +610,7 @@ impl Session {
                             ("kind", ScriptValue::Str(kind.into())),
                             ("buffer", ScriptValue::Num(buffer as f64)),
                             ("focused", ScriptValue::Bool(id == self.focus())),
+                            ("useTime", e.use_time.map_or(ScriptValue::Null, |t| ScriptValue::Num(t as f64))),
                             ("floating", ScriptValue::Bool(self.is_float(id))),
                             (
                                 "focusable",
