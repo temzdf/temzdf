@@ -42,6 +42,24 @@ is in `todo.md` ("Deferred").
   (a count, a flag byte each, a handle each: what libuv does for Puppeteer
   and Playwright), so it is started with a `CreateProcessW` of our own,
   the pipes' child ends inheritable only until it returns.
+- **Handles a spawn on another thread may take** (decided with the user
+  after an unsafe review, 2026-11-29): Windows inherits by a flag on the
+  handle, so whatever is inheritable when any thread calls
+  `CreateProcessW` goes to that child. Our pipes' child ends are, while
+  `spawn` runs, and std's `Command` (the scripts' `temzdf/process` runs it
+  on a thread of its own) inherits every inheritable handle: a command
+  started then holds a copy of the browser's reply pipe, and the reading
+  thread sees no end until it exits. Nothing on our side can prevent that
+  (a broker process or writing into a suspended child, as Raymond Chen and
+  purplesyringa's "race-free handle inheritance" describe, need more than
+  Chromium offers), so it is made harmless instead: dropping a browser
+  mutes its reading thread (nothing more reaches the session, not even
+  the end, which would mark a later browser's pages gone), cancels its
+  read on Windows (`CancelSynchronousIo`) and lets it go after a second
+  otherwise; it ends with its pipe when the last copy closes. The other
+  way round, Chromium inherits only its pipes and the null device
+  (`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`, as Python's `subprocess` since
+  3.7 and Go's `syscall` do), not another spawn's stdio pipes.
 - **One browser per session** **(user)**, started by the first page,
   ended with the last: a page is a target (a tab) attached in flat mode,
   its messages told apart by `sessionId`. A temporary profile

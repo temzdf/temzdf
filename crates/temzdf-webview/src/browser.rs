@@ -5,12 +5,16 @@
 //! sandbox stays on. On Unix the pipes become fds 3 and 4 in `pre_exec`; on
 //! Windows Chromium takes them as the C runtime's descriptors 3 and 4,
 //! which a parent passes in `STARTUPINFOW.lpReserved2` (as libuv does for
-//! Puppeteer and Playwright), so it is started with `CreateProcessW`.
+//! Puppeteer and Playwright), so it is started with `CreateProcessW`,
+//! inheriting only its pipes and the null device (an attribute's handle
+//! list). Ending it never waits on its reading thread for long
+//! (`Reader::stop`).
 
 use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -26,7 +30,7 @@ pub struct Browser {
     conn: cdp::Conn<File>,
     proc: Proc,
     profile: PathBuf,
-    reader: Option<JoinHandle<()>>,
+    reader: Option<Reader>,
 }
 
 impl cdp::Send for Browser {
@@ -46,9 +50,7 @@ impl Browser {
                 return Err(io::Error::new(e.kind(), format!("cannot start {}: {e}", exe.display())));
             }
         };
-        let reader = std::thread::Builder::new()
-            .name("webview-cdp".into())
-            .spawn(move || cdp::read_loop(replies, |m| sink(m)))?;
+        let reader = Reader::start(replies, sink)?;
         let browser = Self { conn: cdp::Conn::new(commands), proc, profile, reader: Some(reader) };
         // Targets' URLs come as Target.targetInfoChanged.
         cdp::Send::send(&browser, None, "Target.setDiscoverTargets", json!({ "discover": true }))?;
@@ -58,6 +60,59 @@ impl Browser {
     /// The child's process id.
     pub fn pid(&self) -> u32 {
         self.proc.pid()
+    }
+}
+
+/// The thread reading the browser's messages, and whether they still go
+/// anywhere.
+struct Reader {
+    thread: JoinHandle<()>,
+    muted: Arc<AtomicBool>,
+}
+
+impl Reader {
+    fn start(replies: impl io::Read + std::marker::Send + 'static, sink: Sink) -> io::Result<Self> {
+        let muted = Arc::new(AtomicBool::new(false));
+        let m = Arc::clone(&muted);
+        let thread = std::thread::Builder::new().name("webview-cdp".into()).spawn(move || {
+            cdp::read_loop(replies, |msg| {
+                if !m.load(Ordering::Acquire) {
+                    sink(msg);
+                }
+            })
+        })?;
+        Ok(Self { thread, muted })
+    }
+
+    /// Pass nothing on from now, then end the thread within `wait`: true
+    /// if it ended. Its stream ends only once every copy of the pipe's
+    /// writing end is closed, and a process started meanwhile by another
+    /// thread may hold one (on Windows std's spawns inherit every
+    /// inheritable handle, ours too while `spawn` runs). On Windows its
+    /// read is cancelled; otherwise, or if that fails, the thread is let
+    /// go at the deadline: muted, it reports nothing (not even the end,
+    /// which would mark a later browser's pages gone), and it ends, with
+    /// its pipe and buffer, when the last writing end closes.
+    fn stop(self, wait: Duration) -> bool {
+        self.muted.store(true, Ordering::Release);
+        let deadline = Instant::now() + wait;
+        loop {
+            if self.thread.is_finished() {
+                let _ = self.thread.join();
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            // Again each time: the thread may not have been in its read.
+            #[cfg(windows)]
+            {
+                use std::os::windows::io::AsRawHandle;
+                // SAFETY: the thread's handle, open while `self.thread` is.
+                unsafe { windows_sys::Win32::System::IO::CancelSynchronousIo(self.thread.as_raw_handle()) };
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 }
 
@@ -132,40 +187,62 @@ fn spawn(exe: &Path, args: &[String]) -> io::Result<(Proc, File, File)> {
     Ok((Proc(child), File::from(OwnedFd::from(cmd_write)), File::from(OwnedFd::from(reply_read))))
 }
 
+/// A pipe, its ends owned; `inherit_read`: which end a child gets (made
+/// inheritable; the other never is).
+#[cfg(windows)]
+fn pipe(inherit_read: bool) -> io::Result<(std::os::windows::io::OwnedHandle, std::os::windows::io::OwnedHandle)> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::Foundation::{HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation};
+    use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
+    use windows_sys::Win32::System::Pipes::CreatePipe;
+    let sa = SECURITY_ATTRIBUTES {
+        nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: std::ptr::null_mut(),
+        bInheritHandle: 1,
+    };
+    let (mut r, mut w): (HANDLE, HANDLE) = (std::ptr::null_mut(), std::ptr::null_mut());
+    // SAFETY: plain out-parameters and an attributes struct alive here.
+    if unsafe { CreatePipe(&mut r, &mut w, &sa, 0) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: CreatePipe made both handles; we own them from here.
+    let (r, w) = unsafe { (OwnedHandle::from_raw_handle(r), OwnedHandle::from_raw_handle(w)) };
+    // The parent's end is not inherited (by this child or any other).
+    let ours = if inherit_read { &w } else { &r };
+    // SAFETY: a handle we own.
+    if unsafe { SetHandleInformation(ours.as_raw_handle(), HANDLE_FLAG_INHERIT, 0) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok((r, w))
+}
+
 /// Start `exe` with `args`, the pipes passed as the C runtime's
 /// descriptors 3 and 4 (see the module's comment).
 #[cfg(windows)]
 fn spawn(exe: &Path, args: &[String]) -> io::Result<(Proc, File, File)> {
+    use std::ffi::c_void;
     use std::os::windows::ffi::OsStrExt;
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use windows_sys::Win32::Foundation::{HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, SetHandleInformation};
-    use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
-    use windows_sys::Win32::System::Pipes::CreatePipe;
     use windows_sys::Win32::System::Threading::{
-        CREATE_NO_WINDOW, CreateProcessW, PROCESS_INFORMATION, STARTF_USESTDHANDLES, STARTUPINFOW,
+        CREATE_NO_WINDOW, CreateProcessW, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT,
+        InitializeProcThreadAttributeList, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROCESS_INFORMATION,
+        STARTF_USESTDHANDLES, STARTUPINFOEXW, STARTUPINFOW, UpdateProcThreadAttribute,
     };
 
-    /// A pipe, its ends owned; `inherit_read`: which end the child gets.
-    fn pipe(inherit_read: bool) -> io::Result<(OwnedHandle, OwnedHandle)> {
-        let sa = SECURITY_ATTRIBUTES {
-            nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
-            lpSecurityDescriptor: std::ptr::null_mut(),
-            bInheritHandle: 1,
-        };
-        let (mut r, mut w): (HANDLE, HANDLE) = (std::ptr::null_mut(), std::ptr::null_mut());
-        // SAFETY: plain out-parameters and an attributes struct alive here.
-        if unsafe { CreatePipe(&mut r, &mut w, &sa, 0) } == 0 {
-            return Err(io::Error::last_os_error());
+    /// An attribute list, deleted when dropped (its memory pointer-aligned).
+    struct Attributes(Vec<usize>);
+    impl Attributes {
+        fn ptr(&mut self) -> *mut c_void {
+            self.0.as_mut_ptr().cast()
         }
-        // SAFETY: CreatePipe made both handles; we own them from here.
-        let (r, w) = unsafe { (OwnedHandle::from_raw_handle(r), OwnedHandle::from_raw_handle(w)) };
-        // The parent's end is not inherited (by this child or any other).
-        let ours = if inherit_read { &w } else { &r };
-        // SAFETY: a handle we own.
-        if unsafe { SetHandleInformation(ours.as_raw_handle(), HANDLE_FLAG_INHERIT, 0) } == 0 {
-            return Err(io::Error::last_os_error());
+    }
+    impl Drop for Attributes {
+        fn drop(&mut self) {
+            // SAFETY: initialised by InitializeProcThreadAttributeList
+            // (an Attributes exists only then), deleted once.
+            unsafe { DeleteProcThreadAttributeList(self.ptr()) };
         }
-        Ok((r, w))
     }
 
     // Commands: we write, it reads on its descriptor 3. Replies: it writes
@@ -176,6 +253,38 @@ fn spawn(exe: &Path, args: &[String]) -> io::Result<(Proc, File, File)> {
     let null = File::options().read(true).write(true).open("NUL")?;
     // SAFETY: a handle we own.
     if unsafe { SetHandleInformation(null.as_raw_handle(), HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // It inherits these three and nothing else: not what another thread's
+    // spawn has made inheritable meanwhile (std's stdio pipes, say). Ours
+    // are inheritable until this returns, so such a spawn, which inherits
+    // every inheritable handle, may still take them: Reader::stop copes.
+    // Declared before the list, which points at it, so dropped after.
+    let inherited: [HANDLE; 3] = [cmd_read.as_raw_handle(), reply_write.as_raw_handle(), null.as_raw_handle()];
+    let mut size = 0usize;
+    // SAFETY: asks for the size only (failing with ERROR_INSUFFICIENT_BUFFER,
+    // as documented); nothing is written but `size`.
+    unsafe { InitializeProcThreadAttributeList(std::ptr::null_mut(), 1, 0, &mut size) };
+    let mut buffer = vec![0usize; size.div_ceil(size_of::<usize>())];
+    // SAFETY: `buffer` holds `size` bytes, pointer-aligned.
+    if unsafe { InitializeProcThreadAttributeList(buffer.as_mut_ptr().cast(), 1, 0, &mut size) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut attributes = Attributes(buffer);
+    // SAFETY: an initialised list; `inherited` outlives it (see above) and
+    // holds open, inheritable handles, none null or a pseudo handle.
+    if unsafe {
+        UpdateProcThreadAttribute(
+            attributes.ptr(),
+            0,
+            PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
+            inherited.as_ptr().cast(),
+            size_of_val(&inherited),
+            std::ptr::null_mut(),
+            std::ptr::null(),
+        )
+    } == 0
+    {
         return Err(io::Error::last_os_error());
     }
     // The C runtime's inherited descriptors: their count, a flag byte each
@@ -203,21 +312,22 @@ fn spawn(exe: &Path, args: &[String]) -> io::Result<(Proc, File, File)> {
         .chain([0])
         .collect();
     let app: Vec<u16> = exe.as_os_str().encode_wide().chain([0]).collect();
-    let si = STARTUPINFOW {
-        cb: size_of::<STARTUPINFOW>() as u32,
-        dwFlags: STARTF_USESTDHANDLES,
-        cbReserved2: reserved.len() as u16,
-        lpReserved2: reserved.as_mut_ptr(),
-        hStdInput: null.as_raw_handle(),
-        hStdOutput: null.as_raw_handle(),
-        hStdError: null.as_raw_handle(),
-        ..Default::default()
+    let si = STARTUPINFOEXW {
+        StartupInfo: STARTUPINFOW {
+            cb: size_of::<STARTUPINFOEXW>() as u32,
+            dwFlags: STARTF_USESTDHANDLES,
+            cbReserved2: reserved.len() as u16,
+            lpReserved2: reserved.as_mut_ptr(),
+            hStdInput: null.as_raw_handle(),
+            hStdOutput: null.as_raw_handle(),
+            hStdError: null.as_raw_handle(),
+            ..Default::default()
+        },
+        lpAttributeList: attributes.ptr(),
     };
     let mut pi = PROCESS_INFORMATION::default();
-    // SAFETY: NUL-terminated wide strings and structs alive for the call;
-    // the inherited handles are ours and open. Handles another thread makes
-    // inheritable meanwhile would be inherited too (std's own spawns make
-    // none); ours are inheritable only until this returns.
+    // SAFETY: NUL-terminated wide strings, the attribute list and the
+    // structs alive for the call; the inherited handles are ours and open.
     let ok = unsafe {
         CreateProcessW(
             app.as_ptr(),
@@ -225,16 +335,17 @@ fn spawn(exe: &Path, args: &[String]) -> io::Result<(Proc, File, File)> {
             std::ptr::null(),
             std::ptr::null(),
             1,
-            CREATE_NO_WINDOW,
+            CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT,
             std::ptr::null(),
             std::ptr::null(),
-            &si,
+            &si.StartupInfo,
             &mut pi,
         )
     };
     if ok == 0 {
         return Err(io::Error::last_os_error());
     }
+    drop(attributes);
     // SAFETY: CreateProcessW made both handles; we own them from here.
     let (process, _thread) =
         unsafe { (OwnedHandle::from_raw_handle(pi.hProcess), OwnedHandle::from_raw_handle(pi.hThread)) };
@@ -321,6 +432,9 @@ impl Proc {
     }
 }
 
+/// How long dropping a browser waits for its reading thread.
+const READER_WAIT: Duration = Duration::from_secs(1);
+
 impl Drop for Browser {
     fn drop(&mut self) {
         // Asked to close first, so it writes no crash report; then made to.
@@ -334,7 +448,7 @@ impl Drop for Browser {
             std::thread::sleep(Duration::from_millis(20));
         }
         if let Some(r) = self.reader.take() {
-            let _ = r.join();
+            r.stop(READER_WAIT);
         }
         let _ = std::fs::remove_dir_all(&self.profile);
     }
@@ -342,7 +456,76 @@ impl Drop for Browser {
 
 #[cfg(test)]
 mod tests {
-    use super::quote;
+    use super::{Reader, quote};
+    use crate::cdp::Incoming;
+    use std::io::{self, Read, Write};
+    use std::sync::{Arc, Mutex, mpsc};
+    use std::time::{Duration, Instant};
+
+    /// A pipe as `spawn` makes them: (reading end, writing end).
+    fn pipe() -> (std::fs::File, std::fs::File) {
+        #[cfg(windows)]
+        {
+            let (r, w) = super::pipe(false).unwrap();
+            (r.into(), w.into())
+        }
+        #[cfg(not(windows))]
+        {
+            let (r, w) = io::pipe().unwrap();
+            (std::os::fd::OwnedFd::from(r).into(), std::os::fd::OwnedFd::from(w).into())
+        }
+    }
+
+    /// `r`, saying on `ended` when its reads end (the end, or an error).
+    struct Watched<R> {
+        r: R,
+        ended: mpsc::Sender<()>,
+    }
+
+    impl<R: Read> Read for Watched<R> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let n = self.r.read(buf);
+            if !matches!(n, Ok(1..)) {
+                let _ = self.ended.send(());
+            }
+            n
+        }
+    }
+
+    #[test]
+    fn a_reader_stops_in_time_though_another_holds_the_writing_end_and_says_nothing_after() {
+        let (r, mut w) = pipe();
+        let (ended, end) = mpsc::channel();
+        let got = Arc::new(Mutex::new(Vec::new()));
+        let g = Arc::clone(&got);
+        let reader =
+            Reader::start(Watched { r, ended }, Arc::new(move |m: Incoming| g.lock().unwrap().push(m))).unwrap();
+        // Messages pass while it runs.
+        w.write_all(br#"{"id":1,"result":{}}"#).unwrap();
+        w.write_all(&[0]).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while got.lock().unwrap().is_empty() {
+            assert!(Instant::now() < deadline, "the message never came");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // `w` stays open, as if a process started meanwhile held a copy.
+        let start = Instant::now();
+        let ended_itself = reader.stop(Duration::from_millis(300));
+        assert!(start.elapsed() < Duration::from_secs(2), "stop waited {:?}", start.elapsed());
+        // Windows cancels the read; elsewhere the thread is let go.
+        assert_eq!(ended_itself, cfg!(windows));
+        if !ended_itself {
+            // What comes after, and the end, go nowhere.
+            w.write_all(br#"{"id":2,"result":{}}"#).unwrap();
+            w.write_all(&[0]).unwrap();
+            drop(w);
+            end.recv_timeout(Duration::from_secs(5)).expect("the reads never ended");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let got = got.lock().unwrap();
+        assert_eq!(got.len(), 1, "passed on after stop: {:?}", &got[1..]);
+        assert!(matches!(got[0], Incoming::Reply { id: 1, .. }));
+    }
 
     #[test]
     fn windows_arguments_are_quoted_as_the_runtime_splits_them() {
