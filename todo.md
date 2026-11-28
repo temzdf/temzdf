@@ -63,7 +63,11 @@ server on one `Session`). Next and open:
   bottom). Needs the terminal, mode and the `resized to geometry` log line.
 - [ ] Workspaces: decide how to switch them and the rest left open in
   `doc/design/workspaces.md` ("Not decided yet"); the core holds one
-  workspace so far (2026-11-28).
+  workspace so far (2026-11-28). Before a second workspace can be made:
+  `tab_of`, `layouts` and the lookups by tab id in
+  `crates/temzdf-server/src/session/tabs.rs` look in the current workspace
+  only, so closing a pane of another workspace by id would go wrong (the
+  same section).
 - [ ] PDF panes' fixed keys (the outline) as mappings: deferred by the user
   (decision 8 of `doc/design/keymaps.md`, which weighs the ways).
 - [ ] Naming and crate layout once temzdf is more than a PDF viewer (open
