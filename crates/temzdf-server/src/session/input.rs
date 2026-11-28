@@ -90,7 +90,7 @@ impl Session {
         let mut out = Outcome::None;
         // A PDF pane's own keys (its search prompt, outline, link preview)
         // come before mappings, unless a key sequence is under way.
-        let focus = self.focus;
+        let focus = self.focus();
         if self.matcher.pending().is_empty()
             && !self.matcher.has_input()
             && let Some(Kind::Pdf { pane, .. }) = self.panes.get_mut(&focus).map(|e| &mut e.kind)
@@ -242,7 +242,7 @@ impl Session {
             ("keys", ScriptValue::Str(keys)),
             ("count", count),
             ("mode", ScriptValue::Str(self.history.current().to_owned())),
-            ("pane", ScriptValue::Num(self.focus as f64)),
+            ("pane", ScriptValue::Num(self.focus() as f64)),
             ("source", ScriptValue::Str(source.to_owned())),
         ]);
         self.current_invocation = Some(self.inv_seq);
@@ -302,7 +302,7 @@ impl Session {
     /// What a PDF pane's action asks of the session (the focused pane's).
     pub(super) fn pdf_outcome(&mut self, action: pane::Action) -> Outcome {
         match action {
-            pane::Action::Quit => self.request_close(self.focus),
+            pane::Action::Quit => self.request_close(self.focus()),
             pane::Action::Redraw => Outcome::Redraw,
             pane::Action::None => Outcome::None,
         }
@@ -310,14 +310,14 @@ impl Session {
 
     /// The focused pane takes typed text (a text or input pane).
     fn focused_takes_text(&self) -> bool {
-        matches!(self.panes.get(&self.focus).map(|e| &e.kind), Some(Kind::Text { .. }))
+        matches!(self.panes.get(&self.focus()).map(|e| &e.kind), Some(Kind::Text { .. }))
     }
 
     /// An `InvokePost` argument with the cursor and selection after it (the
     /// focused text pane's; null elsewhere).
     pub(super) fn with_cursor(&self, info: ScriptValue) -> ScriptValue {
         let ScriptValue::Map(mut fields) = info else { return info };
-        let (cursor, selection) = match self.panes.get(&self.focus).map(|e| &e.kind) {
+        let (cursor, selection) = match self.panes.get(&self.focus()).map(|e| &e.kind) {
             Some(Kind::Text { buf, view }) if let Some(t) = self.texts.get(buf) => {
                 let text = t.buf.text();
                 let c = view.view.cursor;
@@ -374,14 +374,14 @@ impl Session {
     /// sequence before the key asked about; functions: those that ran
     /// them), and (mapped functions) the count.
     pub(super) fn key_context(&self, count: Option<Option<usize>>, keys: String) -> ScriptValue {
-        let kind = match self.panes.get(&self.focus) {
+        let kind = match self.panes.get(&self.focus()) {
             Some(e) => ScriptValue::Str(self.kind_buffer(&e.kind).1.into()),
             None => ScriptValue::Null,
         };
         let mut fields = vec![
-            ("pane", ScriptValue::Num(self.focus as f64)),
+            ("pane", ScriptValue::Num(self.focus() as f64)),
             ("paneKind", kind),
-            ("floating", ScriptValue::Bool(self.is_float(self.focus))),
+            ("floating", ScriptValue::Bool(self.is_float(self.focus()))),
             ("mode", ScriptValue::Str(self.history.current().to_owned())),
             ("keys", ScriptValue::Str(keys)),
         ];
@@ -481,7 +481,7 @@ impl Session {
     pub(super) fn mode_changed(&mut self, old: &str) {
         let new = self.history.current().to_owned();
         if new == "visual" && old != "visual" {
-            let buf = self.panes.get(&self.focus).and_then(PaneEntry::term);
+            let buf = self.panes.get(&self.focus()).and_then(PaneEntry::term);
             if let Some(other) = self.visual.filter(|b| Some(*b) != buf)
                 && let Some(t) = self.terms.get_mut(&other)
             {
@@ -498,7 +498,7 @@ impl Session {
             && new != "visual"
             && let Some(b) = self.visual
         {
-            let here = self.panes.get(&self.focus).and_then(PaneEntry::term) == Some(b);
+            let here = self.panes.get(&self.focus()).and_then(PaneEntry::term) == Some(b);
             let deeper = self.history.modes().any(|m| m == "visual");
             match self.terms.get_mut(&b) {
                 Some(t) if here && !deeper => {
@@ -584,7 +584,7 @@ impl Session {
         if let Some(f) = self.focusable_floats().iter().rev().find(|f| inside(&f.frame)) {
             return Some(f.pane);
         }
-        let tiled = self.layout.as_ref().map(|l| l.panes()).unwrap_or_default();
+        let tiled = self.cur_tab().layout.as_ref().map(|l| l.panes()).unwrap_or_default();
         tiled.into_iter().find(|id| self.panes.get(id).is_some_and(|e| inside(&e.rect)))
     }
 
@@ -647,7 +647,7 @@ impl Session {
             MouseEventKind::Press(_) => {
                 self.captured = under;
                 if let Some(p) = under
-                    && p != self.focus
+                    && p != self.focus()
                 {
                     // A click on another pane only focuses it: the press, its
                     // drags and its release stay out of the pane (a program
@@ -720,16 +720,19 @@ impl Session {
     /// button. `Some` when the event was the border's.
     fn border_mouse(&mut self, m: &MouseEvent, under: Option<PaneId>, col: i32, row: i32) -> Option<Outcome> {
         let area = self.area();
-        let layout = self.layout.as_mut()?;
-        if let Some(id) = &self.dragging {
+        self.cur_tab().layout.as_ref()?;
+        if let Some(id) = self.dragging.clone() {
             return Some(match m.kind {
                 MouseEventKind::Release(_) => {
                     self.dragging = None;
-                    self.over_border = layout.border_at(area, col, row).map(|(_, s)| s);
+                    self.over_border =
+                        self.cur_tab().layout.as_ref().and_then(|l| l.border_at(area, col, row)).map(|(_, s)| s);
                     self.fit_terms();
                     Outcome::Redraw
                 }
-                MouseEventKind::Drag(_) if layout.drag_border(id, col, row, area) => {
+                MouseEventKind::Drag(_)
+                    if self.cur_tab_mut().layout.as_mut().is_some_and(|l| l.drag_border(&id, col, row, area)) =>
+                {
                     self.relayout();
                     Outcome::Redraw
                 }
@@ -737,7 +740,11 @@ impl Session {
             });
         }
         // Over a pane, or a button held for one: not a border's.
-        let border = if under.is_none() && self.captured.is_none() { layout.border_at(area, col, row) } else { None };
+        let border = if under.is_none() && self.captured.is_none() {
+            self.cur_tab().layout.as_ref().and_then(|l| l.border_at(area, col, row))
+        } else {
+            None
+        };
         self.over_border = border.as_ref().map(|(_, s)| *s);
         let (id, _) = border?;
         Some(match m.kind {

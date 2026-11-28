@@ -271,10 +271,12 @@ request and routes it to the panes showing that PDF.
   `break-pane` as `<C-w>T`); default keys after the prefix as Vim's: `gt`,
   `gT`, `{N}gt`, `T`. No default keys for new-tab and close-tab (Vim has
   none: `:tabnew`, `:tabclose`).
-- Implementation (`crates/temzdf-server/src/session/tabs.rs`): as Vim keeps
-  the current tab page's windows in globals, the session's fields hold the
-  current tab page's layout and focus, and the others keep theirs in their
-  record, swapped on switching.
+- Implementation (`crates/temzdf-server/src/session/tabs.rs`): every tab
+  page keeps its layout, focus and whether its floats are hidden in its own
+  record, the current one included; switching only changes which tab page
+  is current. (It used to keep the current tab page's state in the
+  session's fields, as Vim keeps the current tab page's windows in globals,
+  swapped on switching; that was dropped to make room for workspaces.)
 
 ## Decided while implementing
 

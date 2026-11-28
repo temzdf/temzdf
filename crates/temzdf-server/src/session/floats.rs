@@ -291,13 +291,26 @@ impl Session {
     /// The current tab's floats (its own and those on all tabs), bottom to
     /// top, shown or hidden.
     pub(super) fn tab_floats(&self) -> Vec<&Float> {
-        self.floats.iter().filter(|f| self.here(f.tab)).collect()
+        self.tab_floats_of(self.tab)
+    }
+
+    /// Tab `i`'s floats (its own and those on all tabs), bottom to top,
+    /// shown or hidden.
+    pub(super) fn tab_floats_of(&self, i: usize) -> Vec<&Float> {
+        self.floats.iter().filter(|f| self.on_tab(f.tab, i)).collect()
     }
 
     /// The floats on screen, bottom to top (while they are hidden, those
     /// that never take the focus).
     pub(super) fn shown_floats(&self) -> Vec<&Float> {
-        self.tab_floats().into_iter().filter(|f| !self.floats_hidden || !f.focusable).collect()
+        self.shown_floats_of(self.tab)
+    }
+
+    /// The floats tab `i` shows, bottom to top (while they are hidden,
+    /// those that never take the focus).
+    pub(super) fn shown_floats_of(&self, i: usize) -> Vec<&Float> {
+        let hidden = self.tabs[i].floats_hidden;
+        self.tab_floats_of(i).into_iter().filter(|f| !hidden || !f.focusable).collect()
     }
 
     /// The shown floats that take the focus, bottom to top.
@@ -329,7 +342,7 @@ impl Session {
         // A new float shows the others of its tab page too (one that never
         // takes the focus shows alone).
         if focusable && self.here(tab) {
-            self.floats_hidden = false;
+            self.cur_tab_mut().floats_hidden = false;
         } else if focusable
             && let FloatTab::Only(t) = tab
             && let Some(i) = self.tab_index(t)
@@ -376,7 +389,7 @@ impl Session {
     /// Where a float opened from the focused float goes: beside it, moved
     /// right and down (zellij).
     pub(super) fn cascade(&self) -> FloatSpec {
-        let Some(f) = self.floats.iter().find(|f| f.pane == self.focus) else { return FloatSpec::default() };
+        let Some(f) = self.floats.iter().find(|f| f.pane == self.focus()) else { return FloatSpec::default() };
         let r = f.content();
         let moved =
             Rect::new(f.frame.x.saturating_add(CASCADE), f.frame.y.saturating_add(CASCADE), f.frame.w, f.frame.h);
@@ -401,12 +414,12 @@ impl Session {
     /// overlap, so none need be wholly beyond the other).
     pub(super) fn float_neighbor(&self, dir: Direction) -> Option<PaneId> {
         let floats = self.focusable_floats();
-        let from = floats.iter().find(|f| f.pane == self.focus)?.frame;
+        let from = floats.iter().find(|f| f.pane == self.focus())?.frame;
         let centre = |r: &Rect| (r.x as i64 * 2 + r.w as i64, r.y as i64 * 2 + r.h as i64);
         let c = centre(&from);
         floats
             .iter()
-            .filter(|f| f.pane != self.focus)
+            .filter(|f| f.pane != self.focus())
             .filter_map(|f| {
                 let (x, y) = centre(&f.frame);
                 let (ahead, across) = match dir {
@@ -427,7 +440,7 @@ impl Session {
     pub(super) fn focus_order(&self) -> Vec<PaneId> {
         let mut v: Vec<PaneId> = self.focusable_floats().iter().map(|f| f.pane).collect();
         v.sort();
-        v.extend(self.layout.as_ref().map(|l| l.panes()).unwrap_or_default());
+        v.extend(self.cur_tab().layout.as_ref().map(|l| l.panes()).unwrap_or_default());
         v
     }
 
@@ -463,10 +476,11 @@ impl Session {
         if !self.tab_floats().iter().any(|f| f.focusable) {
             return self.open_terminal(&Spawn::default(), Spot::Float(FloatSpec::default())).map(drop);
         }
-        self.floats_hidden = !self.floats_hidden;
-        if self.floats_hidden {
-            if self.is_float(self.focus) {
-                self.set_focus(self.tiled_focus);
+        let tab = self.cur_tab_mut();
+        tab.floats_hidden = !tab.floats_hidden;
+        if tab.floats_hidden {
+            if self.is_float(self.focus()) {
+                self.set_focus(self.cur_tab().tiled_focus);
             }
         } else if let Some(top) = self.focusable_floats().last().map(|f| f.pane) {
             self.set_focus(top);
@@ -483,23 +497,24 @@ impl Session {
             return Err(format!("no pane {pane} in this tab"));
         }
         if self.is_float(pane) {
-            let target = self.tiled_focus;
+            let target = self.cur_tab().tiled_focus;
             let before = !self.options.splitright;
             let area = self.area();
-            let layout = self.layout.as_mut().ok_or("no tiled pane")?;
+            let layout = self.cur_tab_mut().layout.as_mut().ok_or("no tiled pane")?;
             if !layout.split_at(Some(target), pane, crate::layout::Split::Horizontal, before, area) {
                 return Err("no room for another pane".into());
             }
             self.floats.retain(|f| f.pane != pane);
         } else {
-            let layout = self.layout.as_mut().ok_or("no tiled pane")?;
+            let layout = self.cur_tab_mut().layout.as_mut().ok_or("no tiled pane")?;
             if layout.panes().len() <= 1 {
                 return Err("the last tiled pane cannot float".into());
             }
             layout.remove(pane);
             self.place_float(pane, FloatSpec::default());
-            if self.tiled_focus == pane {
-                self.tiled_focus = self.layout.as_ref().map_or(pane, |l| l.panes()[0]);
+            let tab = self.cur_tab_mut();
+            if tab.tiled_focus == pane {
+                tab.tiled_focus = tab.layout.as_ref().map_or(pane, |l| l.panes()[0]);
             }
         }
         self.dragging = None;
@@ -578,7 +593,7 @@ impl Session {
             .map(|f| (f.pane, f.frame, f.title.clone().unwrap_or_else(|| self.pane_name(f.pane))))
             .collect();
         for (pane, frame, title) in frames {
-            let focus = pane == self.focus;
+            let focus = pane == self.focus();
             let covers = self.covers(Some(pane));
             let title = title_grid(&title, frame, focus);
             for grid in super::borders::frame(frame, focus).into_iter().chain(title) {

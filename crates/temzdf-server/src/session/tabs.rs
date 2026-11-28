@@ -1,8 +1,6 @@
 //! Tab pages, as in Vim: each has its own layout, focus and floats shown or
-//! hidden; buffers are shared. As Vim keeps the current tab's windows in
-//! globals (`firstwin`, `curwin`), the current tab's state lives in the
-//! session's fields (`layout`, `focus`, `tiled_focus`, `floats_hidden`) and
-//! the other tabs keep theirs in [`Tab::saved`]; switching swaps them.
+//! hidden; buffers are shared. Every tab keeps its own state in its [`Tab`],
+//! the current one included: switching only changes which tab is current.
 
 use temzdf_protocol::script::ScriptValue;
 use temzdf_scene::{Attrs, Cell, Color, TextGrid, grapheme_width, graphemes, str_width};
@@ -24,49 +22,53 @@ pub(super) struct Tab {
     pub id: TabId,
     /// Set with `rename-tab`; the tab line shows the focused buffer else.
     pub name: Option<String>,
-    /// The tab's state while another tab is current.
-    saved: Option<Saved>,
+    /// The tiled panes (`None`: none yet).
+    pub layout: Option<Layout>,
+    /// The focused pane.
+    pub focus: PaneId,
+    /// The tiled pane focused last (where the focus goes when floats hide).
+    pub tiled_focus: PaneId,
+    /// Whether the floats that take the focus are hidden.
+    pub floats_hidden: bool,
 }
 
 impl Tab {
     pub(super) fn new(id: TabId) -> Self {
-        Self { id, name: None, saved: None }
+        Self { id, name: None, layout: None, focus: 0, tiled_focus: 0, floats_hidden: false }
     }
 }
 
-/// What the session's fields hold for the current tab.
-#[derive(Default)]
-struct Saved {
-    layout: Option<Layout>,
-    floats_hidden: bool,
-    focus: PaneId,
-    tiled_focus: PaneId,
-}
-
 impl Session {
+    /// The current tab.
+    pub(super) fn cur_tab(&self) -> &Tab {
+        &self.tabs[self.tab]
+    }
+
+    /// The current tab, to change.
+    pub(super) fn cur_tab_mut(&mut self) -> &mut Tab {
+        let i = self.tab;
+        &mut self.tabs[i]
+    }
+
     /// The current tab's id.
     pub(super) fn tab_id(&self) -> TabId {
-        self.tabs[self.tab].id
+        self.cur_tab().id
     }
 
     /// Every tab's layout (index, layout), the current one included.
     pub(super) fn layouts(&self) -> impl Iterator<Item = (usize, &Layout)> {
-        self.tabs.iter().enumerate().filter_map(move |(i, t)| {
-            if i == self.tab { self.layout.as_ref() } else { t.saved.as_ref()?.layout.as_ref() }.map(|l| (i, l))
-        })
+        self.tabs.iter().enumerate().filter_map(|(i, t)| t.layout.as_ref().map(|l| (i, l)))
     }
 
     /// Whether tab `i`'s floats are hidden.
     pub(super) fn tab_floats_hidden(&self, i: usize) -> bool {
-        if i == self.tab { self.floats_hidden } else { self.tabs[i].saved.as_ref().is_some_and(|s| s.floats_hidden) }
+        self.tabs[i].floats_hidden
     }
 
     /// Show tab `i`'s floats (a new one opened there).
     pub(super) fn show_tab_floats(&mut self, i: usize) {
-        if i == self.tab {
-            self.floats_hidden = false;
-        } else if let Some(saved) = self.tabs.get_mut(i).and_then(|t| t.saved.as_mut()) {
-            saved.floats_hidden = false;
+        if let Some(t) = self.tabs.get_mut(i) {
+            t.floats_hidden = false;
         }
     }
 
@@ -77,7 +79,12 @@ impl Session {
 
     /// Whether a float on `tab` shows on the current tab (shown or hidden).
     pub(super) fn here(&self, tab: FloatTab) -> bool {
-        tab == FloatTab::All || tab == FloatTab::Only(self.tab_id())
+        self.on_tab(tab, self.tab)
+    }
+
+    /// Whether a float on `tab` shows on tab `i` (shown or hidden).
+    pub(super) fn on_tab(&self, tab: FloatTab, i: usize) -> bool {
+        tab == FloatTab::All || tab == FloatTab::Only(self.tabs[i].id)
     }
 
     /// Whether `pane` is on screen in some tab: a tiled pane of any tab, or
@@ -85,32 +92,11 @@ impl Session {
     pub(super) fn shown_anywhere(&self, pane: PaneId) -> bool {
         match self.floats.iter().find(|f| f.pane == pane) {
             Some(f) => match f.tab {
-                FloatTab::All => !self.floats_hidden || !f.focusable,
+                FloatTab::All => !self.cur_tab().floats_hidden || !f.focusable,
                 FloatTab::Only(t) => self.tab_index(t).is_some_and(|i| !self.tab_floats_hidden(i) || !f.focusable),
             },
             None => self.layouts().any(|(_, l)| l.panes().contains(&pane)),
         }
-    }
-
-    /// Make tab `i` current: its state goes into the session's fields, the
-    /// current tab's into its record. Nothing else (focus reports, events).
-    pub(super) fn swap_tab(&mut self, i: usize) {
-        if i == self.tab || i >= self.tabs.len() {
-            return;
-        }
-        let current = Saved {
-            layout: self.layout.take(),
-            floats_hidden: self.floats_hidden,
-            focus: self.focus,
-            tiled_focus: self.tiled_focus,
-        };
-        self.tabs[self.tab].saved = Some(current);
-        let next = self.tabs[i].saved.take().unwrap_or_default();
-        self.layout = next.layout;
-        self.floats_hidden = next.floats_hidden;
-        self.focus = next.focus;
-        self.tiled_focus = next.tiled_focus;
-        self.tab = i;
     }
 
     /// The tab `pane` is in: its layout's, or the tabs a float shows on
@@ -125,9 +111,18 @@ impl Session {
         self.layouts().find(|(_, l)| l.panes().contains(&pane)).map(|(i, _)| i)
     }
 
+    /// Whether `pane` is in tab `i`: in its layout, or a float it shows
+    /// (a float on all tabs is in every tab).
+    pub(super) fn in_tab(&self, i: usize, pane: PaneId) -> bool {
+        match self.floats.iter().find(|f| f.pane == pane) {
+            Some(f) => self.on_tab(f.tab, i),
+            None => self.tabs[i].layout.as_ref().is_some_and(|l| l.panes().contains(&pane)),
+        }
+    }
+
     /// Tab `i`'s focused pane.
     fn tab_focus(&self, i: usize) -> PaneId {
-        if i == self.tab { self.focus } else { self.tabs[i].saved.as_ref().map_or(0, |s| s.focus) }
+        self.tabs[i].focus
     }
 
     /// What the tab line shows for tab `i`: its name, else its focused
@@ -143,16 +138,17 @@ impl Session {
         }
     }
 
-    /// The current tab's focus on a pane it shows (after its panes changed
-    /// while it was not current): the tiled pane focused last, else the first.
-    fn fix_focus(&mut self) {
-        let tiled = self.layout.as_ref().map(|l| l.panes()).unwrap_or_default();
-        if !tiled.contains(&self.tiled_focus) {
-            self.tiled_focus = tiled.first().copied().unwrap_or(0);
+    /// Tab `i`'s focus on a pane it shows (after its panes changed while it
+    /// was not current): the tiled pane focused last, else the first.
+    fn fix_focus(&mut self, i: usize) {
+        let tiled = self.tabs[i].layout.as_ref().map(|l| l.panes()).unwrap_or_default();
+        if !tiled.contains(&self.tabs[i].tiled_focus) {
+            self.tabs[i].tiled_focus = tiled.first().copied().unwrap_or(0);
         }
-        let shown = tiled.contains(&self.focus) || self.shown_floats().iter().any(|f| f.pane == self.focus);
+        let focus = self.tabs[i].focus;
+        let shown = tiled.contains(&focus) || self.shown_floats_of(i).iter().any(|f| f.pane == focus);
         if !shown {
-            self.focus = self.tiled_focus;
+            self.tabs[i].focus = self.tabs[i].tiled_focus;
         }
     }
 
@@ -167,10 +163,10 @@ impl Session {
         if i == self.tab || i >= self.tabs.len() {
             return;
         }
-        let old = self.focus;
+        let old = self.focus();
         self.term_focus(old, false);
-        self.swap_tab(i);
-        self.fix_focus();
+        self.tab = i;
+        self.fix_focus(i);
         // Pointer state belonged to the other tab's panes.
         self.dragging = None;
         self.float_drag = None;
@@ -179,7 +175,7 @@ impl Session {
         self.focus_click = false;
         self.over_border = None;
         self.over_frame = None;
-        let focus = self.focus;
+        let focus = self.focus();
         self.term_focus(focus, true);
         self.event("TabEntered", vec![ScriptValue::Num((number + 1) as f64)]);
         if self.panes.contains_key(&focus) && focus != old {
@@ -240,7 +236,7 @@ impl Session {
     /// buffer is hidden unless shown elsewhere.
     pub(super) fn discard_pane(&mut self, id: PaneId) {
         if let Some(e) = self.panes.remove(&id) {
-            if id == self.focus
+            if id == self.focus()
                 && let Some(t) = e.term().and_then(|b| self.terms.get_mut(&b))
             {
                 t.term.focus(false);
@@ -258,44 +254,42 @@ impl Session {
     /// Close pane `id` of tab `i`, not the current one: as [`Session::close`]
     /// there, without moving the focus (the tab fixes it when entered).
     pub(super) fn close_in_tab(&mut self, i: usize, id: PaneId) -> Outcome {
-        let back = self.tab_id();
-        self.swap_tab(i);
         let mut gone = false;
         if self.is_float(id) {
             self.floats.retain(|f| f.pane != id);
-        } else if let Some(layout) = self.layout.as_mut() {
-            if layout.panes().len() <= 1 {
-                // Its own shown float takes the place, else the tab closes.
-                let tab = FloatTab::Only(self.tabs[i].id);
-                let top = (!self.floats_hidden)
-                    .then(|| self.floats.iter().rev().find(|f| f.tab == tab && f.focusable).map(|f| f.pane))
-                    .flatten();
-                match top {
-                    Some(top) => {
-                        layout.replace(id, top);
-                        self.floats.retain(|f| f.pane != top);
+        } else {
+            // Its own shown float takes the place of its last tiled pane.
+            let tab = FloatTab::Only(self.tabs[i].id);
+            let top = (!self.tabs[i].floats_hidden)
+                .then(|| self.floats.iter().rev().find(|f| f.tab == tab && f.focusable).map(|f| f.pane))
+                .flatten();
+            if let Some(layout) = self.tabs[i].layout.as_mut() {
+                if layout.panes().len() <= 1 {
+                    // Else the tab closes.
+                    match top {
+                        Some(top) => {
+                            layout.replace(id, top);
+                            self.floats.retain(|f| f.pane != top);
+                        }
+                        None => gone = true,
                     }
-                    None => gone = true,
+                } else {
+                    layout.remove(id);
                 }
-            } else {
-                layout.remove(id);
             }
         }
-        let back = self.tab_index(back).unwrap_or(0);
         if gone {
-            self.swap_tab(back);
             return self.remove_tab(i);
         }
         // Not focused there any more: forget it as that tab's focus too.
-        if self.focus == id {
-            self.focus = 0;
+        if self.tabs[i].focus == id {
+            self.tabs[i].focus = 0;
         }
-        self.fix_focus();
-        self.swap_tab(back);
-        let focus = self.focus;
-        self.focus = 0;
+        self.fix_focus(i);
+        let focus = self.focus();
+        self.cur_tab_mut().focus = 0;
         self.discard_pane(id);
-        self.focus = focus;
+        self.cur_tab_mut().focus = focus;
         self.relayout();
         Outcome::Redraw
     }
@@ -309,20 +303,22 @@ impl Session {
         if self.is_float(pane) {
             self.floats.retain(|f| f.pane != pane);
         } else {
-            let layout = self.layout.as_mut().ok_or("no tiled pane")?;
+            let tab = self.cur_tab_mut();
+            let layout = tab.layout.as_mut().ok_or("no tiled pane")?;
             if layout.panes().len() <= 1 {
                 return Err("the tab's only tiled pane stays".into());
             }
             layout.remove(pane);
-            if self.tiled_focus == pane {
-                self.tiled_focus = layout.panes()[0];
+            if tab.tiled_focus == pane {
+                tab.tiled_focus = layout.panes()[0];
             }
         }
         // The tab left behind keeps a focus it shows.
         self.term_focus(pane, false);
-        self.focus = self.tiled_focus;
+        let tab = self.cur_tab_mut();
+        tab.focus = tab.tiled_focus;
         self.open_tab();
-        self.layout = Some(Layout::new(pane));
+        self.cur_tab_mut().layout = Some(Layout::new(pane));
         self.set_focus(pane);
         self.relayout();
         Ok(())
@@ -371,7 +367,7 @@ impl Session {
 
     /// The panes on screen: the current tab's tiled panes and shown floats.
     pub(super) fn here_panes(&self) -> Vec<PaneId> {
-        let mut v = self.layout.as_ref().map(|l| l.panes()).unwrap_or_default();
+        let mut v = self.cur_tab().layout.as_ref().map(|l| l.panes()).unwrap_or_default();
         v.extend(self.shown_floats().iter().map(|f| f.pane));
         v
     }

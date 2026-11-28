@@ -165,7 +165,7 @@ fn search_for_searches_the_focused_pdf() {
 fn searches_go_to_the_pdf_pane_given() {
     let (mut s, rx) = session();
     settle(&mut s, &rx);
-    let pdf = s.focus;
+    let pdf = s.focus();
     // Typed into an input pane below it: the PDF pane is not focused.
     let prompt = ScriptValue::map([("basemode", ScriptValue::Str("input".into()))]);
     let (buf, _) = s.run_command("new-buffer", &[prompt], Instant::now()).unwrap();
@@ -175,7 +175,7 @@ fn searches_go_to_the_pdf_pane_given() {
         ("height", ScriptValue::Num(1.0)),
     ]);
     let (input, _) = s.run_command("split", &[o], Instant::now()).unwrap();
-    assert_eq!(s.focus, input.as_num().unwrap() as PaneId);
+    assert_eq!(s.focus(), input.as_num().unwrap() as PaneId);
     let search = |s: &mut Session, name: &str, args: &[&str]| cmd(s, name, args);
     search(&mut s, "search-preview", &["needle", &pdf.to_string()]).unwrap();
     settle(&mut s, &rx);
@@ -185,7 +185,7 @@ fn searches_go_to_the_pdf_pane_given() {
     // The focused input pane is no PDF.
     let e = search(&mut s, "search-for", &["needle"]).unwrap_err();
     assert!(e.contains("not a PDF"), "{e}");
-    let focus = s.focus.to_string();
+    let focus = s.focus().to_string();
     let e = search(&mut s, "search-cancel", &[&focus]).unwrap_err();
     assert!(e.contains("is not a PDF"), "{e}");
 }
@@ -215,7 +215,7 @@ fn forward_highlights_until_input_go_with_the_next_key_click_or_wheel_but_not_a_
     let (mut s, rx) = session();
     settle(&mut s, &rx);
     s.set_option("forwardflash", &ScriptValue::Str("input".into())).unwrap();
-    let pane = s.focus;
+    let pane = s.focus();
     let flash = |s: &mut Session| {
         let rect = PageRect { x0: 10.0, y0: 10.0, x1: 50.0, y1: 20.0 };
         s.panes
@@ -287,12 +287,12 @@ fn panes_split_focus_close_detach_and_quit() {
 fn a_float_for_another_tab_page_does_not_take_the_focus_here() {
     let (mut s, rx) = terminal_session(&helper(&["print", "one\\n", "sleep", "30000"]));
     wait_text(&mut s, &rx, |r| r[0] == "one");
-    let one = s.focus;
+    let one = s.focus();
     new_tab(&mut s, &helper(&["sleep", "30000"]));
     cmd(&mut s, "goto-tab", &["1"]).unwrap();
     let f = float(&mut s, &helper(&["sleep", "30000"]), &[("tabpage", ScriptValue::Num(2.0))]);
-    assert_eq!(s.focus, one, "keys must not go to a pane nobody sees");
-    assert!(s.here_panes().contains(&s.focus));
+    assert_eq!(s.focus(), one, "keys must not go to a pane nobody sees");
+    assert!(s.here_panes().contains(&s.focus()));
     assert!(s.shown_floats().is_empty());
     cmd(&mut s, "goto-tab", &["2"]).unwrap();
     assert!(s.shown_floats().iter().any(|x| x.pane == f), "it shows on its tab page");
@@ -316,7 +316,7 @@ fn a_tab_opened_while_the_configuration_loads_leaves_no_tab_page_empty() {
     for n in 1..=s.tabs.len() {
         cmd(&mut s, "goto-tab", &[&n.to_string()]).unwrap();
         assert!(!s.is_starting(), "tab page {n} shows something");
-        assert!(s.panes.contains_key(&s.focus), "tab page {n} has a focus");
+        assert!(s.panes.contains_key(&s.focus()), "tab page {n} has a focus");
     }
 }
 
@@ -371,7 +371,7 @@ fn transient_modes_stay_leave_and_time_out() {
     assert_eq!(s.current_mode(), "normal");
     key(&mut s, "\"");
     let (top, bottom) = {
-        let p = s.layout.as_ref().unwrap().panes();
+        let p = s.cur_tab().layout.as_ref().unwrap().panes();
         (p[0], p[1])
     };
     assert_eq!(s.focus(), bottom);
@@ -408,7 +408,9 @@ fn equal_and_maximized_panes() {
     for _ in 0..2 {
         cmd(&mut s, "split", &["right"]).unwrap();
     }
-    let widths = |s: &Session| s.layout.as_ref().unwrap().panes().iter().map(|p| s.panes[p].rect.w).collect::<Vec<_>>();
+    let widths = |s: &Session| {
+        s.cur_tab().layout.as_ref().unwrap().panes().iter().map(|p| s.panes[p].rect.w).collect::<Vec<_>>()
+    };
     assert_eq!(widths(&s), [44, 22, 22], "each split halved the focused pane");
     assert_eq!(cmd(&mut s, "equalize-panes", &[]), Ok(Outcome::Redraw));
     assert_eq!(widths(&s), [29, 30, 29], "90 cells and two borders");
@@ -467,14 +469,14 @@ fn panes_on_one_document_render_each_tile_once() {
 fn closing_a_pane_hides_its_document_until_it_is_shown_again() {
     let (mut s, rx) = session();
     settle(&mut s, &rx);
-    let first = s.panes[&s.focus].buffer();
+    let first = s.panes[&s.focus()].buffer();
     cmd(&mut s, "new-pane", &[pdf::fixture("sample-short.pdf").to_str().unwrap()]).unwrap();
     while s.pane_count() < 2 {
         let ev = rx.recv_timeout(Duration::from_secs(20)).unwrap();
         s.handle(ev, Instant::now());
     }
     settle(&mut s, &rx);
-    let pane = s.focus;
+    let pane = s.focus();
     let doc = s.panes[&pane].buffer();
     s.panes.get_mut(&pane).unwrap().pdf().unwrap().viewer.jump_to(0.0, 700.0);
     let before = s.panes.get_mut(&pane).unwrap().pdf().unwrap().viewer.view_state();
@@ -486,9 +488,9 @@ fn closing_a_pane_hides_its_document_until_it_is_shown_again() {
         assert!((0..d.cache.page_count()).all(|p| d.cache.display_list(p).is_none()), "its display lists went");
     }
     // Shown again (in the other pane), where it was.
-    assert_eq!(s.show_in(s.focus, doc), Ok(Outcome::Redraw));
+    assert_eq!(s.show_in(s.focus(), doc), Ok(Outcome::Redraw));
     settle(&mut s, &rx);
-    let focus = s.focus;
+    let focus = s.focus();
     let after = s.panes.get_mut(&focus).unwrap().pdf().unwrap().viewer.view_state();
     assert_eq!(after.top.page, before.top.page);
     assert!((after.top.y.unwrap() - before.top.y.unwrap()).abs() < 1.0, "{after:?} {before:?}");
@@ -738,15 +740,15 @@ fn pump(s: &mut Session, rx: &Receiver<SessionEvent>, done: impl Fn(&Session) ->
 fn closed_terminals_keep_running_hidden() {
     let (mut s, rx) = terminal_session(&helper(&["raw", "print", "first\\r\\n", "read-line", "said", "read-line"]));
     wait_text(&mut s, &rx, |r| r[0] == "first");
-    let first = s.panes[&s.focus].buffer();
+    let first = s.panes[&s.focus()].buffer();
     cmd(&mut s, "split", &["right"]).unwrap();
-    let second = s.panes[&s.focus].buffer();
+    let second = s.panes[&s.focus()].buffer();
     cmd(&mut s, "move-focus", &["left"]).unwrap();
     cmd(&mut s, "close-pane", &[]).unwrap();
     assert_eq!((s.pane_count(), s.buffer_count()), (1, 2));
-    assert_eq!(s.panes[&s.focus].buffer(), second);
+    assert_eq!(s.panes[&s.focus()].buffer(), second);
     // Shown again, it takes input.
-    assert_eq!(s.show_in(s.focus, first), Ok(Outcome::Redraw));
+    assert_eq!(s.show_in(s.focus(), first), Ok(Outcome::Redraw));
     assert_eq!(s.current_mode(), "terminal");
     key(&mut s, "hi<CR>");
     let (_, rows) = wait_text(&mut s, &rx, |r| r.iter().any(|l| l == "said:hi"));
@@ -764,7 +766,7 @@ fn closed_terminals_keep_running_hidden() {
 fn a_hidden_terminal_that_ended_stays_until_it_was_shown() {
     let (mut s, rx) = terminal_session(&helper(&["print", "started\\n", "sleep", "1000", "print", "bye\\n"]));
     wait_text(&mut s, &rx, |r| r[0] == "started");
-    let first = s.panes[&s.focus].buffer();
+    let first = s.panes[&s.focus()].buffer();
     cmd(&mut s, "split", &["right"]).unwrap();
     cmd(&mut s, "move-focus", &["left"]).unwrap();
     cmd(&mut s, "close-pane", &[]).unwrap();
@@ -774,11 +776,11 @@ fn a_hidden_terminal_that_ended_stays_until_it_was_shown() {
     let ScriptValue::List(items) = &list else { panic!() };
     let entry = items.iter().find(|b| b.get("id") == Some(&ScriptValue::Num(first as f64))).unwrap();
     assert_eq!(entry.get("exited"), Some(&ScriptValue::Bool(true)));
-    s.show_in(s.focus, first).unwrap();
+    s.show_in(s.focus(), first).unwrap();
     let (_, rows) = wait_text(&mut s, &rx, |r| r.get(1).is_some_and(|l| l == "bye"));
     assert_eq!(&rows[..2], ["started", "bye"]);
     // Hidden again, it goes.
-    let shown = s.focus;
+    let shown = s.focus();
     cmd(&mut s, "split", &["right"]).unwrap();
     assert_eq!(s.close(shown), Outcome::Redraw);
     assert!(!s.terms.contains_key(&first));
@@ -790,12 +792,12 @@ fn a_hidden_terminal_that_ended_stays_until_it_was_shown() {
 fn a_terminal_in_two_panes_is_as_large_as_the_larger() {
     let (mut s, rx) = terminal_session(&helper(&["raw", "print", "ready\\r\\n", "each-line", "size"]));
     wait_text(&mut s, &rx, |r| r[0] == "ready");
-    let first = s.panes[&s.focus].buffer();
+    let first = s.panes[&s.focus()].buffer();
     key(&mut s, "<CR>");
     // (Rows less the status line.)
     wait_text(&mut s, &rx, |r| r.iter().any(|l| l == "29 90"));
     cmd(&mut s, "split", &["right"]).unwrap();
-    let right = s.focus;
+    let right = s.focus();
     s.show_in(right, first).unwrap();
     let widest = s.panes.values().map(|e| e.rect.w).max().unwrap();
     assert!(widest < 90);
@@ -815,9 +817,9 @@ fn a_terminal_in_two_panes_is_as_large_as_the_larger() {
 fn dragging_a_border_resizes_panes_and_their_programs_on_release() {
     let (mut s, rx) = terminal_session(&helper(&["print", "ready\\n", "sleep", "30000"]));
     wait_text(&mut s, &rx, |r| r[0] == "ready");
-    let left = s.focus;
+    let left = s.focus();
     cmd(&mut s, "split", &["right"]).unwrap();
-    let right = s.focus;
+    let right = s.focus();
     let (term, width) = (s.panes[&left].buffer(), |s: &Session, p| s.panes[&p].rect.w);
     let cols = |s: &Session| s.terms[&term].term.geometry().cols;
     let border = width(&s, left) as i32;
@@ -841,7 +843,7 @@ fn dragging_a_border_resizes_panes_and_their_programs_on_release() {
     s.mouse(&at(MouseEventKind::Drag(MouseButton::Left), 70), now);
     s.mouse(&at(MouseEventKind::Release(MouseButton::Left), 70), now);
     assert_eq!((width(&s, left), cols(&s)), (70, 70), "and gets the new size on release");
-    assert_eq!(s.focus, right, "the border took the press");
+    assert_eq!(s.focus(), right, "the border took the press");
     // resize-pane sizes the focused pane (as Vim's <C-w>> and <C-w><),
     // by the cells given (the shipped keys pass their count).
     assert_eq!(cmd(&mut s, "resize-pane", &["wider", "3"]), Ok(Outcome::Redraw));
@@ -855,12 +857,12 @@ fn dragging_a_border_resizes_panes_and_their_programs_on_release() {
 fn panes_move_to_edges_and_rotate() {
     let (mut s, rx) = terminal_session(&helper(&["print", "ready\\n", "sleep", "30000"]));
     wait_text(&mut s, &rx, |r| r[0] == "ready");
-    let one = s.focus;
+    let one = s.focus();
     cmd(&mut s, "split", &["right"]).unwrap();
-    let two = s.focus;
+    let two = s.focus();
     cmd(&mut s, "split", &["bottom"]).unwrap();
-    let three = s.focus;
-    let panes = |s: &Session| s.layout.as_ref().unwrap().panes();
+    let three = s.focus();
+    let panes = |s: &Session| s.cur_tab().layout.as_ref().unwrap().panes();
     assert_eq!(panes(&s), [one, two, three]);
     // H: the full height at the left; K: the full width at the top.
     cmd(&mut s, "move-pane", &["left"]).unwrap();
@@ -874,7 +876,7 @@ fn panes_move_to_edges_and_rotate() {
     assert_eq!(panes(&s), [three, two, one]);
     s.run_command("rotate-panes", &[ScriptValue::Bool(true)], Instant::now()).unwrap();
     assert_eq!(panes(&s), [three, one, two]);
-    assert_eq!(s.focus, one, "the focus stays with its pane");
+    assert_eq!(s.focus(), one, "the focus stays with its pane");
     // Sizes: + and - (one pane in a column: its border moves).
     let h = s.panes[&one].rect.h;
     cmd(&mut s, "resize-pane", &["shorter", "2"]).unwrap();
@@ -933,7 +935,7 @@ fn a_float_opened_while_the_first_document_fails_leaves_a_session_that_shows() {
     }
     std::fs::remove_file(&bad).unwrap();
     assert!(!s.is_starting(), "frames are made again");
-    assert!(s.layout.as_ref().is_some_and(|l| l.panes() == [f]), "the float is the tiled pane");
+    assert!(s.cur_tab().layout.as_ref().is_some_and(|l| l.panes() == [f]), "the float is the tiled pane");
 }
 
 #[test]
@@ -952,7 +954,7 @@ fn a_float_covers_the_panes_below_it() {
         ("title", ScriptValue::Str("pop".into())),
     ];
     let pane = float(&mut s, &helper(&["print", "FLOAT\\n", "sleep", "30000"]), &opts);
-    assert_eq!((s.focus, s.current_mode()), (pane, "terminal"));
+    assert_eq!((s.focus(), s.current_mode()), (pane, "terminal"));
     // The frame is 22 x 6 cells at (5, 2); the content inside it.
     assert_eq!(s.panes[&pane].rect, Rect::new(6, 3, 20, 4));
     let (_, rows) = wait_text(&mut s, &rx, |r| cols(&r[3], 6, 11) == "FLOAT");
@@ -978,33 +980,33 @@ fn a_float_covers_the_panes_below_it() {
 fn floats_cascade_raise_take_turns_and_hide_together() {
     let (mut s, rx) = terminal_session(&helper(&["print", "tiled\\n", "sleep", "30000"]));
     wait_text(&mut s, &rx, |r| r[0] == "tiled");
-    let tiled = s.focus;
+    let tiled = s.focus();
     let a = float(&mut s, &helper(&["sleep", "30000"]), &[]);
     // Splitting a float opens another float beside it.
     cmd(&mut s, "split", &["right"]).unwrap();
-    let b = s.focus;
+    let b = s.focus();
     assert_ne!(b, a);
     assert_eq!(s.pane_count(), 3);
     let (fa, fb) = (s.floats[0].frame, s.floats[1].frame);
     assert_eq!((fb.x, fb.y, fb.w, fb.h), (fa.x + 2, fa.y + 2, fa.w, fa.h), "two cells right and down");
     // Focus moves among the floats, raising them.
     cmd(&mut s, "move-focus", &["left"]).unwrap();
-    assert_eq!((s.focus, s.floats.last().unwrap().pane), (a, a));
+    assert_eq!((s.focus(), s.floats.last().unwrap().pane), (a, a));
     // The cycle: floats from the top, then the tiled panes.
     assert_eq!(s.focus_order(), [a, b, tiled]);
     cmd(&mut s, "focus-next-pane", &[]).unwrap();
-    assert_eq!(s.focus, b);
+    assert_eq!(s.focus(), b);
     cmd(&mut s, "focus-next-pane", &[]).unwrap();
-    assert_eq!(s.focus, tiled, "a tiled pane takes the focus; the floats stay");
+    assert_eq!(s.focus(), tiled, "a tiled pane takes the focus; the floats stay");
     assert_eq!(s.covers(Some(tiled)).len(), 2);
     // Hidden: the focus goes to the tiled pane, nothing covers it.
     cmd(&mut s, "focus-next-pane", &[]).unwrap();
     s.run_command("toggle-floats", &[], Instant::now()).unwrap();
-    assert_eq!((s.focus, s.covers(Some(tiled)).len()), (tiled, 0));
+    assert_eq!((s.focus(), s.covers(Some(tiled)).len()), (tiled, 0));
     assert!(s.pane_at(10.0, 10.0) == Some(tiled), "hidden floats take no clicks");
     // Shown again: the top float has the focus.
     s.run_command("toggle-floats", &[], Instant::now()).unwrap();
-    assert_eq!(s.focus, s.floats.last().unwrap().pane);
+    assert_eq!(s.focus(), s.floats.last().unwrap().pane);
     // Moving and resizing by commands.
     s.run_command(
         "float-config",
@@ -1030,7 +1032,7 @@ fn floats_cascade_raise_take_turns_and_hide_together() {
 fn the_last_tiled_pane_gives_way_to_a_shown_float() {
     let (mut s, rx) = terminal_session(&helper(&["print", "tiled\\n", "sleep", "30000"]));
     wait_text(&mut s, &rx, |r| r[0] == "tiled");
-    let tiled = s.focus;
+    let tiled = s.focus();
     // The last tiled pane does not float.
     let err = s.run_command("toggle-floating", &[], Instant::now()).unwrap_err();
     assert!(err.contains("last tiled pane"), "{err}");
@@ -1041,17 +1043,17 @@ fn the_last_tiled_pane_gives_way_to_a_shown_float() {
     // Shown, the top float takes the tiled pane's place.
     s.run_command("toggle-floats", &[], Instant::now()).unwrap();
     assert_eq!(s.close(tiled), Outcome::Redraw);
-    assert_eq!((s.layout.as_ref().unwrap().panes(), s.floats.len(), s.focus), (vec![f], 0, f));
+    assert_eq!((s.cur_tab().layout.as_ref().unwrap().panes(), s.floats.len(), s.focus()), (vec![f], 0, f));
     assert_eq!(s.panes[&f].rect, s.area(), "the whole screen");
     // A tiled pane floats and comes back beside the focused tiled pane.
     cmd(&mut s, "split", &["right"]).unwrap();
-    let right = s.focus;
+    let right = s.focus();
     s.run_command("toggle-floating", &[], Instant::now()).unwrap();
     assert!(s.is_float(right));
-    assert_eq!(s.layout.as_ref().unwrap().panes(), [f]);
+    assert_eq!(s.cur_tab().layout.as_ref().unwrap().panes(), [f]);
     s.run_command("toggle-floating", &[], Instant::now()).unwrap();
     assert!(!s.is_float(right));
-    assert_eq!(s.layout.as_ref().unwrap().panes(), [f, right]);
+    assert_eq!(s.cur_tab().layout.as_ref().unwrap().panes(), [f, right]);
 }
 
 #[test]
@@ -1059,27 +1061,27 @@ fn the_last_tiled_pane_gives_way_to_a_shown_float() {
 fn a_floating_terminal_closes_when_its_program_exits() {
     let (mut s, rx) = terminal_session(&helper(&["print", "tiled\\n", "sleep", "30000"]));
     wait_text(&mut s, &rx, |r| r[0] == "tiled");
-    let tiled = s.focus;
+    let tiled = s.focus();
     float(&mut s, &helper(&["sleep", "200"]), &[]);
     let out = pump(&mut s, &rx, |s| s.floats.is_empty());
     assert_ne!(out, Outcome::Quit);
-    assert_eq!((s.floats.len(), s.focus), (0, tiled));
+    assert_eq!((s.floats.len(), s.focus()), (0, tiled));
     // The tiled pane to return to closes while a float has the focus.
     cmd(&mut s, "split", &["right"]).unwrap();
-    let right = s.focus;
+    let right = s.focus();
     float(&mut s, &helper(&["sleep", "30000"]), &[]);
     assert_eq!(s.close(right), Outcome::Redraw);
     s.run_command("toggle-floats", &[], Instant::now()).unwrap();
-    assert_eq!(s.focus, tiled, "hiding the floats focuses a tiled pane that is there");
+    assert_eq!(s.focus(), tiled, "hiding the floats focuses a tiled pane that is there");
     s.run_command("toggle-floats", &[], Instant::now()).unwrap();
     assert_eq!(s.floats.len(), 1);
-    assert_eq!(s.focus, s.floats[0].pane);
+    assert_eq!(s.focus(), s.floats[0].pane);
     // With no float, toggling floats opens a floating shell.
-    let only = s.focus;
+    let only = s.focus();
     s.close(only);
     s.run_command("toggle-floats", &[], Instant::now()).unwrap();
     assert_eq!(s.floats.len(), 1);
-    assert_eq!(s.focus, s.floats[0].pane);
+    assert_eq!(s.focus(), s.floats[0].pane);
 }
 
 #[test]
@@ -1087,7 +1089,7 @@ fn a_floating_terminal_closes_when_its_program_exits() {
 fn dragging_a_float_moves_and_resizes_it_and_its_program_on_release() {
     let (mut s, rx) = terminal_session(&helper(&["print", "tiled\\n", "sleep", "30000"]));
     wait_text(&mut s, &rx, |r| r[0] == "tiled");
-    let tiled = s.focus;
+    let tiled = s.focus();
     let n = |v: f64| ScriptValue::Num(v);
     let f = float(
         &mut s,
@@ -1110,7 +1112,7 @@ fn dragging_a_float_moves_and_resizes_it_and_its_program_on_release() {
     // A click in the tiled pane focuses it; the float stays.
     s.mouse(&at(MouseEventKind::Press(left), 50, 20), now);
     s.mouse(&at(MouseEventKind::Release(left), 50, 20), now);
-    assert_eq!(s.focus, tiled);
+    assert_eq!(s.focus(), tiled);
     // The pointer over the frame's parts.
     for (col, row, pointer) in [
         (15, 5, Pointer::Move),
@@ -1126,7 +1128,7 @@ fn dragging_a_float_moves_and_resizes_it_and_its_program_on_release() {
     }
     // Moving by the title edge focuses the float.
     s.mouse(&at(MouseEventKind::Press(left), 15, 5), now);
-    assert_eq!(s.focus, f);
+    assert_eq!(s.focus(), f);
     s.mouse(&at(MouseEventKind::Drag(left), 25, 2), now);
     assert_eq!(frame(&s), Rect::new(20, 2, 22, 8));
     s.mouse(&at(MouseEventKind::Release(left), 25, 2), now);
@@ -1150,19 +1152,19 @@ fn dragging_a_float_moves_and_resizes_it_and_its_program_on_release() {
 fn floats_open_hide_and_embed() {
     let (mut s, rx) = terminal_session(&helper(&["print", "tiled\\n", "sleep", "30000"]));
     wait_text(&mut s, &rx, |r| r[0] == "tiled");
-    let tiled = s.focus;
+    let tiled = s.focus();
     cmd(&mut s, "open-float", &[]).unwrap();
-    let f = s.focus;
+    let f = s.focus();
     assert!(s.is_float(f), "open-float: a floating shell");
     assert_eq!(s.current_mode(), "terminal", "in its own mode");
     cmd(&mut s, "toggle-floats", &[]).unwrap();
-    assert_eq!((s.focus, s.floats_hidden), (tiled, true), "toggle-floats: hidden");
+    assert_eq!((s.focus(), s.cur_tab().floats_hidden), (tiled, true), "toggle-floats: hidden");
     cmd(&mut s, "toggle-floats", &[]).unwrap();
-    assert_eq!((s.focus, s.floats_hidden), (f, false), "toggle-floats: shown");
+    assert_eq!((s.focus(), s.cur_tab().floats_hidden), (f, false), "toggle-floats: shown");
     cmd(&mut s, "toggle-floating", &[]).unwrap();
     assert!(!s.is_float(f), "toggle-floating: tiled");
     assert_eq!(s.current_mode(), "terminal", "the pane's mode");
-    assert_eq!(s.layout.as_ref().unwrap().panes(), [tiled, f]);
+    assert_eq!(s.cur_tab().layout.as_ref().unwrap().panes(), [tiled, f]);
     cmd(&mut s, "toggle-floating", &[]).unwrap();
     assert!(s.is_float(f), "toggle-floating: floating again");
 }
@@ -1172,15 +1174,15 @@ fn floats_open_hide_and_embed() {
 fn terminal_starts_a_shell_in_place_of_what_a_pane_shows() {
     let (mut s, rx) = terminal_session(&helper(&["print", "tiled\\n", "sleep", "30000"]));
     wait_text(&mut s, &rx, |r| r[0] == "tiled");
-    let a = s.focus;
+    let a = s.focus();
     cmd(&mut s, "split", &[]).unwrap();
-    let b = s.focus;
+    let b = s.focus();
     let old = s.pane_buffer(a).unwrap();
     let opts = ScriptValue::map([("pane", ScriptValue::Num(a as f64))]);
     let (pane, _) = s.run_command("terminal", &[opts], Instant::now()).unwrap();
     assert_eq!(pane, ScriptValue::Num(a as f64), "returns the pane");
     assert_eq!(s.pane_count(), 2, "no pane split off");
-    assert_eq!(s.focus, b, "the focus stays");
+    assert_eq!(s.focus(), b, "the focus stays");
     let new = s.pane_buffer(a).unwrap();
     assert_ne!(new, old, "a new buffer");
     assert!(s.terms.contains_key(&new), "a terminal");
@@ -1276,7 +1278,7 @@ fn a_terminal_closes_when_its_program_exits_although_jobs_hold_the_pty() {
 fn deleting_a_terminal_ends_a_program_that_ignores_hangups_without_waiting() {
     let (mut s, rx) = terminal_session(&["sh", "-c", "trap '' HUP; echo ready; exec sleep 1000"]);
     wait_text(&mut s, &rx, |r| r[0] == "ready");
-    let buf = s.panes[&s.focus].buffer();
+    let buf = s.panes[&s.focus()].buffer();
     let pid = s.terms[&buf].term.pid().unwrap();
     cmd(&mut s, "split", &["right"]).unwrap();
     let start = Instant::now();
@@ -1303,7 +1305,7 @@ fn a_float_opened_while_the_configuration_loads_leaves_the_first_pane_tiled() {
     assert!(s.is_starting(), "no tiled pane yet");
     s.new_pane(&PaneSpec::Shell, None).unwrap();
     assert!(!s.is_starting());
-    assert_eq!(s.layout.as_ref().map(|l| l.panes().len()), Some(1));
+    assert_eq!(s.cur_tab().layout.as_ref().map(|l| l.panes().len()), Some(1));
     assert_eq!(s.floats.len(), 1);
 }
 
@@ -1331,7 +1333,7 @@ fn floats_on_tiny_screens_and_cells_do_not_overflow() {
 fn a_float_waiting_for_its_file_keeps_its_title_and_focus() {
     let (mut s, rx) = terminal_session(&helper(&["print", "tiled\\n", "sleep", "30000"]));
     wait_text(&mut s, &rx, |r| r[0] == "tiled");
-    let tiled = s.focus;
+    let tiled = s.focus();
     let what = ScriptValue::map([(
         "file",
         ScriptValue::Str(temzdf_pdfcore::pdf::fixture("sample.pdf").display().to_string()),
@@ -1341,7 +1343,7 @@ fn a_float_waiting_for_its_file_keeps_its_title_and_focus() {
     assert_eq!(pane, ScriptValue::Null, "opening: no pane yet");
     pump(&mut s, &rx, |s| !s.floats.is_empty());
     assert_eq!(s.floats[0].title.as_deref(), Some("paper"));
-    assert_eq!(s.focus, tiled, "focus: false");
+    assert_eq!(s.focus(), tiled, "focus: false");
 }
 
 #[test]
@@ -1356,10 +1358,10 @@ fn panes_waiting_for_a_document_go_to_the_tab_they_were_asked_for() {
     s.open(&sample).unwrap();
     let other = new_tab(&mut s, &helper(&["sleep", "30000"]));
     pump(&mut s, &rx, opened);
-    assert_eq!((s.tab, s.focus), (1, other), "the current tab stays");
+    assert_eq!((s.tab, s.focus()), (1, other), "the current tab stays");
     let first: Vec<_> = s.layouts().filter(|(i, _)| *i == 0).map(|(_, l)| l.panes().len()).collect();
     assert_eq!(first, [2], "the split went into the first tab");
-    assert_eq!(s.layout.as_ref().unwrap().panes(), [other]);
+    assert_eq!(s.cur_tab().layout.as_ref().unwrap().panes(), [other]);
     // A float, and a second one on the document still opening.
     let (mut s, rx) = terminal_session(&helper(&["print", "tiled\\n", "sleep", "30000"]));
     wait_text(&mut s, &rx, |r| r[0] == "tiled");
@@ -1373,7 +1375,7 @@ fn panes_waiting_for_a_document_go_to_the_tab_they_were_asked_for() {
     pump(&mut s, &rx, |s| opened(s) && s.floats.len() == 2);
     assert_eq!(s.floats.len(), 2, "the buffer's float opened too");
     assert!(s.floats.iter().all(|f| f.tab == tabs::FloatTab::Only(first_tab)), "on the first tab");
-    assert_eq!((s.tab, s.focus), (1, other));
+    assert_eq!((s.tab, s.focus()), (1, other));
 }
 
 #[test]
@@ -1416,18 +1418,18 @@ fn labels(s: &mut Session) -> Vec<String> {
 fn tabs_open_switch_move_and_close() {
     let (mut s, rx) = terminal_session(&helper(&["print", "one\\n", "sleep", "30000"]));
     wait_text(&mut s, &rx, |r| r[0] == "one");
-    let one = s.focus;
+    let one = s.focus();
     let two = new_tab(&mut s, &helper(&["print", "two\\n", "sleep", "30000"]));
-    assert_eq!((s.tabs.len(), s.tab, s.focus), (2, 1, two));
+    assert_eq!((s.tabs.len(), s.tab, s.focus()), (2, 1, two));
     let (_, rows) = wait_text(&mut s, &rx, |r| r[1] == "two");
     assert!(!rows.iter().any(|r| r.contains("one")), "only the current tab shows");
     // After the last, the first; the focus is the tab's own.
     cmd(&mut s, "next-tab", &[]).unwrap();
-    assert_eq!((s.tab, s.focus), (0, one));
+    assert_eq!((s.tab, s.focus()), (0, one));
     wait_text(&mut s, &rx, |r| r[1] == "one");
     // A count goes to that tab (Vim's {N}gt), back as many (gT).
     cmd(&mut s, "next-tab", &["2"]).unwrap();
-    assert_eq!((s.tab, s.focus), (1, two));
+    assert_eq!((s.tab, s.focus()), (1, two));
     cmd(&mut s, "prev-tab", &["3"]).unwrap();
     assert_eq!(s.tab, 0);
     assert!(cmd(&mut s, "goto-tab", &["3"]).unwrap_err().contains("no tab page 3"));
@@ -1457,13 +1459,13 @@ fn tabs_open_switch_move_and_close() {
     assert_eq!(labels(&mut s)[2], "shell");
     // Closing the current tab goes to the one after it, else before; the
     // buffers stay.
-    assert_eq!(s.focus, three);
+    assert_eq!(s.focus(), three);
     let buffers = s.buffer_count();
     assert_eq!(cmd(&mut s, "close-tab", &[]), Ok(Outcome::Redraw));
-    assert_eq!((s.tabs.len(), s.tab, s.focus, s.buffer_count()), (2, 1, two, buffers));
+    assert_eq!((s.tabs.len(), s.tab, s.focus(), s.buffer_count()), (2, 1, two, buffers));
     assert!(!s.panes.contains_key(&three));
     cmd(&mut s, "close-tab", &["1"]).unwrap();
-    assert_eq!((s.tabs.len(), s.tab, s.focus), (1, 0, two));
+    assert_eq!((s.tabs.len(), s.tab, s.focus()), (1, 0, two));
     assert!(cmd(&mut s, "close-tab", &[]).unwrap_err().contains("last tab page"));
 }
 
@@ -1472,13 +1474,13 @@ fn tabs_open_switch_move_and_close() {
 fn a_tabs_last_pane_gives_way_to_its_own_float_else_the_tab_closes() {
     let (mut s, rx) = terminal_session(&helper(&["print", "one\\n", "sleep", "30000"]));
     wait_text(&mut s, &rx, |r| r[0] == "one");
-    let one = s.focus;
+    let one = s.focus();
     let two = new_tab(&mut s, &helper(&["sleep", "30000"]));
     let own = float(&mut s, &helper(&["sleep", "30000"]), &[]);
     let all = float(&mut s, &helper(&["sleep", "30000"]), &[("tabpage", ScriptValue::Num(-1.0))]);
     // The tab's own float takes the place, not the one on all tabs.
     assert_eq!(s.close(two), Outcome::Redraw);
-    assert_eq!(s.layout.as_ref().unwrap().panes(), [own]);
+    assert_eq!(s.cur_tab().layout.as_ref().unwrap().panes(), [own]);
     assert!(s.is_float(all));
     // Without one, the tab closes; the float on all tabs stays.
     assert_eq!(s.close(own), Outcome::Redraw);
@@ -1494,24 +1496,24 @@ fn a_tabs_last_pane_gives_way_to_its_own_float_else_the_tab_closes() {
 fn panes_of_other_tabs_close_there() {
     let (mut s, rx) = terminal_session(&helper(&["print", "one\\n", "sleep", "30000"]));
     wait_text(&mut s, &rx, |r| r[0] == "one");
-    let one = s.focus;
+    let one = s.focus();
     // A tab whose only program ends while another tab is current goes.
     new_tab(&mut s, &helper(&["sleep", "300"]));
     cmd(&mut s, "goto-tab", &["1"]).unwrap();
     let out = pump(&mut s, &rx, |s| s.tabs.len() == 1);
     assert_ne!(out, Outcome::Quit);
-    assert_eq!((s.tabs.len(), s.tab, s.focus), (1, 0, one));
+    assert_eq!((s.tabs.len(), s.tab, s.focus()), (1, 0, one));
     // One of two panes there: the tab stays, its focus moves on.
     let a = new_tab(&mut s, &helper(&["sleep", "30000"]));
     cmd(&mut s, "split", &["right"]).unwrap();
-    let b = s.focus;
+    let b = s.focus();
     assert_ne!(a, b);
     let buf = s.panes[&b].buffer();
     cmd(&mut s, "goto-tab", &["1"]).unwrap();
     s.delete_buffer(buf).unwrap();
-    assert_eq!((s.tabs.len(), s.tab, s.focus), (2, 0, one));
+    assert_eq!((s.tabs.len(), s.tab, s.focus()), (2, 0, one));
     cmd(&mut s, "goto-tab", &["2"]).unwrap();
-    assert_eq!((s.layout.as_ref().unwrap().panes(), s.focus), (vec![a], a));
+    assert_eq!((s.cur_tab().layout.as_ref().unwrap().panes(), s.focus()), (vec![a], a));
     assert_eq!(s.panes[&a].rect, s.area(), "the whole screen again");
 }
 
@@ -1520,7 +1522,7 @@ fn panes_of_other_tabs_close_there() {
 fn toggle_floating_keeps_to_the_current_tab() {
     let (mut s, rx) = terminal_session(&helper(&["print", "one\\n", "sleep", "30000"]));
     wait_text(&mut s, &rx, |r| r[0] == "one");
-    let left = s.focus;
+    let left = s.focus();
     cmd(&mut s, "split", &["right"]).unwrap();
     new_tab(&mut s, &helper(&["sleep", "30000"]));
     cmd(&mut s, "split", &["right"]).unwrap();
@@ -1536,12 +1538,12 @@ fn toggle_floating_keeps_to_the_current_tab() {
 fn a_tab_that_cannot_start_goes_back_where_it_was() {
     let (mut s, rx) = terminal_session(&helper(&["print", "one\\n", "sleep", "30000"]));
     wait_text(&mut s, &rx, |r| r[0] == "one");
-    let one = s.focus;
+    let one = s.focus();
     new_tab(&mut s, &helper(&["sleep", "30000"]));
     cmd(&mut s, "goto-tab", &["1"]).unwrap();
     let what = ScriptValue::map([("command", ScriptValue::List(vec![ScriptValue::Str("/nonexistent/x".into())]))]);
     assert!(s.run_command("new-tab", &[what], Instant::now()).is_err());
-    assert_eq!((s.tabs.len(), s.tab, s.focus), (2, 0, one));
+    assert_eq!((s.tabs.len(), s.tab, s.focus()), (2, 0, one));
 }
 
 #[test]
@@ -1549,22 +1551,22 @@ fn a_tab_that_cannot_start_goes_back_where_it_was() {
 fn break_pane_moves_a_pane_to_a_new_tab() {
     let (mut s, rx) = terminal_session(&helper(&["print", "one\\n", "sleep", "30000"]));
     wait_text(&mut s, &rx, |r| r[0] == "one");
-    let left = s.focus;
+    let left = s.focus();
     assert!(cmd(&mut s, "break-pane", &[]).unwrap_err().contains("only tiled pane"));
     cmd(&mut s, "split", &["right"]).unwrap();
-    let right = s.focus;
+    let right = s.focus();
     cmd(&mut s, "break-pane", &[]).unwrap();
-    assert_eq!((s.tabs.len(), s.tab, s.focus), (2, 1, right));
-    assert_eq!(s.layout.as_ref().unwrap().panes(), [right]);
+    assert_eq!((s.tabs.len(), s.tab, s.focus()), (2, 1, right));
+    assert_eq!(s.cur_tab().layout.as_ref().unwrap().panes(), [right]);
     assert_eq!(s.panes[&right].rect, s.area());
     cmd(&mut s, "prev-tab", &[]).unwrap();
-    assert_eq!((s.layout.as_ref().unwrap().panes(), s.focus), (vec![left], left));
+    assert_eq!((s.cur_tab().layout.as_ref().unwrap().panes(), s.focus()), (vec![left], left));
     assert_eq!(s.panes[&left].rect, s.area());
     // A float becomes the new tab's tiled pane.
     let f = float(&mut s, &helper(&["sleep", "30000"]), &[]);
     cmd(&mut s, "break-pane", &[]).unwrap();
     assert!(!s.is_float(f));
-    assert_eq!((s.tab, s.layout.as_ref().unwrap().panes()), (1, vec![f]));
+    assert_eq!((s.tab, s.cur_tab().layout.as_ref().unwrap().panes()), (1, vec![f]));
     assert_eq!(s.tabs.len(), 3);
 }
 
@@ -1573,7 +1575,7 @@ fn break_pane_moves_a_pane_to_a_new_tab() {
 fn a_terminal_in_two_tabs_is_as_large_as_the_larger() {
     let (mut s, rx) = terminal_session(&helper(&["print", "one\\n", "sleep", "30000"]));
     wait_text(&mut s, &rx, |r| r[0] == "one");
-    let one = s.focus;
+    let one = s.focus();
     let buf = s.panes[&one].buffer();
     cmd(&mut s, "split", &["right"]).unwrap();
     let half = s.panes[&one].rect.w as u16;
@@ -1607,7 +1609,7 @@ fn the_tab_line_takes_the_top_row_and_its_clicks_switch_and_close() {
     let title = if cfg!(windows) { "\\e]0;shell\\x07" } else { "" };
     let (mut s, rx) = terminal_session(&helper(&["print", &format!("{title}one\\n"), "sleep", "30000"]));
     wait_text(&mut s, &rx, |r| r[0] == "one");
-    let one = s.focus;
+    let one = s.focus();
     let buf = s.panes[&one].buffer();
     // (Less the pane's status line.)
     assert_eq!(s.terms[&buf].term.geometry().rows, GEOMETRY.rows - 1, "one tab: no tab line");
@@ -1619,7 +1621,7 @@ fn the_tab_line_takes_the_top_row_and_its_clicks_switch_and_close() {
     // A click on a tab goes there; the middle button closes it.
     let cell = GEOMETRY.cell;
     click(&mut s, 2 * cell.width as i32, cell.height as i32 / 2);
-    assert_eq!((s.tab, s.focus), (0, one));
+    assert_eq!((s.tab, s.focus()), (0, one));
     wait_text(&mut s, &rx, |r| r[1] == "one");
     let middle =
         |kind| MouseEvent { kind, x: 12 * cell.width as i32, y: 0, unit: CoordUnit::Pixel, modifiers: Modifiers::NONE };
@@ -1678,18 +1680,18 @@ fn pdf_panes_say_their_file_page_zoom_and_messages_in_their_status_line() {
     assert!(rows[1].contains("│ Pattern not found: zzzzqqq │"), "drawn: {rows:?}");
     assert!(rows[last as usize].starts_with(" sample.pdf"), "{rows:?}");
     // Messages take the left side.
-    s.panes.get_mut(&s.focus).and_then(PaneEntry::pdf).unwrap().message = Some("SyncTeX: broken".into());
+    s.panes.get_mut(&s.focus()).and_then(PaneEntry::pdf).unwrap().message = Some("SyncTeX: broken".into());
     let (frame, _) = settle(&mut s, &rx);
     let rows = screen_text(&frame, GEOMETRY);
     assert!(rows[last as usize].starts_with(" SyncTeX: broken"), "{rows:?}");
     assert_eq!(cell_at(&frame, 1, last).unwrap().fg, theme_rgb(theme.error));
     // Another pane (the message gone, as the next key takes it): the
     // unfocused one's name is dimmed.
-    s.panes.get_mut(&s.focus).and_then(PaneEntry::pdf).unwrap().message = None;
+    s.panes.get_mut(&s.focus()).and_then(PaneEntry::pdf).unwrap().message = None;
     cmd(&mut s, "split", &["right"]).unwrap();
     let (frame, _) = settle(&mut s, &rx);
-    let left = s.panes.iter().find(|(id, _)| **id != s.focus).map(|(_, e)| e.rect).unwrap();
-    let right = s.panes[&s.focus].rect;
+    let left = s.panes.iter().find(|(id, _)| **id != s.focus()).map(|(_, e)| e.rect).unwrap();
+    let right = s.panes[&s.focus()].rect;
     let at = |r: Rect| ((r.x + 1) as u16, (r.y + r.h as i32 - 1) as u16);
     let dim = cell_at(&frame, at(left).0, at(left).1).unwrap();
     let lit = cell_at(&frame, at(right).0, at(right).1).unwrap();
@@ -1744,7 +1746,7 @@ fn a_selection_released_over_the_status_line_is_copied() {
 fn a_pane_copy_notice_says_what_was_left_out() {
     let (mut s, rx) = session();
     settle(&mut s, &rx);
-    let buf = s.panes[&s.focus].buffer();
+    let buf = s.panes[&s.focus()].buffer();
     s.pane_copied(buf, "abc".into(), temzdf_scene::CopyKind::Char, Some("1 page(s) could not be read were left out"));
     assert!(s.notices.iter().any(|n| n.text == "Copied 3 characters; 1 page(s) could not be read were left out"));
 }
@@ -1759,7 +1761,7 @@ fn a_notice_fades_on_the_session_clock() {
     settle(&mut s, &rx);
     let t = Instant::now() + Duration::from_secs(60);
     s.poll(t);
-    let buf = s.panes[&s.focus].buffer();
+    let buf = s.panes[&s.focus()].buffer();
     s.pane_copied(buf, "abc".into(), temzdf_scene::CopyKind::Char, None);
     let shown = |s: &Session| s.notices.iter().any(|n| n.text == "Copied 3 characters");
     s.poll(t + Duration::from_millis(2900));
@@ -1848,7 +1850,7 @@ fn the_window_status_line_names_the_mode_and_the_session() {
     let row = bottom(&mut s);
     assert!(row.starts_with(" TERMINAL ") && row.ends_with("term"), "{row:?}");
     // The pane is a row shorter.
-    assert_eq!(s.panes[&s.focus].rect.h, GEOMETRY.rows as u32 - 1);
+    assert_eq!(s.panes[&s.focus()].rect.h, GEOMETRY.rows as u32 - 1);
     cmd(&mut s, "switch-mode", &["normal"]).unwrap();
     assert!(bottom(&mut s).starts_with(" NORMAL "));
     cmd(&mut s, "exit-mode", &[]).unwrap();
@@ -1866,7 +1868,7 @@ fn the_window_status_line_names_the_mode_and_the_session() {
     assert!(bottom(&mut s).ends_with("2/2  term"), "{:?}", bottom(&mut s));
     // never: the row goes back to the panes.
     s.set_option("showstatusline", &ScriptValue::Str("never".into())).unwrap();
-    assert_eq!(s.panes[&s.focus].rect.h, GEOMETRY.rows as u32 - 1, "below the tab line only");
+    assert_eq!(s.panes[&s.focus()].rect.h, GEOMETRY.rows as u32 - 1, "below the tab line only");
     assert!(!bottom(&mut s).contains("TERMINAL"));
     assert!(s.set_option("showstatusline", &ScriptValue::Str("auto".into())).is_err());
 }
@@ -1893,7 +1895,7 @@ fn the_visual_mode_is_for_terminals_and_waits_while_another_pane_has_the_focus()
 
     let (mut s, rx) = terminal_session(&helper(&["print", "first\\n", "sleep", "30000"]));
     wait_text(&mut s, &rx, |r| r[0] == "first");
-    let term = s.focus;
+    let term = s.focus();
     cmd(&mut s, "switch-mode", &["visual"]).unwrap();
     cmd(&mut s, "visual.top", &[]).unwrap();
     cmd(&mut s, "visual.charwise", &[]).unwrap();
@@ -2021,7 +2023,7 @@ fn hidden_buffers_reach_hooks() {
     assert_eq!(s.script_events[0].1, [b, ScriptValue::Str("edit".into())]);
     assert!(!s.panes.contains_key(&pane));
     // A terminal hidden by closing its pane too.
-    let first = s.focus;
+    let first = s.focus();
     let term = s.panes[&first].buffer();
     cmd(&mut s, "split", &["right"]).unwrap();
     s.script_events.clear();
@@ -2037,7 +2039,7 @@ fn hidden_buffers_reach_hooks() {
 fn split_shows_a_buffer_at_a_fixed_size_and_returns_the_pane() {
     let (mut s, rx) = terminal_session(&helper(&["print", "first\\n", "sleep", "30000"]));
     wait_text(&mut s, &rx, |r| r[0] == "first");
-    let first = s.focus;
+    let first = s.focus();
     let buf = s.panes[&first].buffer();
     let opts = |kv: &[(&str, ScriptValue)]| ScriptValue::map(kv.iter().cloned());
     let n = |v: f64| ScriptValue::Num(v);
@@ -2047,7 +2049,7 @@ fn split_shows_a_buffer_at_a_fixed_size_and_returns_the_pane() {
     let (pane, _) =
         split(&mut s, opts(&[("side", side("bottom")), ("buffer", n(buf as f64)), ("height", n(1.0))])).unwrap();
     let pane = pane.as_num().expect("the new pane") as PaneId;
-    assert_eq!((s.focus, s.panes[&pane].buffer()), (pane, buf));
+    assert_eq!((s.focus(), s.panes[&pane].buffer()), (pane, buf));
     assert_eq!(s.panes[&pane].rect, Rect::new(0, 29, 90, 1));
     assert_eq!(s.panes[&first].rect, Rect::new(0, 0, 90, 28), "less the row and the border");
     // Fixed: a taller screen and equalizing leave it one row.
@@ -2057,7 +2059,7 @@ fn split_shows_a_buffer_at_a_fixed_size_and_returns_the_pane() {
     assert_eq!(s.panes[&pane].rect.h, 1);
     // Back to the first pane by its id; a pane of another one to split.
     cmd(&mut s, "focus-pane", &[&first.to_string()]).unwrap();
-    assert_eq!(s.focus, first);
+    assert_eq!(s.focus(), first);
     let (right, _) =
         split(&mut s, opts(&[("side", side("right")), ("pane", n(first as f64)), ("width", side("50%"))])).unwrap();
     let right = right.as_num().unwrap() as PaneId;
@@ -2083,7 +2085,7 @@ fn split_focused(s: &mut Session, side: &str) -> PaneId {
 fn a_split_pdf_shows_the_same_place_at_the_same_zoom() {
     let (mut s, rx) = session();
     settle(&mut s, &rx);
-    let from = s.focus;
+    let from = s.focus();
     let viewer = |s: &mut Session, p: PaneId| s.panes.get_mut(&p).unwrap().pdf().unwrap().viewer.view_state();
     {
         let v = &mut s.panes.get_mut(&from).unwrap().pdf().unwrap().viewer;
@@ -2110,7 +2112,7 @@ fn a_split_pdf_shows_the_same_place_at_the_same_zoom() {
 fn a_split_pdf_fitting_the_width_fits_the_new_width_in_both() {
     let (mut s, rx) = session();
     settle(&mut s, &rx);
-    let from = s.focus;
+    let from = s.focus();
     let viewer = |s: &mut Session, p: PaneId| s.panes.get_mut(&p).unwrap().pdf().unwrap().viewer.view_state();
     let before = viewer(&mut s, from);
     assert_eq!(before.zoom, None, "fits the width");
@@ -2134,7 +2136,7 @@ fn a_split_markdown_viewer_shows_the_same_line_in_the_same_mode() {
     let str = |v: &str| ScriptValue::Str(v.into());
     // Text mode.
     run(&mut s, "markdown.goto", &[str("section-12")]).unwrap();
-    let text = s.focus;
+    let text = s.focus();
     let line = s.md_top_line(text).unwrap();
     assert!(line > 0);
     let new = split_focused(&mut s, "right");
@@ -2143,7 +2145,7 @@ fn a_split_markdown_viewer_shows_the_same_line_in_the_same_mode() {
     run(&mut s, "markdown.set-mode", &[str("graphics")]).unwrap();
     run(&mut s, "markdown.goto", &[str("section-20")]).unwrap();
     run(&mut s, "markdown.zoom", &[str("in")]).unwrap();
-    let graphics = s.focus;
+    let graphics = s.focus();
     let line = s.md_top_line(graphics).unwrap();
     let zoom = |s: &mut Session, p: PaneId| s.md_graphics(p).map(|(pane, _)| pane.zoom);
     let zoomed = zoom(&mut s, graphics).unwrap();
@@ -2185,7 +2187,7 @@ fn a_markdown_viewer_s_buffer_is_its_document_in_either_mode() {
     s.listen(&["BufferCreated", "BufferHidden", "BufferDeleted"]);
     let run = |s: &mut Session, name: &str, args: &[ScriptValue]| s.run_command(name, args, Instant::now());
     let str = |v: &str| ScriptValue::Str(v.into());
-    let pane = s.focus;
+    let pane = s.focus();
     let md = *s.md_docs.keys().next().unwrap();
     assert_eq!(pane_buffer_of(&mut s, pane), md, "not its drawing");
     let info = run(&mut s, "text.info", &[]).unwrap().0;
@@ -2226,7 +2228,7 @@ fn deleting_a_markdown_document_closes_its_panes_in_either_mode() {
     let (mut s, path) = markdown_session("delete.md", "# Title\n\nText.\n", &[]);
     let run = |s: &mut Session, name: &str, args: &[ScriptValue]| s.run_command(name, args, Instant::now());
     let md = *s.md_docs.keys().next().unwrap();
-    let text = s.focus;
+    let text = s.focus();
     // Another buffer's pane stays (the last pane would end the session).
     let other = run(&mut s, "new-buffer", &[]).unwrap().0;
     run(&mut s, "split", &[ScriptValue::map([("buffer", other)])]).unwrap();
@@ -2263,7 +2265,7 @@ fn a_markdown_document_stays_hidden_with_its_last_pane_and_shows_again_where_it_
     let run = |s: &mut Session, name: &str, args: &[ScriptValue]| s.run_command(name, args, Instant::now());
     let str = |v: &str| ScriptValue::Str(v.into());
     let md = *s.md_docs.keys().next().unwrap();
-    let viewer = s.focus;
+    let viewer = s.focus();
     let other = run(&mut s, "new-buffer", &[]).unwrap().0;
     let (pane, _) = run(&mut s, "split", &[ScriptValue::map([("buffer", other.clone())])]).unwrap();
     let pane = pane.as_num().unwrap() as PaneId;
@@ -2329,7 +2331,7 @@ fn a_markdown_viewer_s_pane_kind_is_markdown_in_either_mode() {
     let kind =
         |s: &mut Session, p: PaneId| pane_info(s, p).get("kind").and_then(ScriptValue::as_str).map(str::to_owned);
     let pane_kind = |s: &Session| s.key_context(None, String::new()).get("paneKind").cloned();
-    let text = s.focus;
+    let text = s.focus();
     assert_eq!(s.md_mode(text), Some("text"));
     assert_eq!(kind(&mut s, text).as_deref(), Some("markdown"));
     assert_eq!(pane_kind(&s), Some(ScriptValue::Str("markdown".into())));
@@ -2358,7 +2360,7 @@ fn a_markdown_viewer_s_pane_kind_is_markdown_in_either_mode() {
 fn a_split_text_pane_has_the_cursor_and_scroll_of_the_pane_it_splits() {
     let content: String = (0..300).map(|i| format!("line {i}\n")).collect();
     let (mut s, _path) = text_session("split.txt", &content);
-    let first = s.focus;
+    let first = s.focus();
     let other = split_focused(&mut s, "right");
     let place = |s: &mut Session, p: PaneId, line: Option<usize>| {
         let Some(Kind::Text { buf, view }) = s.panes.get_mut(&p).map(|e| &mut e.kind) else { panic!("text") };
@@ -2385,7 +2387,7 @@ fn a_split_text_pane_has_the_cursor_and_scroll_of_the_pane_it_splits() {
 fn frames_say_where_panes_and_their_images_are_for_frontends_without_images() {
     let (mut s, rx) = session();
     let (frame, _) = settle(&mut s, &rx);
-    let pdf = s.focus;
+    let pdf = s.focus();
     // The PDF pane: images, and its line for frontends without them in
     // the middle of its content (29 rows: the status line below).
     assert_eq!(
@@ -2423,7 +2425,7 @@ fn a_terminal_region_has_images_once_a_program_shows_one() {
         "sleep",
         "30000",
     ]));
-    let pane = s.focus;
+    let pane = s.focus();
     let images = |s: &mut Session| s.frame().regions.iter().find(|r| r.pane == pane).map(|r| r.images);
     assert_eq!(images(&mut s), Some(false));
     key(&mut s, "<CR>");
@@ -2454,7 +2456,7 @@ fn a_terminal_region_has_images_once_a_program_shows_one() {
 fn hiding_a_status_line_gives_its_row_to_the_pane() {
     let (mut s, rx) = terminal_session(&helper(&["raw", "print", "ready\\r\\n", "each-line", "size"]));
     wait_text(&mut s, &rx, |r| r[0] == "ready");
-    let pane = s.focus;
+    let pane = s.focus();
     let buf = s.panes[&pane].buffer();
     // A terminal's status line is blank, in the bar's colour.
     let theme = termpix_ui::Theme::dark();
@@ -2480,7 +2482,7 @@ fn hiding_a_status_line_gives_its_row_to_the_pane() {
 fn a_pane_one_row_high_shows_only_its_status_line() {
     let (mut s, rx) = terminal_session(&helper(&["raw", "print", "ready\\r\\n", "each-line", "print", "SAID"]));
     wait_text(&mut s, &rx, |r| r[0] == "ready");
-    let pane = s.focus;
+    let pane = s.focus();
     let buf = s.panes[&pane].buffer();
     let one = Geometry { rows: 1, ..GEOMETRY };
     s.resize(one);
@@ -2546,14 +2548,14 @@ fn floats_show_on_their_tab_or_on_all_and_hide_per_tab() {
     let opts = ScriptValue::map([("tabpage", ScriptValue::Num(1.0))]);
     s.run_command("float-config", &[ScriptValue::Num(second as f64), opts], Instant::now()).unwrap();
     assert_eq!(shown(&s), [all]);
-    assert_ne!(s.focus, second, "the focus stays on this tab");
+    assert_ne!(s.focus(), second, "the focus stays on this tab");
     // A float on all tabs becomes a tiled pane of the current tab.
     s.set_focus(all);
     cmd(&mut s, "toggle-floating", &[]).unwrap();
     assert!(!s.is_float(all));
     assert_eq!(s.tab_of(all), Some(1));
     cmd(&mut s, "goto-tab", &["1"]).unwrap();
-    assert!(!s.layout.as_ref().unwrap().panes().contains(&all));
+    assert!(!s.cur_tab().layout.as_ref().unwrap().panes().contains(&all));
     assert!(
         s.run_command(
             "open-float",
@@ -2570,16 +2572,16 @@ fn tabs_switch_and_break_out() {
     let (mut s, rx) = terminal_session(&helper(&["print", "one\\n", "sleep", "30000"]));
     wait_text(&mut s, &rx, |r| r[0] == "one");
     cmd(&mut s, "split", &["right"]).unwrap();
-    let right = s.focus;
+    let right = s.focus();
     cmd(&mut s, "break-pane", &[]).unwrap();
-    assert_eq!((s.tabs.len(), s.tab, s.focus, s.current_mode()), (2, 1, right, "terminal"));
+    assert_eq!((s.tabs.len(), s.tab, s.focus(), s.current_mode()), (2, 1, right, "terminal"));
     new_tab(&mut s, &helper(&["sleep", "30000"]));
     cmd(&mut s, "next-tab", &[]).unwrap();
     assert_eq!((s.tab, s.current_mode()), (0, "terminal"));
     cmd(&mut s, "prev-tab", &[]).unwrap();
     assert_eq!(s.tab, 2);
     cmd(&mut s, "next-tab", &["2"]).unwrap();
-    assert_eq!((s.tab, s.focus), (1, right));
+    assert_eq!((s.tab, s.focus()), (1, right));
     cmd(&mut s, "prev-tab", &["2"]).unwrap();
     assert_eq!(s.tab, 2);
 }
@@ -2597,7 +2599,7 @@ fn committed_text_is_typed_in_terminals_and_keys_elsewhere() {
     // In the normal mode: keys, so mappings work with an input method on.
     key(&mut s, "<C-b>");
     s.text("%", Instant::now());
-    assert_eq!(s.layout.as_ref().unwrap().panes().len(), 2, "split by the % mapping");
+    assert_eq!(s.cur_tab().layout.as_ref().unwrap().panes().len(), 2, "split by the % mapping");
     // paste asks the client for its clipboard.
     s.take_effects();
     s.run_command("paste", &[], Instant::now()).unwrap();
@@ -2816,7 +2818,7 @@ fn markdown_session(name: &str, content: &str, others: &[(&str, &str)]) -> (Sess
         std::fs::write(path.parent().unwrap().join(n), c).unwrap();
     }
     let p = ScriptValue::Str(path.to_str().unwrap().into());
-    let pane = ScriptValue::map([("pane", ScriptValue::Num(f64::from(s.focus)))]);
+    let pane = ScriptValue::map([("pane", ScriptValue::Num(f64::from(s.focus())))]);
     s.run_command("markdown.open", &[p, pane], Instant::now()).unwrap();
     (s, path)
 }
@@ -2859,9 +2861,9 @@ fn markdown_links_go_to_anchors_urls_and_files_with_a_way_back() {
     assert_eq!(follow(&mut s, 7), ScriptValue::Bool(true));
     assert!(s.take_effects().iter().any(|e| matches!(e, Effect::OpenUri { uri, .. } if uri == "https://example.com")));
     assert_eq!(follow(&mut s, 4), ScriptValue::Bool(false), "a space: no link");
-    let pane = s.focus;
+    let pane = s.focus();
     assert_eq!(follow(&mut s, 11), ScriptValue::Bool(true));
-    assert_eq!(s.focus, pane, "the same pane");
+    assert_eq!(s.focus(), pane, "the same pane");
     let rows = screen_text(&s.frame(), GEOMETRY);
     assert_eq!(rows[0].trim_end(), "End", "the other file, at its anchor");
     assert_eq!(run(&mut s, "markdown.back", &[]).unwrap().0, ScriptValue::Bool(true));
@@ -2920,7 +2922,7 @@ fn markdown_images_show_inline_or_below_their_line() {
     let (mut s, path) = text_session("img.md", src);
     write_png(&path.parent().unwrap().join("pic.png"), 20, 40);
     let p = ScriptValue::Str(path.to_str().unwrap().into());
-    let pane = ScriptValue::map([("pane", ScriptValue::Num(f64::from(s.focus)))]);
+    let pane = ScriptValue::map([("pane", ScriptValue::Num(f64::from(s.focus())))]);
     s.run_command("markdown.open", &[p, pane], Instant::now()).unwrap();
     // The cursor elsewhere: line 0 is the cursor's, so move it down.
     s.run_command("text.set-cursor", &[pos(4, 0)], Instant::now()).unwrap();
@@ -2951,7 +2953,7 @@ fn markdown_file_links_and_images_are_file_uris() {
     let pic = temzdf_paths::file_uri(&dir.join("pic 1.png")).replacen("file://", "file://localhost", 1);
     std::fs::write(&path, format!("[f](a%23b%20c.txt)\n\n![abs]({pic})\n\nAfter.\n")).unwrap();
     let p = ScriptValue::Str(path.to_str().unwrap().into());
-    let pane = ScriptValue::map([("pane", ScriptValue::Num(f64::from(s.focus)))]);
+    let pane = ScriptValue::map([("pane", ScriptValue::Num(f64::from(s.focus())))]);
     s.run_command("markdown.open", &[p, pane], Instant::now()).unwrap();
     s.run_command("text.set-cursor", &[pos(4, 0)], Instant::now()).unwrap();
     assert_eq!(s.frame().layers.len(), 1, "the image by its file: URI");
@@ -2996,7 +2998,7 @@ fn markdown_remote_images_come_when_asked_for() {
     let mut s = Session::new("t".into(), GEOMETRY, Hints::default(), settings, sink);
     s.start(PaneSpec::File(md.clone()), None).unwrap();
     let p = ScriptValue::Str(md.to_str().unwrap().into());
-    let pane = ScriptValue::map([("pane", ScriptValue::Num(f64::from(s.focus)))]);
+    let pane = ScriptValue::map([("pane", ScriptValue::Num(f64::from(s.focus())))]);
     s.run_command("markdown.open", &[p, pane], Instant::now()).unwrap();
     assert!(s.frame().layers.is_empty(), "not fetched unasked");
     let n = s.run_command("markdown.load-remote-images", &[], Instant::now()).unwrap().0;
@@ -3078,15 +3080,15 @@ fn a_pinch_magnifies_the_markdown_page_without_laying_it_out_again() {
     };
     // Where a pane pixel is on the page as laid out, and the magnification.
     let on_page = |s: &mut Session, (x, y): (i32, i32)| {
-        let (p, _) = s.md_graphics(s.focus).unwrap();
+        let (p, _) = s.md_graphics(s.focus()).unwrap();
         let (ox, oy) = p.viewport.offset();
         let m = p.magnify();
         ((f64::from(x) + ox) / m, (f64::from(y) + oy) / m)
     };
-    let magnify = |s: &mut Session| s.md_graphics(s.focus).unwrap().0.magnify();
+    let magnify = |s: &mut Session| s.md_graphics(s.focus()).unwrap().0.magnify();
     // Pinched on the link, it stays under the fingers.
     let at = {
-        let (p, page) = s.md_graphics(s.focus).unwrap();
+        let (p, page) = s.md_graphics(s.focus()).unwrap();
         let r = page.find("jump")[0];
         (((r.x0 + r.x1) / 2.0) as i32, ((r.y0 + r.y1) / 2.0 - p.scroll()) as i32)
     };
@@ -3125,18 +3127,18 @@ fn a_pinch_magnifies_the_markdown_page_without_laying_it_out_again() {
     for kind in [MouseEventKind::Press(MouseButton::Left), MouseEventKind::Release(MouseButton::Left)] {
         s.mouse(&ev(kind, at), Instant::now());
     }
-    assert_eq!(s.md_top_line(s.focus), Some(2 + 4 * 12), "followed");
+    assert_eq!(s.md_top_line(s.focus()), Some(2 + 4 * 12), "followed");
     assert_eq!(magnify(&mut s), 1.61, "still magnified");
     // Fingers move it sideways too.
-    let x0 = s.md_graphics(s.focus).unwrap().0.viewport.offset().0;
+    let x0 = s.md_graphics(s.focus()).unwrap().0.viewport.offset().0;
     let kind = MouseEventKind::ScrollBy { dx: 5000, dy: 0, unit: ScrollUnit::Pixel, phase: ScrollPhase::Touch };
     s.mouse(&ev(kind, (300, 300)), Instant::now());
-    assert_eq!(s.md_graphics(s.focus).unwrap().0.viewport.offset().0, x0 + 50.0);
+    assert_eq!(s.md_graphics(s.focus()).unwrap().0.viewport.offset().0, x0 + 50.0);
     // The zoom lays the page out again; the magnification stays.
-    let line = s.md_top_line(s.focus);
+    let line = s.md_top_line(s.focus());
     run(&mut s, "markdown.zoom", &[str("in")]).unwrap();
     assert!((s.md_docs[&md].pages[0].zoom - 1.1).abs() < 1e-3);
-    assert_eq!((magnify(&mut s), s.md_top_line(s.focus)), (1.61, line));
+    assert_eq!((magnify(&mut s), s.md_top_line(s.focus())), (1.61, line));
     // Pinched back (past 1, which is as small as it gets): the page as
     // it was shown before.
     pinch(&mut s, 0, PinchPhase::Begin, at);
@@ -3145,12 +3147,12 @@ fn a_pinch_magnifies_the_markdown_page_without_laying_it_out_again() {
     assert_eq!(magnify(&mut s), 1.0);
     let frame = painted(&mut s);
     assert!(frame.layers.iter().all(|l| (l.src.w, l.dst.w) == (900, 900)), "{:?}", frame.layers);
-    assert_eq!(s.md_graphics(s.focus).unwrap().0.viewport.offset().0, 0.0);
+    assert_eq!(s.md_graphics(s.focus()).unwrap().0.viewport.offset().0, 0.0);
     // Search marks are images as large as shown: a pinch makes new
     // sizes at each step, and they do not pile up.
     run(&mut s, "search-for", &[str("Section")]).unwrap();
     let at = {
-        let (p, page) = s.md_graphics(s.focus).unwrap();
+        let (p, page) = s.md_graphics(s.focus()).unwrap();
         let scroll = p.scroll();
         let r = *page.find("Section").iter().find(|r| r.y0 >= scroll).unwrap();
         (((r.x0 + r.x1) / 2.0) as i32, ((r.y0 + r.y1) / 2.0 - scroll) as i32)
@@ -3180,7 +3182,7 @@ fn a_zoom_of_several_steps_lays_the_markdown_page_out_once() {
     run(&mut s, "markdown.goto", &[str("section-7")]).unwrap();
     run(&mut s, "markdown.set-mode", &[str("graphics")]).unwrap();
     let md = *s.md_docs.keys().next().unwrap();
-    let pane = s.focus;
+    let pane = s.focus();
     let line = s.md_top_line(pane);
     // Three steps one by one, then back, then three at once.
     for _ in 0..3 {
@@ -3232,7 +3234,7 @@ fn the_markdown_graphics_mode_scrolls_zooms_searches_and_switches_back_in_place(
     };
     run(&mut s, "markdown.set-mode", &[str("graphics")]).unwrap();
     assert_eq!(run(&mut s, "markdown.mode", &[]).unwrap().0, str("graphics"));
-    assert_eq!(s.pane_mode(s.focus), "markdown");
+    assert_eq!(s.pane_mode(s.focus()), "markdown");
     // The outline (`o`, `gO`) in this mode too.
     let ScriptValue::List(outline) = run(&mut s, "markdown.outline", &[]).unwrap().0 else { panic!("a list") };
     assert_eq!(outline.len(), 20);
@@ -3247,7 +3249,7 @@ fn the_markdown_graphics_mode_scrolls_zooms_searches_and_switches_back_in_place(
         let page = s.md_docs[&md].pages[0].id;
         s.md_docs[&md].strips.is_in_flight(temzdf_mdview::StripKey::strip(page, strip))
     };
-    let top_strip = s.md_graphics(s.focus).unwrap().0.scroll() as u32 / 256;
+    let top_strip = s.md_graphics(s.focus()).unwrap().0.scroll() as u32 / 256;
     assert!(in_flight(&s, top_strip) && in_flight(&s, top_strip + 3), "in sight and below");
     assert!(in_flight(&s, top_strip - 2), "above");
     assert!(!in_flight(&s, top_strip + 8), "not two screens away");
@@ -3256,7 +3258,7 @@ fn the_markdown_graphics_mode_scrolls_zooms_searches_and_switches_back_in_place(
     let covered: u32 = frame.layers.iter().map(|l| l.dst.h).sum();
     assert!(covered >= 29 * 20 && frame.layers.iter().all(|l| l.dst.w == 900), "{:?}", frame.layers);
     assert!(!one_image(&frame), "painted: {:?}", frame.layers);
-    let top = |s: &mut Session| s.md_top_line(s.focus).unwrap();
+    let top = |s: &mut Session| s.md_top_line(s.focus()).unwrap();
     let section = |n: usize| 2 + 4 * n;
     assert_eq!(top(&mut s), section(5), "at the same heading");
     // Scrolling moves the strips; the top and bottom are the page's ends.
@@ -3285,21 +3287,21 @@ fn the_markdown_graphics_mode_scrolls_zooms_searches_and_switches_back_in_place(
     wheel(&mut s, termpix_core::input::ScrollDirection::Down, Modifiers::NONE);
     assert!(s.is_animating());
     settle(&mut s);
-    assert_eq!(s.md_graphics(s.focus).unwrap().0.scroll(), 100.0);
+    assert_eq!(s.md_graphics(s.focus()).unwrap().0.scroll(), 100.0);
     // A new height keeps the place (not the top of the block there).
     s.resize(Geometry { rows: GEOMETRY.rows - 3, ..GEOMETRY });
     let _ = painted(&mut s);
-    assert_eq!(s.md_graphics(s.focus).unwrap().0.scroll(), 100.0);
+    assert_eq!(s.md_graphics(s.focus()).unwrap().0.scroll(), 100.0);
     s.resize(GEOMETRY);
     let _ = painted(&mut s);
-    assert_eq!(s.md_graphics(s.focus).unwrap().0.scroll(), 100.0);
+    assert_eq!(s.md_graphics(s.focus()).unwrap().0.scroll(), 100.0);
     // And follow the option (back up: a step the same way this soon
     // would be a flick's, larger).
     s.options.scrollstep = 40.0;
     s.apply_options();
     wheel(&mut s, termpix_core::input::ScrollDirection::Up, Modifiers::NONE);
     settle(&mut s);
-    assert_eq!(s.md_graphics(s.focus).unwrap().0.scroll(), 60.0);
+    assert_eq!(s.md_graphics(s.focus()).unwrap().0.scroll(), 60.0);
     run(&mut s, "markdown.goto", &[str("section-5")]).unwrap();
     wheel(&mut s, termpix_core::input::ScrollDirection::Up, Modifiers::CTRL);
     assert!(!s.is_animating(), "a zoom does not scroll");
@@ -3310,7 +3312,7 @@ fn the_markdown_graphics_mode_scrolls_zooms_searches_and_switches_back_in_place(
     settle(&mut s);
     // A click on the link follows it.
     let (x, y) = {
-        let (p, page) = s.md_graphics(s.focus).unwrap();
+        let (p, page) = s.md_graphics(s.focus()).unwrap();
         let r = page.find("jump")[0];
         (((r.x0 + r.x1) / 2.0) as i32, ((r.y0 + r.y1) / 2.0 - p.scroll()) as i32)
     };
@@ -3342,7 +3344,7 @@ fn the_markdown_graphics_mode_scrolls_zooms_searches_and_switches_back_in_place(
     // Laid out again (a zoom): the marks are on the new page's words.
     run(&mut s, "markdown.zoom", &[str("in")]).unwrap();
     let frame = s.frame();
-    let scroll = s.md_graphics(s.focus).unwrap().0.scroll();
+    let scroll = s.md_graphics(s.focus()).unwrap().0.scroll();
     let hits = s.md_docs[&md].pages[0].find("Section 1");
     let marks: Vec<_> = frame.layers.iter().filter(|l| l.z == 1).collect();
     assert!(!marks.is_empty());
@@ -3408,7 +3410,7 @@ fn the_markdown_graphics_mode_selects_and_copies_with_the_mouse() {
     let at = |kind, (x, y): (i32, i32)| MouseEvent { kind, x, y, unit: CoordUnit::Pixel, modifiers: Modifiers::NONE };
     // Where a word's box starts or ends, in the pane.
     let spot = |s: &mut Session, word: &str, end: bool| {
-        let (p, page) = s.md_graphics(s.focus).unwrap();
+        let (p, page) = s.md_graphics(s.focus()).unwrap();
         let r = page.find(word)[0];
         let x = if end { r.x1 - 1.0 } else { r.x0 + 1.0 };
         (x as i32, ((r.y0 + r.y1) / 2.0 - p.scroll()) as i32)
@@ -3445,28 +3447,28 @@ fn the_markdown_graphics_mode_selects_and_copies_with_the_mouse() {
     // A drag past the bottom edge scrolls on by itself, selecting on.
     let t0 = Instant::now();
     s.mouse(&at(MouseEventKind::Press(left), a), t0);
-    let bottom = (300, s.md_graphics(s.focus).unwrap().0.height as i32 - 2);
+    let bottom = (300, s.md_graphics(s.focus()).unwrap().0.height as i32 - 2);
     s.mouse(&at(MouseEventKind::Drag(left), bottom), t0);
     assert!(s.is_animating());
-    let before = s.md_graphics(s.focus).unwrap().0.scroll();
+    let before = s.md_graphics(s.focus()).unwrap().0.scroll();
     for i in 1..=30 {
         s.tick(t0 + Duration::from_millis(16 * i));
     }
-    assert!(s.md_graphics(s.focus).unwrap().0.scroll() > before + 50.0, "scrolled");
+    assert!(s.md_graphics(s.focus()).unwrap().0.scroll() > before + 50.0, "scrolled");
     s.mouse(&at(MouseEventKind::Release(left), bottom), t0 + Duration::from_millis(500));
     assert!(!s.is_animating(), "it stops with the release");
     let long = copied(&mut s);
     assert!(long.len() == 1 && long[0].starts_with("alpha.\n") && long[0].contains("Section 0"), "{long:?}");
     // A click on a link still follows it, selecting nothing.
     {
-        let (p, page) = s.md_graphics(s.focus).unwrap();
+        let (p, page) = s.md_graphics(s.focus()).unwrap();
         p.scroll_to(page, 0.0);
     }
     let link = spot(&mut s, "jump", false);
     s.mouse(&at(MouseEventKind::Press(left), link), Instant::now());
     s.mouse(&at(MouseEventKind::Release(left), link), Instant::now());
     assert!(copied(&mut s).is_empty());
-    assert!(s.md_graphics(s.focus).unwrap().0.scroll() > 0.0, "followed");
+    assert!(s.md_graphics(s.focus()).unwrap().0.scroll() > 0.0, "followed");
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
 
@@ -3488,7 +3490,7 @@ fn pos(line: usize, character: usize) -> ScriptValue {
 #[cfg_attr(miri, ignore = "the file system")]
 fn a_text_file_opens_takes_typing_and_is_written_back() {
     let (mut s, path) = text_session("notes.txt", "one\r\ntwo\r\n");
-    assert_eq!(s.panes[&s.focus].mode_kind(), "edit");
+    assert_eq!(s.panes[&s.focus()].mode_kind(), "edit");
     assert_eq!(s.history.current(), "edit", "the pane's mode");
     assert_eq!(text_of(&mut s), "one\ntwo\n");
     key(&mut s, "hi");
@@ -3516,11 +3518,11 @@ fn a_text_file_opens_takes_typing_and_is_written_back() {
 #[cfg_attr(miri, ignore = "the file system")]
 fn panes_on_one_text_buffer_follow_each_others_edits() {
     let (mut s, path) = text_session("shared.txt", "abc\n");
-    let first = s.focus;
+    let first = s.focus();
     s.run_command("text.set-cursor", &[pos(0, 3)], Instant::now()).unwrap();
     let (second, _) = s.run_command("split", &[], Instant::now()).unwrap();
     let second = second.as_num().unwrap() as PaneId;
-    assert_eq!(s.focus, second);
+    assert_eq!(s.focus(), second);
     assert_eq!(cursor_of(&mut s), (0, 3), "the split starts where the other pane was");
     let at0 = ScriptValue::map([("pane", ScriptValue::Num(first as f64))]);
     s.run_command("text.insert", &[ScriptValue::Str(">> ".into()), pos(0, 0), at0], Instant::now()).unwrap();
@@ -3578,7 +3580,7 @@ fn a_text_pane_draws_its_text_cursor_and_status_line() {
     key(&mut s, "x");
     let bar = Session::text_status(
         s.texts.values().next(),
-        match &s.panes[&s.focus].kind {
+        match &s.panes[&s.focus()].kind {
             Kind::Text { view, .. } => view,
             _ => unreachable!(),
         },
@@ -3612,7 +3614,7 @@ fn base_modes_come_from_the_buffer_then_the_kind() {
     s.modes.define("kindmode");
     s.modes.define("bufmode");
     s.options.basemode.insert("edit".into(), "kindmode".into());
-    let first = s.focus;
+    let first = s.focus();
     // A buffer made with its own base mode, in a split.
     let o = ScriptValue::map([("basemode", ScriptValue::Str("bufmode".into()))]);
     let (buf, _) = s.run_command("new-buffer", &[o], Instant::now()).unwrap();
@@ -3624,7 +3626,7 @@ fn base_modes_come_from_the_buffer_then_the_kind() {
     // A mode nobody defined: the kind's own.
     s.options.basemode.insert("edit".into(), "nowhere".into());
     let (second, _) = s.run_command("split", &[], Instant::now()).unwrap();
-    assert_eq!(s.focus, second.as_num().unwrap() as PaneId);
+    assert_eq!(s.focus(), second.as_num().unwrap() as PaneId);
     assert_eq!(s.history.current(), "edit");
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
@@ -3634,14 +3636,14 @@ fn base_modes_come_from_the_buffer_then_the_kind() {
 fn a_text_shown_in_a_pane_shows_the_cursor_it_takes_from_another() {
     let content: String = (0..200).map(|i| format!("line{i}\n")).collect();
     let (mut s, path) = text_session("far.txt", &content);
-    let far = s.pane_buffer(s.focus).unwrap();
+    let far = s.pane_buffer(s.focus()).unwrap();
     s.run_command("text.set-cursor", &[pos(150, 0)], Instant::now()).unwrap();
     let other = path.with_file_name("other.txt");
     s.open_text(&other, s.next_spot(), true).unwrap();
     // The pane starts at the cursor of the other pane on the text,
     // revealed (as a split of it does).
-    assert_eq!(s.show_in(s.focus, far), Ok(Outcome::Redraw));
-    let Kind::Text { view, .. } = &s.panes[&s.focus].kind else { panic!("a text pane") };
+    assert_eq!(s.show_in(s.focus(), far), Ok(Outcome::Redraw));
+    let Kind::Text { view, .. } = &s.panes[&s.focus()].kind else { panic!("a text pane") };
     assert!(view.view.top > 0, "the view scrolled to line 150");
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
@@ -4339,7 +4341,7 @@ fn copies_registers_and_the_clipboard() {
 fn floats_without_a_frame_or_the_focus_let_clicks_through() {
     let line = "0123456789".repeat(5);
     let (mut s, path) = text_session("popup.txt", &format!("{line}\n{line}\n{line}\n{line}\n"));
-    let tiled = s.focus;
+    let tiled = s.focus();
     let run = |s: &mut Session, name: &str, args: &[ScriptValue]| s.run_command(name, args, Instant::now()).unwrap().0;
     let n = |v: f64| ScriptValue::Num(v);
     let buf = run(&mut s, "new-buffer", &[ScriptValue::map([("text", ScriptValue::Str("POPUP".into()))])]);
@@ -4355,7 +4357,7 @@ fn floats_without_a_frame_or_the_focus_let_clicks_through() {
     };
     let what = ScriptValue::map([("buffer", buf)]);
     let popup = run(&mut s, "open-float", &[what.clone(), opts(false, false, 20.0)]).as_num().unwrap() as PaneId;
-    assert_eq!(s.focus, tiled, "never focused");
+    assert_eq!(s.focus(), tiled, "never focused");
     assert_eq!(s.panes[&popup].rect, Rect::new(20, 1, 10, 3), "no frame: the content at col and row");
     let rows = screen_text(&s.frame(), GEOMETRY);
     assert_eq!(cols(&rows[1], 19, 31), format!("9{}0", "POPUP".to_owned() + "     "), "no frame around it");
@@ -4365,14 +4367,14 @@ fn floats_without_a_frame_or_the_focus_let_clicks_through() {
     let at = |col: i32, row: i32| (col * cell.width as i32 + 2, row * cell.height as i32 + 2);
     let (x, y) = at(23, 1);
     click(&mut s, x, y);
-    assert_eq!(s.focus, tiled);
+    assert_eq!(s.focus(), tiled);
     assert_eq!(run(&mut s, "text.cursor", &[]), pos(1, 23), "the text below took the click");
     // One that takes the focus takes the click.
     let framed = run(&mut s, "open-float", &[what, opts(true, true, 50.0)]).as_num().unwrap() as PaneId;
     s.set_focus(tiled);
     let (x, y) = at(53, 2);
     click(&mut s, x, y);
-    assert_eq!(s.focus, framed);
+    assert_eq!(s.focus(), framed);
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
 
@@ -4381,7 +4383,7 @@ fn floats_without_a_frame_or_the_focus_let_clicks_through() {
 fn a_text_pane_draws_highlight_groups_as_others() {
     let (mut s, path) = text_session("winhl.txt", "one\ntwo\n");
     let run = |s: &mut Session, name: &str, args: &[ScriptValue]| s.run_command(name, args, Instant::now()).unwrap().0;
-    let tiled = s.focus;
+    let tiled = s.focus();
     run(&mut s, "highlight", &[ScriptValue::Str("Pick".into()), ScriptValue::map([("bg", ScriptValue::Num(4.0))])]);
     // Another pane has the focus: the text pane's cursor is underlined.
     cmd(&mut s, "split", &["right"]).unwrap();
@@ -4408,7 +4410,7 @@ fn a_text_pane_draws_highlight_groups_as_others() {
     assert_eq!((cell.attrs.underline, cell.bg), (temzdf_scene::Underline::None, temzdf_scene::Color::Indexed(4)));
     assert_eq!(cell_at(&mut s, 0, 1).bg, temzdf_scene::Color::Default, "only the cursor's line");
     // The other pane on the same buffer draws as before.
-    let other = s.focus;
+    let other = s.focus();
     run(&mut s, "text.set-options", &[ScriptValue::map([("cursorline", ScriptValue::Bool(true))]), pane(other)]);
     s.set_focus(tiled);
     let col = s.panes[&other].rect.x as u16;
@@ -4458,7 +4460,7 @@ fn text_panes_are_drawn_again_only_when_what_they_show_changed() {
         (
             "the cursor's shape",
             Box::new(|s| {
-                let focus = s.focus;
+                let focus = s.focus();
                 let Kind::Text { view, .. } = &mut s.panes.get_mut(&focus).unwrap().kind else { panic!("a text pane") };
                 view.shape = CursorShape::Bar { blink: true };
             }),

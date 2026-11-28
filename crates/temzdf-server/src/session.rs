@@ -358,15 +358,9 @@ pub struct Session {
     /// What a new shell pane runs; `None`: `$SHELL` (`%COMSPEC%` on Windows).
     shell: Option<Vec<String>>,
     panes: HashMap<PaneId, PaneEntry>,
-    layout: Option<Layout>,
-    /// Floating panes, bottom to top, and whether they are hidden.
+    /// Floating panes, bottom to top (whether they are hidden: each tab's).
     floats: Vec<floats::Float>,
-    floats_hidden: bool,
-    focus: PaneId,
-    /// The tiled pane focused last (where the focus goes when floats hide).
-    tiled_focus: PaneId,
-    /// The tab pages and the current one's index (its state is in the
-    /// fields above; see `tabs`).
+    /// The tab pages and the current one's index.
     tabs: Vec<tabs::Tab>,
     tab: usize,
     next_tab: tabs::TabId,
@@ -456,11 +450,7 @@ impl Session {
             invocation_keys: String::new(),
             shell: None,
             panes: HashMap::new(),
-            layout: None,
             floats: Vec::new(),
-            floats_hidden: false,
-            focus: 0,
-            tiled_focus: 0,
             tabs: vec![tabs::Tab::new(1)],
             tab: 0,
             next_tab: 2,
@@ -517,20 +507,20 @@ impl Session {
 
     /// No pane yet (the first document is still opening).
     pub fn is_starting(&self) -> bool {
-        self.layout.is_none() && self.error.is_none()
+        self.cur_tab().layout.is_none() && self.error.is_none()
     }
 
     /// Where a new pane goes: the first one, or beside the focused pane.
     fn next_spot(&self) -> Spot {
         // The first tiled pane comes first, even after floats opened while
         // the configuration loaded.
-        if self.layout.is_none() {
+        if self.cur_tab().layout.is_none() {
             Spot::First
-        } else if self.is_float(self.focus) {
+        } else if self.is_float(self.focus()) {
             // Beside a focused float: another float (zellij).
             Spot::Float(self.cascade())
         } else {
-            Spot::Split { target: Some(self.focus), split: Split::Horizontal, before: false, size: None }
+            Spot::Split { target: Some(self.focus()), split: Split::Horizontal, before: false, size: None }
         }
     }
 
@@ -580,7 +570,7 @@ impl Session {
         let mode = match self.history.current() {
             "visual" => self
                 .panes
-                .get(&self.focus)
+                .get(&self.focus())
                 .and_then(PaneEntry::term)
                 .and_then(|b| self.terms.get(&b))
                 .and_then(|t| t.term.visual_label())
@@ -607,28 +597,35 @@ impl Session {
         if let Spot::NewTab = spot {
             self.open_tab();
         }
+        self.place_in(self.tab, id, spot)
+    }
+
+    /// Put pane `id` into tab `i`'s layout at `spot` (a split, or the first
+    /// pane). Returns its rectangle.
+    fn place_in(&mut self, i: usize, id: PaneId, spot: Spot) -> Result<Rect> {
         let area = self.area();
         // A float has no place in the layout to split: the tiled pane
         // focused last stands in (rather than "no room").
-        let tiled = |t: PaneId| if self.is_float(t) { self.tiled_focus } else { t };
+        let tiled = |t: PaneId| if self.is_float(t) { self.tabs[i].tiled_focus } else { t };
         let (target, split, before, size) = match spot {
             // (A pane of another tab is no target here.)
-            Spot::Split { target: Some(t), split, before, size } if self.tab_of(t) == Some(self.tab) => {
+            Spot::Split { target: Some(t), split, before, size } if self.in_tab(i, t) => {
                 (Some(tiled(t)), split, before, size)
             }
             Spot::Split { target: None, split, before, size } => (None, split, before, size),
             // The target went away meanwhile: split the focused pane instead.
-            _ => (Some(tiled(self.focus)), Split::Horizontal, false, None),
+            _ => (Some(tiled(self.tabs[i].focus)), Split::Horizontal, false, None),
         };
-        match self.layout.as_mut() {
-            None => self.layout = Some(Layout::new(id)),
+        let tab = &mut self.tabs[i];
+        match tab.layout.as_mut() {
+            None => tab.layout = Some(Layout::new(id)),
             Some(layout) => {
                 if !layout.split_sized(target, id, split, before, size, area) {
                     bail!("no room for another pane");
                 }
             }
         }
-        let layout = self.layout.as_ref().expect("placed");
+        let layout = tab.layout.as_ref().expect("placed");
         Ok(layout.rects(area).into_iter().find(|(p, _)| *p == id).map_or(area, |(_, r)| r))
     }
 
@@ -638,10 +635,19 @@ impl Session {
             self.floats.retain(|f| f.pane != id);
             return;
         }
-        if let Some(layout) = self.layout.as_mut()
+        // Placed in another tab (`add_waiting_pane`): out of its layout,
+        // and the tab goes if that was its only pane.
+        if let Some(i) = self.tab_of(id).filter(|&i| i != self.tab) {
+            if self.tabs[i].layout.as_mut().is_some_and(|l| !l.remove(id)) {
+                self.tabs[i].layout = None;
+                self.remove_tab(i);
+            }
+            return;
+        }
+        if let Some(layout) = self.cur_tab_mut().layout.as_mut()
             && !layout.remove(id)
         {
-            self.layout = None;
+            self.cur_tab_mut().layout = None;
             // A new tab that got no pane goes again, back to the tab it
             // was opened from (`open_tab` put it right after that one).
             if self.tabs.len() > 1 {
@@ -836,7 +842,7 @@ impl Session {
         }
         let kind = self.kind_for(buf, pane, g)?;
         let restore = matches!(kind, Kind::Pdf { .. }) && !self.shown(buf);
-        let focused = pane == self.focus;
+        let focused = pane == self.focus();
         if focused {
             self.term_focus(pane, false);
         }
@@ -1031,7 +1037,7 @@ impl Session {
 
     /// The focused pane's terminal.
     fn focused_term(&mut self) -> Option<&mut TermBuffer> {
-        let buf = self.panes.get(&self.focus)?.term()?;
+        let buf = self.panes.get(&self.focus())?.term()?;
         self.terms.get_mut(&buf).map(|t| &mut *t.term)
     }
 
@@ -1090,15 +1096,15 @@ impl Session {
         // A focused float comes to the top.
         self.raise(id);
         if !self.is_float(id) {
-            self.tiled_focus = id;
+            self.cur_tab_mut().tiled_focus = id;
         }
-        if id == self.focus {
+        if id == self.focus() {
             return;
         }
-        for (p, gained) in [(self.focus, false), (id, true)] {
+        for (p, gained) in [(self.focus(), false), (id, true)] {
             self.term_focus(p, gained);
         }
-        self.focus = id;
+        self.cur_tab_mut().focus = id;
         self.event("PaneFocused", vec![ScriptValue::Num(id as f64)]);
         // The history starts again from the pane's own mode.
         self.reset_mode(id);
@@ -1264,7 +1270,7 @@ impl Session {
                         };
                         let name = entry.name.clone();
                         self.docs.remove(&id);
-                        if self.layout.is_none() && self.floats.is_empty() {
+                        if self.cur_tab().layout.is_none() && self.floats.is_empty() {
                             self.error = Some(e);
                             return Outcome::Quit;
                         }
@@ -1272,13 +1278,13 @@ impl Session {
                         // (the configuration): the top one is tiled, or the
                         // session would wait for a first pane forever.
                         let opening = self.docs.values().any(|d| !d.waiting.is_empty());
-                        if self.layout.is_none()
+                        if self.cur_tab().layout.is_none()
                             && !opening
                             && let Some(top) = self.floats.iter().rev().find(|f| f.focusable).map(|f| f.pane)
                         {
                             self.floats.retain(|f| f.pane != top);
-                            self.layout = Some(Layout::new(top));
-                            self.tiled_focus = top;
+                            self.cur_tab_mut().layout = Some(Layout::new(top));
+                            self.cur_tab_mut().tiled_focus = top;
                             self.set_focus(top);
                             self.relayout();
                         }
@@ -1295,8 +1301,9 @@ impl Session {
                     self.event("DocumentReloaded", vec![ScriptValue::Str(path)]);
                 }
                 let here = self.here_panes();
+                let focus = self.focus();
                 let Some(host) = self.docs.get_mut(&id).and_then(|d| d.host.as_mut()) else { return Outcome::None };
-                let mut panes = Self::panes_of(&mut self.panes, id, self.focus, &here);
+                let mut panes = Self::panes_of(&mut self.panes, id, focus, &here);
                 let (changed, found) = host.handle(ev, &mut panes, &mut self.images, now);
                 let Some(loc) = found else { return Outcome::None.or(changed) };
                 self.inverse_found(id, loc);
@@ -1304,13 +1311,14 @@ impl Session {
             }
             SessionEvent::Forward(id, req) => {
                 let here = self.here_panes();
+                let focus = self.focus();
                 let Some(entry) = self.docs.get_mut(&id) else { return Outcome::None };
                 let Some(host) = entry.host.as_mut() else {
                     // Still opening: for when it has opened.
                     entry.forward_waiting = Some(req);
                     return Outcome::None;
                 };
-                let panes = Self::panes_of(&mut self.panes, id, self.focus, &here);
+                let panes = Self::panes_of(&mut self.panes, id, focus, &here);
                 if let Some(pane) = panes.first() {
                     host.forward(req, pane);
                 }
@@ -1399,7 +1407,7 @@ impl Session {
         size: Option<u32>,
         buf: Option<BufferId>,
     ) -> Result<Option<PaneId>, String> {
-        let from = target.unwrap_or(self.focus);
+        let from = target.unwrap_or(self.focus());
         let float = self.is_float(from);
         let spot = if float { Spot::Float(self.cascade()) } else { Spot::Split { target, split, before, size } };
         // Where `from` is, taken before the split resizes it.
@@ -1500,13 +1508,13 @@ impl Session {
         }
         let next = if self.is_float(id) {
             self.floats.retain(|f| f.pane != id);
-            self.focusable_floats().last().map_or(self.tiled_focus, |f| f.pane)
+            self.focusable_floats().last().map_or(self.cur_tab().tiled_focus, |f| f.pane)
         } else {
             let own = tabs::FloatTab::Only(self.tab_id());
             let top = self.focusable_floats().into_iter().rev().find(|f| f.tab == own).map(|f| f.pane);
             // No pane tiled here (should not be): this tab page goes, the
             // session only with the last one.
-            let Some(layout) = self.layout.as_mut() else { return self.remove_tab(self.tab) };
+            let Some(layout) = self.cur_tab_mut().layout.as_mut() else { return self.remove_tab(self.tab) };
             if layout.panes().len() <= 1 {
                 let Some(top) = top else { return self.remove_tab(self.tab) };
                 layout.replace(id, top);
@@ -1519,13 +1527,13 @@ impl Session {
             }
         };
         self.discard_pane(id);
-        if self.focus == id {
+        if self.focus() == id {
             self.set_focus(next);
         }
-        if self.tiled_focus == id
-            && let Some(first) = self.layout.as_ref().and_then(|l| l.panes().first().copied())
+        if self.cur_tab().tiled_focus == id
+            && let Some(first) = self.cur_tab().layout.as_ref().and_then(|l| l.panes().first().copied())
         {
-            self.tiled_focus = first;
+            self.cur_tab_mut().tiled_focus = first;
         }
         // The layout changed under it.
         self.dragging = None;
@@ -1559,7 +1567,8 @@ impl Session {
         if let Some(grip) = self.float_drag.map(|d| d.pointer()).or(self.over_frame.map(|g| g.pointer())) {
             return grip;
         }
-        let border = self.dragging.as_ref().and_then(|id| self.layout.as_ref()?.split_of(id)).or(self.over_border);
+        let border =
+            self.dragging.as_ref().and_then(|id| self.cur_tab().layout.as_ref()?.split_of(id)).or(self.over_border);
         match border {
             Some(Split::Horizontal) => return Pointer::ResizeColumns,
             Some(Split::Vertical) => return Pointer::ResizeRows,
@@ -1622,9 +1631,10 @@ impl Session {
             }
         }
         let here = self.here_panes();
+        let focus = self.focus();
         for (&id, d) in self.docs.iter_mut() {
             if let Some(host) = d.host.as_mut() {
-                let mut panes = Self::panes_of(&mut self.panes, id, self.focus, &here);
+                let mut panes = Self::panes_of(&mut self.panes, id, focus, &here);
                 changed |= host.poll(&mut panes, now);
             }
         }
@@ -1692,7 +1702,7 @@ impl Session {
     }
 
     pub fn focus(&self) -> PaneId {
-        self.focus
+        self.cur_tab().focus
     }
 
     pub fn pane_count(&self) -> usize {
@@ -1702,7 +1712,7 @@ impl Session {
     /// The focused pane when it shows a PDF (for options applied after
     /// start-up, e.g. `--page`).
     pub fn focused_pane(&mut self) -> Option<&mut PdfPane> {
-        self.panes.get_mut(&self.focus).and_then(PaneEntry::pdf)
+        self.panes.get_mut(&self.focus()).and_then(PaneEntry::pdf)
     }
 }
 

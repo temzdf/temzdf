@@ -163,7 +163,7 @@ impl Session {
     /// The source of a copy made in `buf` (the focused pane's buffer for
     /// `None`).
     pub(super) fn copy_source(&self, buf: Option<BufferId>) -> Source {
-        let buf = buf.or_else(|| self.pane_buffer(self.focus));
+        let buf = buf.or_else(|| self.pane_buffer(self.focus()));
         let found = buf.and_then(|b| self.buffer_info(b));
         match found {
             Some((kind, name)) => Source { kind: kind.into(), name, buffer: buf },
@@ -514,7 +514,7 @@ impl Session {
                         self.copies.history.get(i).cloned().ok_or("put: nothing copied")?
                     }
                 };
-                let pane = opt_num("pane").map_or(self.focus, |p| p as PaneId);
+                let pane = opt_num("pane").map_or(self.focus(), |p| p as PaneId);
                 self.put_entry(pane, &entry).map(|o| (ScriptValue::Null, o))
             })(),
             "read-clipboard" => {

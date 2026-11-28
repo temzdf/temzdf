@@ -140,7 +140,7 @@ impl Session {
             args.get(i)
                 .and_then(ScriptValue::as_num)
                 .or_else(|| opts.and_then(|o| o.get("pane")).and_then(ScriptValue::as_num))
-                .map_or(self.focus, |p| p as PaneId)
+                .map_or(self.focus(), |p| p as PaneId)
         };
         Some(match name {
             "markdown.open" => (|| {
@@ -463,8 +463,8 @@ impl Session {
                 p.show_line(page, line);
             }
             self.hide(old);
-            if pane == self.focus {
-                self.reset_mode(self.focus);
+            if pane == self.focus() {
+                self.reset_mode(self.focus());
             }
         } else {
             let width = self.panes.get(&pane).map_or(80, |e| e.content().w as usize);

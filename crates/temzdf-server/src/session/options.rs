@@ -306,9 +306,9 @@ impl Session {
                 // The focused pane's base changed (an editor enabled or
                 // disabled): its history starts again from it, as when
                 // focused; other panes take theirs when focused.
-                let mode = self.pane_mode(self.focus);
+                let mode = self.pane_mode(self.focus());
                 if self.history.modes().last() != Some(mode.as_str()) {
-                    self.reset_mode(self.focus);
+                    self.reset_mode(self.focus());
                 }
             }
             "wrap" => o.text.layout.wrap = flag()?,

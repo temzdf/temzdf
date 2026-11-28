@@ -199,7 +199,7 @@ impl Session {
             self.resolve_promise(w.promise, Err("test.reset: the wait was abandoned".into()));
         }
         self.matcher.cancel();
-        self.reset_mode(self.focus);
+        self.reset_mode(self.focus());
         Outcome::Redraw
     }
 

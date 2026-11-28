@@ -35,7 +35,7 @@ impl Session {
             .iter()
             .filter_map(|(id, e)| matches!(&e.kind, Kind::Pdf { doc: d, .. } if *d == doc).then_some(*id))
             .collect();
-        ids.sort_by_key(|id| (*id != self.focus, !here.contains(id), *id));
+        ids.sort_by_key(|id| (*id != self.focus(), !here.contains(id), *id));
         let Some(&pane) = ids.first() else { return };
         let file = loc.file.display().to_string();
         if self.hooked("SynctexInverse") {
@@ -126,13 +126,18 @@ impl Session {
         }
         // Its tab closed meanwhile: so did the pane.
         let Some(i) = self.tab_index(tab) else { return };
-        let here = self.tab;
-        self.swap_tab(i);
-        if let Some(p) = self.add_pdf_pane_focused(doc, spot, false) {
-            // The pane that tab shows focused when entered.
-            (self.focus, self.tiled_focus) = (p, p);
+        // As `add_pdf_pane_focused` and `open_pane` do, in that tab.
+        if self.docs.get(&doc).is_some_and(|d| d.host.is_some()) {
+            self.dragging = None;
+            self.float_drag = None;
+            let id = self.alloc_id();
+            let placed = self.place_in(i, id, spot).map_err(|e| format!("{e:#}"));
+            match placed.and_then(|rect| self.insert_pane(id, rect, doc, false)) {
+                // The pane that tab shows focused when entered.
+                Ok(()) => (self.tabs[i].focus, self.tabs[i].tiled_focus) = (id, id),
+                Err(e) => self.message(&e),
+            }
         }
-        self.swap_tab(here);
         self.relayout();
     }
 
@@ -178,7 +183,7 @@ impl Session {
 
     /// Ask for a forward search in the focused pane's document.
     pub fn forward(&mut self, req: Forward, now: Instant) {
-        if let Some(doc) = self.panes.get(&self.focus).and_then(PaneEntry::doc) {
+        if let Some(doc) = self.panes.get(&self.focus()).and_then(PaneEntry::doc) {
             self.handle(SessionEvent::Forward(doc, req), now);
         }
     }

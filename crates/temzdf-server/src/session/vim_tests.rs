@@ -172,7 +172,7 @@ fn run(case: &Case, dir: &Path) -> Result<(), String> {
         let opts = ScriptValue::map([("kind", ScriptValue::Str(kind.clone()))]);
         s.run_command("copy-text", &[ScriptValue::Str(text.clone()), opts], Instant::now())?;
     }
-    let text_pane = s.focus;
+    let text_pane = s.focus();
     let mut seen = errors(&s);
     seen.extend(type_keys(&mut s, &rx, &case.keys, case.clipboard.as_deref())?);
     // The text pane the case began in (a command line may be open below).

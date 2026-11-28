@@ -463,7 +463,7 @@ impl Session {
 
     /// The text pane `pane` (the focused one for `None`) and its buffer.
     pub(super) fn text_target(&self, pane: Option<PaneId>) -> Result<(PaneId, BufferId), String> {
-        let pane = pane.unwrap_or(self.focus);
+        let pane = pane.unwrap_or(self.focus());
         match self.panes.get(&pane).map(|e| &e.kind) {
             Some(Kind::Text { buf, .. }) => Ok((pane, *buf)),
             Some(_) => Err(format!("pane {pane} is not a text pane")),
@@ -896,11 +896,11 @@ impl Session {
         let id = id_arg.and_then(ScriptValue::as_num).map(|n| n as u32);
         let owner = match scope {
             "buffer" => {
-                let b = id.unwrap_or_else(|| self.pane_buffer(self.focus).unwrap_or(0));
+                let b = id.unwrap_or_else(|| self.pane_buffer(self.focus()).unwrap_or(0));
                 self.has_buffer(b).then_some(super::VarOwner::Buffer(b))
             }
             "pane" => {
-                let p = id.unwrap_or(self.focus);
+                let p = id.unwrap_or(self.focus());
                 self.panes.contains_key(&p).then_some(super::VarOwner::Pane(p))
             }
             "tab" => {
@@ -978,7 +978,7 @@ impl Session {
                 {
                     let buf = *buf;
                     self.texts.get_mut(&buf).expect("made").basemode = Some(mode);
-                    self.reset_mode(self.focus);
+                    self.reset_mode(self.focus());
                 }
                 Ok((ScriptValue::Num(id as f64), Outcome::Redraw))
             }
@@ -1332,10 +1332,10 @@ impl Session {
             // What typing does: replace the selection, else insert.
             "type" => {
                 let s = args.first().and_then(ScriptValue::as_str).ok_or("what text?")?.to_owned();
-                let focus = self.focus;
-                self.focus = pane;
+                let focus = self.focus();
+                self.cur_tab_mut().focus = pane;
                 let out = self.text_type(&s);
-                self.focus = focus;
+                self.cur_tab_mut().focus = focus;
                 out.map(|o| (ScriptValue::Null, o))
             }
             // Delete the selection, else from the cursor `count` units.

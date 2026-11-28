@@ -192,7 +192,7 @@ fn finish_animations(s: &mut Session) {
 
 /// The tiled panes' places and sizes.
 fn layout_state(s: &mut Session) -> String {
-    let panes = s.layout.as_ref().unwrap().panes();
+    let panes = s.cur_tab().layout.as_ref().unwrap().panes();
     format!("{:?}", panes.iter().map(|p| (*p, s.panes[p].rect)).collect::<Vec<_>>())
 }
 
@@ -205,7 +205,7 @@ fn pdf_state(s: &mut Session) -> String {
 /// How far the focused Markdown viewer is scrolled.
 fn markdown_state(s: &mut Session) -> String {
     finish_animations(s);
-    format!("{}", s.md_graphics(s.focus).unwrap().0.scroll())
+    format!("{}", s.md_graphics(s.focus()).unwrap().0.scroll())
 }
 
 /// A key pressed `n` times does what it does once with the count `n`.
@@ -352,10 +352,10 @@ fn the_prefix_splits_terminal_and_pdf_panes() {
         assert_eq!(s.current_mode(), mode);
         type_keys(&mut s, &rx, "<C-b>", None).unwrap();
         assert_eq!(s.current_mode(), "normal", "{what:?}");
-        let first = s.focus;
+        let first = s.focus();
         type_keys(&mut s, &rx, "%", None).unwrap();
         assert_eq!(s.pane_count(), 2, "{what:?}");
-        assert_ne!(s.focus, first, "{what:?}: the new pane has the focus");
+        assert_ne!(s.focus(), first, "{what:?}: the new pane has the focus");
         assert_eq!(s.current_mode(), mode, "{what:?}: the new pane's mode");
     }
 }
@@ -391,14 +391,14 @@ fn preview_opens_a_pdf_in_the_focused_pane() {
     // From a terminal: the pane shows the PDF instead, the shell hidden.
     let dir = TempDir::new("preview");
     let (mut s, rx) = open(Open::Terminal, &dir.0);
-    let first = s.focus;
+    let first = s.focus();
     let pdf = temzdf_pdfcore::pdf::fixture("sample.pdf");
     let keys = format!("<C-b>:preview {}<CR>", pdf.display());
     assert_eq!(type_keys(&mut s, &rx, &keys, None).unwrap(), Vec::<String>::new());
     settle(&mut s, &rx, true, None);
     assert_eq!(s.pane_count(), 1, "no pane split off");
-    assert_eq!(s.focus, first, "the same pane");
-    assert!(matches!(s.panes[&s.focus].kind, Kind::Pdf { .. }), "a PDF pane");
+    assert_eq!(s.focus(), first, "the same pane");
+    assert!(matches!(s.panes[&s.focus()].kind, Kind::Pdf { .. }), "a PDF pane");
     assert_eq!(s.current_mode(), "pdf");
     assert_eq!(s.terms.len(), 1, "the shell stays, hidden");
 }
@@ -409,7 +409,7 @@ fn preview_opens_a_pdf_in_the_focused_pane() {
 fn inverse_search_goes_to_the_synctex_inverse_hooks() {
     let dir = TempDir::new("inverse");
     let (mut s, rx) = open(Open::Pdf, &dir.0);
-    let pane = s.focus;
+    let pane = s.focus();
     // A Ctrl+click on the title (page 1).
     let click = |s: &mut Session| {
         let press = MouseEvent {
@@ -551,7 +551,7 @@ fn the_normal_mode_stays_for_sizes_and_goes_with_the_focus() {
     assert_eq!(s.current_mode(), "terminal");
     // A floating shell: its own mode; tiled again: back to the pane's mode.
     type_keys(&mut s, &rx, "<C-b>W", None).unwrap();
-    let f = s.focus;
+    let f = s.focus();
     assert!(s.is_float(f));
     assert_eq!(s.current_mode(), "terminal", "in its own mode");
     type_keys(&mut s, &rx, "<C-b>e", None).unwrap();
@@ -559,7 +559,7 @@ fn the_normal_mode_stays_for_sizes_and_goes_with_the_focus() {
     assert_eq!(s.current_mode(), "terminal", "back to the pane's mode");
     // A pane out to a tab page of its own; tab pages in turn.
     type_keys(&mut s, &rx, "<C-b>T", None).unwrap();
-    assert_eq!((s.tabs.len(), s.tab, s.focus, s.current_mode()), (2, 1, f, "terminal"));
+    assert_eq!((s.tabs.len(), s.tab, s.focus(), s.current_mode()), (2, 1, f, "terminal"));
     type_keys(&mut s, &rx, "<C-b>gt", None).unwrap();
     assert_eq!((s.tab, s.current_mode()), (0, "terminal"));
 }
@@ -612,7 +612,7 @@ keymap.add("vim/normal", "<F7>", () => action.text.scroll(1));
     let dir = TempDir::new("pane-scrolled");
     let text: String = (0..100).map(|i| format!("{i}\n")).collect();
     let (mut s, rx) = config_session(&dir.0, &text, Some(config)).unwrap();
-    let pane = s.focus;
+    let pane = s.focus();
     let rows = s.panes[&pane].content().h as usize;
     let heard = |s: &mut Session| {
         // As the server's loop polls after each event.

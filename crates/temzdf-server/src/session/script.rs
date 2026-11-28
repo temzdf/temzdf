@@ -1026,7 +1026,7 @@ impl Session {
                 self.enter_tab(current);
             }
             if let Err(e) = opened {
-                if self.layout.is_none() && self.docs.is_empty() {
+                if self.cur_tab().layout.is_none() && self.docs.is_empty() {
                     self.error = Some(format!("{e:#}"));
                     return Outcome::Quit;
                 }

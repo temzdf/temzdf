@@ -133,7 +133,7 @@ impl Session {
                 text(0).ok_or(format!("{name}: what to search for?"))?
             };
             let which = id(if name == "search-cancel" { 0 } else { 1 });
-            let target = which.unwrap_or(self.focus);
+            let target = which.unwrap_or(self.focus());
             // A Markdown viewer's graphics mode searches its page.
             if self.md_search(target, name, &query).is_some() {
                 return ok(Outcome::Redraw);
@@ -154,7 +154,7 @@ impl Session {
         // A Promise of the entry copied (undefined: nothing selected), always:
         // pages never shown are read first, so it may take a while.
         if name == "copy" {
-            let focus = self.focus;
+            let focus = self.focus();
             let Some(pane) = self.panes.get_mut(&focus).and_then(PaneEntry::pdf) else {
                 return Err(format!("{name}: the focused pane is not a PDF"));
             };
@@ -171,7 +171,7 @@ impl Session {
             return Ok((ScriptValue::map([("$promise", ScriptValue::Num(ticket as f64))]), out));
         }
         if let Some(cmd) = Command::from_name(name) {
-            let Some(pane) = self.panes.get_mut(&self.focus).and_then(PaneEntry::pdf) else {
+            let Some(pane) = self.panes.get_mut(&self.focus()).and_then(PaneEntry::pdf) else {
                 return Err(format!("{name}: the focused pane is not a PDF"));
             };
             let action = pane.command(cmd, count_arg(args.first()), now);
@@ -182,7 +182,7 @@ impl Session {
             let query = if cancel { String::new() } else { text(0).ok_or(format!("{name}: what to search for?"))? };
             let which = id(if cancel { 0 } else { 1 });
             let backward = !cancel && matches!(args.get(2), Some(ScriptValue::Bool(true)));
-            let target = which.unwrap_or(self.focus);
+            let target = which.unwrap_or(self.focus());
             let Some(t) = self
                 .panes
                 .get(&target)
@@ -251,7 +251,7 @@ impl Session {
                         }
                         Some(p)
                     }
-                    None => Some(self.focus),
+                    None => Some(self.focus()),
                 };
                 let target = if root { None } else { target };
                 let buffer = match num("buffer") {
@@ -290,7 +290,7 @@ impl Session {
                 Ok((pane.map_or(ScriptValue::Null, |p| ScriptValue::Num(p as f64)), Outcome::Redraw))
             }
             "float-config" => {
-                let pane = id(0).unwrap_or(self.focus);
+                let pane = id(0).unwrap_or(self.focus());
                 let o = args.get(1).ok_or("floatConfig: which options?")?;
                 let Some(f) = self.float_mut(pane) else {
                     return Err(format!("floatConfig: pane {pane} does not float"));
@@ -310,8 +310,8 @@ impl Session {
                 }
                 // Moved off the current tab, or no longer taking the focus:
                 // the focus goes to the tiled pane.
-                if self.focus == pane && !self.focusable_floats().iter().any(|f| f.pane == pane) {
-                    self.set_focus(self.tiled_focus);
+                if self.focus() == pane && !self.focusable_floats().iter().any(|f| f.pane == pane) {
+                    self.set_focus(self.cur_tab().tiled_focus);
                 }
                 self.relayout();
                 ok(Outcome::Redraw)
@@ -324,11 +324,11 @@ impl Session {
                     Some("bottom" | "down") => Direction::Down,
                     other => return Err(format!("movePane: {other:?} is not left, right, top or bottom")),
                 };
-                if self.is_float(self.focus) {
+                if self.is_float(self.focus()) {
                     return Err("movePane: the pane floats".into());
                 }
-                let (pane, area) = (self.focus, self.area());
-                let moved = self.layout.as_mut().is_some_and(|l| l.move_to_edge(pane, side, area));
+                let (pane, area) = (self.focus(), self.area());
+                let moved = self.cur_tab_mut().layout.as_mut().is_some_and(|l| l.move_to_edge(pane, side, area));
                 if moved {
                     self.dragging = None;
                     self.relayout();
@@ -337,8 +337,9 @@ impl Session {
             }
             "rotate-panes" => {
                 let reverse = matches!(args.first(), Some(ScriptValue::Bool(true)));
-                let (pane, area) = (self.focus, self.area());
+                let (pane, area) = (self.focus(), self.area());
                 let moved = self
+                    .cur_tab_mut()
                     .layout
                     .as_mut()
                     .is_some_and(|l| l.rotate(pane, reverse, count_arg(args.get(1)).unwrap_or(1), area));
@@ -353,7 +354,7 @@ impl Session {
                 ok(Outcome::Redraw)
             }
             "toggle-floating" => {
-                let pane = id(0).unwrap_or(self.focus);
+                let pane = id(0).unwrap_or(self.focus());
                 self.toggle_floating(pane).map_err(|e| format!("toggleFloating: {e}"))?;
                 ok(Outcome::Redraw)
             }
@@ -372,10 +373,10 @@ impl Session {
                     other => return Err(format!("moveFocus: {other:?} is not left, right, up or down")),
                 };
                 // Within the floats or within the tiled panes.
-                let next = if self.is_float(self.focus) {
+                let next = if self.is_float(self.focus()) {
                     self.float_neighbor(dir)
                 } else {
-                    self.layout.as_ref().and_then(|l| l.neighbor(self.focus, dir, self.area()))
+                    self.cur_tab().layout.as_ref().and_then(|l| l.neighbor(self.focus(), dir, self.area()))
                 };
                 if let Some(p) = next {
                     self.set_focus(p);
@@ -384,7 +385,7 @@ impl Session {
             }
             "focus-next-pane" => {
                 let order = self.focus_order();
-                if let Some(i) = order.iter().position(|p| *p == self.focus) {
+                if let Some(i) = order.iter().position(|p| *p == self.focus()) {
                     self.set_focus(order[(i + 1) % order.len()]);
                 }
                 ok(Outcome::Redraw)
@@ -415,7 +416,7 @@ impl Session {
                     Some(other) => return Err(format!("equalizePanes: {other:?} is not width or height")),
                 };
                 let area = self.area();
-                let changed = self.layout.as_mut().is_some_and(|l| l.equalize(only, area));
+                let changed = self.cur_tab_mut().layout.as_mut().is_some_and(|l| l.equalize(only, area));
                 if changed {
                     self.relayout();
                 }
@@ -427,12 +428,12 @@ impl Session {
                     Some("height") => Split::Vertical,
                     other => return Err(format!("maximizePane: {other:?} is not width or height")),
                 };
-                let pane = self.focus;
+                let pane = self.focus();
                 if self.is_float(pane) {
                     return Err("maximizePane: the pane is floating (resizePane sizes it)".into());
                 }
                 let area = self.area();
-                let Some(layout) = self.layout.as_mut() else { return ok(Outcome::None) };
+                let Some(layout) = self.cur_tab_mut().layout.as_mut() else { return ok(Outcome::None) };
                 let changed = match count_arg(args.get(1)) {
                     Some(n) => layout.set_pane_size(pane, split, n.min(u16::MAX as usize) as u32, area),
                     None => layout.maximize(pane, split, area),
@@ -443,7 +444,7 @@ impl Session {
                 ok(if changed { Outcome::Redraw } else { Outcome::None })
             }
             "close-pane" => {
-                let pane = id(0).unwrap_or(self.focus);
+                let pane = id(0).unwrap_or(self.focus());
                 if !self.panes.contains_key(&pane) {
                     return Err(format!("closePane: no pane {pane}"));
                 }
@@ -455,7 +456,7 @@ impl Session {
             }
             "show-buffer" => {
                 let buf = id(0).ok_or("showBuffer: which buffer?")?;
-                let pane = id(1).unwrap_or(self.focus);
+                let pane = id(1).unwrap_or(self.focus());
                 if !self.has_buffer(buf) {
                     return Err(format!("showBuffer: no buffer {buf}"));
                 }
@@ -463,13 +464,13 @@ impl Session {
             }
             "edit" => {
                 let path = text(0).ok_or("edit: which file?")?;
-                self.open_at(std::path::Path::new(&path), Spot::Replace(self.focus))
+                self.open_at(std::path::Path::new(&path), Spot::Replace(self.focus()))
                     .map_err(|e| format!("edit: {e:#}"))?;
                 ok(Outcome::Redraw)
             }
             "terminal" => {
                 let pane = args.first().and_then(|o| o.get("pane")).and_then(ScriptValue::as_num);
-                let pane = pane.map_or(self.focus, |p| p as PaneId);
+                let pane = pane.map_or(self.focus(), |p| p as PaneId);
                 if !self.panes.contains_key(&pane) {
                     return Err(format!("terminal: no pane {pane}"));
                 }
@@ -479,7 +480,7 @@ impl Session {
             "delete-buffer" => {
                 let buf = match id(0) {
                     Some(b) => b,
-                    None => self.pane_buffer(self.focus).ok_or("deleteBuffer: which buffer?")?,
+                    None => self.pane_buffer(self.focus()).ok_or("deleteBuffer: which buffer?")?,
                 };
                 ok(self.request_delete_buffer(buf).map_err(|e| format!("deleteBuffer: {e}"))?)
             }
@@ -575,7 +576,7 @@ impl Session {
                     if self.history.current() == "visual" {
                         return ok(Outcome::None);
                     }
-                    if self.panes.get(&self.focus).and_then(PaneEntry::term).is_none() {
+                    if self.panes.get(&self.focus()).and_then(PaneEntry::term).is_none() {
                         return Err("switchMode: the visual mode is for terminal panes".into());
                     }
                 }
@@ -608,7 +609,7 @@ impl Session {
                             ("id", ScriptValue::Num(id as f64)),
                             ("kind", ScriptValue::Str(kind.into())),
                             ("buffer", ScriptValue::Num(buffer as f64)),
-                            ("focused", ScriptValue::Bool(id == self.focus)),
+                            ("focused", ScriptValue::Bool(id == self.focus())),
                             ("floating", ScriptValue::Bool(self.is_float(id))),
                             ("focusable", ScriptValue::Bool(self.floats.iter().all(|f| f.pane != id || f.focusable))),
                             (
@@ -687,7 +688,7 @@ impl Session {
                     None | Some(ScriptValue::Null) => None,
                     Some(other) => return Err(format!("statusLine: show is a boolean, not {other:?}")),
                 };
-                let pane = id(1).unwrap_or(self.focus);
+                let pane = id(1).unwrap_or(self.focus());
                 self.set_status_line(pane, show).map_err(|e| format!("statusLine: {e}"))?;
                 ok(Outcome::Redraw)
             }
@@ -697,15 +698,15 @@ impl Session {
                 ok(Outcome::Redraw)
             }
             "break-pane" => {
-                let pane = id(0).unwrap_or(self.focus);
+                let pane = id(0).unwrap_or(self.focus());
                 self.break_pane(pane).map_err(|e| format!("breakPane: {e}"))?;
                 ok(Outcome::Redraw)
             }
             "tabs" => Ok((self.tab_list(), Outcome::None)),
             "current-tab" => Ok((ScriptValue::Num((self.tab + 1) as f64), Outcome::None)),
             "focused-pane" => Ok((
-                if self.panes.contains_key(&self.focus) {
-                    ScriptValue::Num(self.focus as f64)
+                if self.panes.contains_key(&self.focus()) {
+                    ScriptValue::Num(self.focus() as f64)
                 } else {
                     ScriptValue::Null
                 },
@@ -755,11 +756,11 @@ impl Session {
 
     fn resize_pane(&mut self, args: &[ScriptValue]) -> Result<(ScriptValue, Outcome), String> {
         let area = self.area();
-        let pane = self.focus;
+        let pane = self.focus();
         if self.is_float(pane) {
             return self.resize_float_pane(pane, args);
         }
-        let Some(layout) = self.layout.as_mut() else { return Ok((ScriptValue::Null, Outcome::None)) };
+        let Some(layout) = self.cur_tab_mut().layout.as_mut() else { return Ok((ScriptValue::Null, Outcome::None)) };
         let num = |v: Option<&ScriptValue>| match v {
             Some(ScriptValue::Num(n)) => Some(*n),
             Some(ScriptValue::Str(s)) => s.parse().ok(),

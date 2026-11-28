@@ -84,7 +84,7 @@ impl Session {
         // background, so only the gaps between panes get one (border_layers).
         let mut layers = Vec::new();
         let mut text = Vec::new();
-        let mut order = self.layout.as_ref().map(|l| l.panes()).unwrap_or_default();
+        let mut order = self.cur_tab().layout.as_ref().map(|l| l.panes()).unwrap_or_default();
         order.extend(self.shown_floats().iter().map(|f| f.pane));
         let mut needs: HashMap<DocId, Vec<Need>> = HashMap::new();
         let mut md_jobs = Vec::new();
@@ -96,7 +96,8 @@ impl Session {
         let mut fallback_text = Vec::new();
         // The focused pane's work first.
         let mut ids = order.clone();
-        ids.sort_by_key(|id| *id != self.focus);
+        let focus = self.focus();
+        ids.sort_by_key(|id| *id != focus);
         for id in ids {
             // What lies above this pane, in cells and in pixels.
             let covers = self.covers(Some(id));
@@ -110,7 +111,7 @@ impl Session {
                             t,
                             view,
                             id,
-                            id == self.focus,
+                            id == focus,
                             &self.highlights,
                             &self.patterns,
                             &self.loaded_images,
@@ -126,7 +127,7 @@ impl Session {
                         title: Self::text_title(t),
                         view: view.view.clone(),
                         shape: view.shape,
-                        focused: id == self.focus,
+                        focused: id == focus,
                         session: (self.highlights.stamp(), self.patterns.stamp(), self.loaded_images.stamp()),
                         cell,
                     });
@@ -216,7 +217,7 @@ impl Session {
                 let g = TextGrid { col: g.col + content.x as u16, row: g.row + content.y as u16, ..g };
                 fallback_text.extend(clip::text_pieces(g, &covers));
             }
-            if id == self.focus {
+            if id == self.focus() {
                 cursor = frame
                     .cursor
                     .map(|(c, r)| (c + content.x as u16, r + content.y as u16))
@@ -236,7 +237,7 @@ impl Session {
                 Kind::Text { buf, view } => Self::text_status(self.texts.get(buf), view, self.history.current()),
                 Kind::Term { .. } => termpix_ui::StatusBar::default(),
             };
-            let grid = statusline::grid(&bar, e.rect, *id == self.focus);
+            let grid = statusline::grid(&bar, e.rect, *id == self.focus());
             text.extend(clip::text_pieces(grid, &self.covers(Some(*id))));
         }
         text.extend(self.border_grids());
@@ -258,8 +259,8 @@ impl Session {
     /// The borders between the tiled panes, as text (see `borders`), cut by
     /// what lies above them.
     fn border_grids(&self) -> Vec<TextGrid> {
-        let Some(layout) = self.layout.as_ref() else { return Vec::new() };
-        let grids = borders::gaps(self.area(), &layout.rects(self.area()), self.focus);
+        let Some(layout) = self.cur_tab().layout.as_ref() else { return Vec::new() };
+        let grids = borders::gaps(self.area(), &layout.rects(self.area()), self.focus());
         let covers = self.covers(None);
         grids.into_iter().flat_map(|g| clip::text_pieces(g, &covers)).collect()
     }
