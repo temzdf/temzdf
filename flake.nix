@@ -202,6 +202,9 @@
                         # npm install --package-lock-only in
                         # crates/temzdf-script/runtime (adding a package).
                         nodejs
+                        # The gate's test runner (cargo xtask check; without
+                        # it the gate falls back to cargo test).
+                        cargo-nextest
                       ]
                       ++ lib.optionals (!forCi) [
                         agent-browser

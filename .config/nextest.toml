@@ -1,0 +1,38 @@
+# cargo-nextest's settings for this workspace (`cargo xtask check` runs the
+# tests on it when it is installed; "Rust tests" in doc/dev/testing.md).
+# The tests mostly wait (for a screen, a child, a reply), so the gate runs
+# more of them at once than there are CPUs (`--test-threads`, set by
+# xtask).
+
+[test-groups]
+# Tests whose script runs an endless loop (or fills memory) until the
+# runtime stops it: each keeps a CPU busy, and many at once on a few CPUs
+# made the interrupt's answer miss its deadline. The loops are what they
+# test, so they run at most two at a time instead.
+busy = { max-threads = 2 }
+
+[[profile.default.overrides]]
+filter = """
+  test(~an_interrupt_stops_running_code_through_the_count)
+  | test(~stop_ends_a_guest_that_ignores_interrupts)
+  | test(~stop_ends_a_guest_with_file_operations_running)
+  | test(~the_memory_cap_ends_the_guest)
+  | test(~a_job_the_limit_or_an_interrupt_stops_is_logged)
+  | test(~an_endless_function_is_interrupted_even_if_it_catches)
+  | test(~a_runaway_timer_is_stopped_and_the_call_behind_it_runs)
+  | test(~an_interrupted_atomic_section_still_ends)
+  | test(~a_stuck_file_is_stopped_and_the_others_run)
+  | test(~ctrl_c_interrupts_a_runaway_mapping)
+"""
+test-group = "busy"
+
+# The slowest tests (5 to 9 s each) start first, so that the run does not
+# end waiting for them alone.
+[[profile.default.overrides]]
+filter = """
+  test(~stopping_early_finds_what_enumerating_every_match_did)
+  | test(/^session::vim_tests::vim_cases::/)
+  | test(~a_markdown_shot_is_the_same_each_time)
+  | test(~a_pdf_shot_is_the_same_each_time)
+"""
+priority = 10

@@ -110,6 +110,25 @@ skipped (`--all` or cargo test arguments run them). `--stream` prints each
 step's output as it comes under a `==> STEP` header, or in a log group of
 its own under GitHub Actions (`GITHUB_ACTIONS=true`), as CI runs it.
 
+The Rust tests run on cargo-nextest (the dev shell has it; CI installs it
+on Windows) when it is installed and no cargo test arguments pick tests,
+else on cargo test (the OK line then says `on cargo test: no
+cargo-nextest`). nextest runs each test in a process of its own, every
+test program's at once, and the gate gives it 16 at a time (or one per
+CPU, when more): the tests mostly wait for a screen, a child or a reply,
+so CPUs are not what limits them (2026-11-29: 43 s with cargo test, 16 s
+on nextest on 28 CPUs; 116 s and 56 s held to 4 CPUs as in CI). The gate
+builds `temzdf-testhelper` first and names it in `TEMZDF_TESTHELPER`
+(else each test's process would run `cargo build` for it), and runs the
+doc tests, which nextest does not, with `cargo test --doc` after.
+`.config/nextest.toml` holds back the tests whose script loops forever or
+fills memory until the runtime stops it (test group `busy`, two at a
+time: many of them on a few CPUs made an interrupt's answer miss its
+deadline; the loops are what they test, so do not put sleeps in them;
+add a new test of the kind there) and starts the slowest tests first.
+Plain `cargo nextest run` uses the same file. A test program without the
+test harness answers `--list` as libtest does (`crates/temzdf-gui/tests/gpu.rs`).
+
 Runs of the gate in one checkout wait for each other: `cargo xtask check`
 and `cargo xtask test` hold an exclusive lock on `target/check/lock` (the
 holder's PID is in it; the system drops it when the process ends) and

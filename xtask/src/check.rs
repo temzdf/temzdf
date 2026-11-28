@@ -276,8 +276,8 @@ pub fn check(o: &Options) -> Result<i32> {
     }
 
     let summary = if tests {
-        let rust = gate.tests(&tools, &o.test_args)?;
-        format!("tests ({rust} passed), {}", gate.js_tests(&tools, &o.test_args)?)
+        let (rust, how) = gate.tests(&tools, &o.test_args)?;
+        format!("tests ({rust} passed{how}), {}", gate.js_tests(&tools, &o.test_args)?)
     } else {
         "tests and js tests skipped (only Markdown under doc/ changed; --all runs them)".to_owned()
     };
@@ -297,10 +297,10 @@ pub fn test(o: &Options) -> Result<i32> {
     std::env::set_current_dir(root()).context("cannot enter the workspace root")?;
     let tools = Tools::find_cargo();
     let mut gate = Gate::new(o)?;
-    let passed = gate.tests(&tools, &o.test_args)?;
+    let (passed, how) = gate.tests(&tools, &o.test_args)?;
     let js = gate.js_tests(&tools, &o.test_args)?;
     if gate.status == 0 {
-        println!("OK tests ({passed} passed), {js}");
+        println!("OK tests ({passed} passed{how}), {js}");
     }
     Ok(gate.status)
 }
@@ -599,25 +599,69 @@ impl<'a> Gate<'a> {
         Ok(())
     }
 
-    /// The workspace's tests: how many passed.
-    fn tests(&mut self, tools: &Tools, args: &[OsString]) -> Result<u64> {
+    /// The workspace's tests: how many passed, and a note on how they ran
+    /// (empty on cargo-nextest, or with ARGS, which are cargo test's).
+    ///
+    /// On cargo-nextest when it is installed and no ARGS pick tests: each
+    /// test in a process of its own and, as they mostly wait, more of them
+    /// at once than there are CPUs (`.config/nextest.toml` holds back the
+    /// ones that keep a CPU busy); the doc tests, which nextest does not
+    /// run, after them with cargo test.
+    fn tests(&mut self, tools: &Tools, args: &[OsString]) -> Result<(u64, &'static str)> {
         self.header("tests");
-        let mut cmd = cargo_test(tools);
-        cmd.args(args);
-        if !self.run(&mut cmd, "test")? {
-            self.failed(
-                "tests",
-                "test",
-                |l| {
-                    l.starts_with("error")
-                        || ["-->", "FAILED", "panicked", "left:", "right:"].iter().any(|p| l.contains(p))
-                },
-                60,
-            );
+        let nextest = args.is_empty() && has_nextest(tools);
+        let mut logs = vec!["test"];
+        let ok = if nextest {
+            logs.push("test-doc");
+            self.nextest(tools)? && {
+                let mut doc = cargo_test(tools);
+                doc.arg("--doc");
+                self.run(&mut doc, "test-doc")?
+            }
+        } else {
+            let mut cmd = cargo_test(tools);
+            cmd.args(args);
+            self.run(&mut cmd, "test")?
+        };
+        if !ok {
+            let log = if nextest && fs::metadata(self.log("test-doc")).is_ok() { "test-doc" } else { "test" };
+            self.failed("tests", log, is_test_failure_line, 60);
         }
         self.end();
-        let log = fs::read(self.log("test")).unwrap_or_default();
-        Ok(count_passed(&String::from_utf8_lossy(&log)))
+        let passed = logs
+            .iter()
+            .map(|l| count_passed(&String::from_utf8_lossy(&fs::read(self.log(l)).unwrap_or_default())))
+            .sum();
+        let note = if args.is_empty() && !nextest { ", on cargo test: no cargo-nextest" } else { "" };
+        Ok((passed, note))
+    }
+
+    /// The tests on cargo-nextest (into the log `test`): whether they passed.
+    /// `temzdf-testhelper` is built first and named in TEMZDF_TESTHELPER, so
+    /// that the tests' processes do not each build it.
+    fn nextest(&mut self, tools: &Tools) -> Result<bool> {
+        let _ = fs::remove_file(self.log("test-doc"));
+        let mut build = tools.cargo();
+        build.args(["build", "-p", "temzdf-testhelper", "--bin", "temzdf-testhelper", "--message-format=json"]);
+        let out = build.stdin(Stdio::null()).stderr(Stdio::piped()).output().context("cannot run cargo build")?;
+        let Some(helper) = out
+            .status
+            .success()
+            .then(|| bin_executable(&String::from_utf8_lossy(&out.stdout), "temzdf-testhelper"))
+            .flatten()
+        else {
+            let path = self.log("test");
+            fs::write(&path, &out.stderr).with_context(|| format!("cannot write {}", path.display()))?;
+            return Ok(false);
+        };
+        let threads = std::thread::available_parallelism().map_or(1, usize::from).max(NEXTEST_THREADS);
+        let mut cmd = tools.cargo();
+        cmd.args(["nextest", "run"]);
+        select_packages(&mut cmd);
+        cmd.args(["--no-fail-fast", "--color", "never", "--test-threads", &threads.to_string()]);
+        cmd.env("TEMZDF_TESTHELPER", helper);
+        test_fonts(&mut cmd);
+        self.run(&mut cmd, "test")
     }
 
     /// The scripts' tests (`temzdf test` on `runtime/**/*.test.ts`), with
@@ -726,10 +770,34 @@ fn cargo_test(tools: &Tools) -> Command {
     cmd.arg("test");
     select_packages(&mut cmd);
     cmd.args(["--color", "never"]);
+    test_fonts(&mut cmd);
+    cmd
+}
+
+/// The fonts the dev shell fixes for tests (see [`cargo_test`]).
+fn test_fonts(cmd: &mut Command) {
     if let Some(fc) = std::env::var_os("TEMZDF_TEST_FONTCONFIG").filter(|v| !v.is_empty()) {
         cmd.env("FONTCONFIG_FILE", fc);
     }
-    cmd
+}
+
+/// Tests at once on cargo-nextest, at least (or one per CPU, when more):
+/// the tests mostly wait, so even CI's 4 CPUs take this many (116 s with
+/// cargo test's 4 at a time, 56 s with 16 on nextest, 2026-11-29).
+const NEXTEST_THREADS: usize = 16;
+
+/// Whether `cargo nextest` runs.
+fn has_nextest(tools: &Tools) -> bool {
+    tools.cargo().args(["nextest", "--version"]).stdin(Stdio::null()).output().is_ok_and(|o| o.status.success())
+}
+
+/// The lines of a failed test run worth showing: cargo test's and
+/// cargo-nextest's failures, panics, compiler errors.
+fn is_test_failure_line(l: &str) -> bool {
+    l.starts_with("error")
+        || ["-->", "FAILED", "panicked", "left:", "right:", "FAIL [", "TIMEOUT [", "SIGSEGV", "SIGABRT"]
+            .iter()
+            .any(|p| l.contains(p))
 }
 
 /// The `*.test.ts` files under DIR (not in node_modules), sorted.
@@ -749,13 +817,18 @@ fn js_test_files(dir: &Path) -> Vec<PathBuf> {
 
 /// The temzdf executable in cargo's JSON messages.
 fn temzdf_executable(messages: &str) -> Option<PathBuf> {
+    bin_executable(messages, "temzdf")
+}
+
+/// The executable of the binary NAME in cargo's JSON messages.
+fn bin_executable(messages: &str, name: &str) -> Option<PathBuf> {
     messages.lines().find_map(|l| {
         let v: serde_json::Value = serde_json::from_str(l).ok()?;
         let target = v.get("target")?;
         let bin = target.get("kind")?.as_array()?.iter().any(|k| k == "bin");
         // Not the binary's own unit tests (a "bin" too, built as a test).
         let tests = v.get("profile")?.get("test")? == true;
-        (v.get("reason")? == "compiler-artifact" && target.get("name")? == "temzdf" && bin && !tests)
+        (v.get("reason")? == "compiler-artifact" && target.get("name")? == name && bin && !tests)
             .then(|| v.get("executable")?.as_str().map(PathBuf::from))
             .flatten()
     })

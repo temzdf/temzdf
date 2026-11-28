@@ -170,6 +170,11 @@ jobs:
       # temzdf-script's build script bundles the shipped scripts with it; the
       # dev shell's version, as scripts/windows/provision.ps1 installs it.
       - run: npm i -g esbuild@0.27.2
+      # The gate's test runner (the dev shell has it on Linux), its release
+      # build, as scripts/windows/provision.ps1 installs it.
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: cargo-nextest@0.9.149
       # Which tools the gate gets (the runner image also has rustup's MSVC
       # toolchain), in the same shell.
       - run: |
@@ -178,6 +183,7 @@ jobs:
           rustc -vV
           gcc --version | head -n 1
           clang --version | head -n 1
+          cargo nextest --version
         shell: msys2 {0}
       - run: cargo xtask check --stream --no-miri
         shell: msys2 {0}

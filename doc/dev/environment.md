@@ -25,7 +25,9 @@ large tools that are usually installed globally: TeX (`latexmk`,
 `pdflatex`, `synctex`, needed for the fixtures) and the extra
 terminals/multiplexers for e2e (Ghostty, WezTerm, zellij). On the
 maintainer's machine they come from the host profile.
-`nix develop .#alldeps` provides all of them. `nix develop .#ci` is the
+`nix develop .#alldeps` provides all of them. Every shell has
+cargo-nextest, the gate's test runner ("The gate" in
+`doc/dev/testing.md`). `nix develop .#ci` is the
 minimal shell CI uses (toolchain, TeX, no end-to-end tools), `.#ci-miri`
 the same with the nightly toolchain and Miri and without TeX (Miri runs no
 test that needs the fixtures); `nix build` builds the `temzdf` package
