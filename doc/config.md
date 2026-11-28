@@ -22,6 +22,7 @@ removing the hooks), `enabled` says which:
 | `temzdf/mode/input` | `builtin-mode-input` | prompts' `input` mode (readline's keys, `<CR>`, `<Esc>`) |
 | `temzdf/buffers` | `builtin-buffers` | hooks: unsaved changes kept, files changed elsewhere read again |
 | `temzdf/preview` | `builtin-preview` | `:preview FILE`: a PDF or Markdown file in its viewer, in the focused pane (as `:edit`) |
+| `temzdf/pwd` | `builtin-pwd` | working directories: a pane's own (`:lcd`) goes to the panes split from it |
 | `temzdf/history` | `builtin-history` | the prompts' line history: `<Up>`/`<Down>`, `<C-p>`/`<C-n>` in `:`, `<C-b>:`, `/` and `?` |
 | `temzdf/edit/vim` | `builtin-edit-vim` | text panes edit as Vim does (the default) |
 | `temzdf/edit/notepad` | `builtin-edit-notepad` | text panes edit without modes, as Notepad does (not enabled by default) |
@@ -84,8 +85,10 @@ Paths: `temzdf/path` is JSR's [`@std/path`](https://jsr.io/@std/path)
 (its functions and constants, with its documentation in the declarations)
 in the style of the OS temzdf runs on (Windows': drive letters, `\` and
 `/`); `temzdf/path/posix` and `temzdf/path/windows` are either style on any
-OS. There is no `resolve`: scripts have no working directory, and what
-reaches one (`relative` between relative paths) throws a `TypeError`.
+OS. There is no `resolve`: the script host has no working directory of
+its own, and what reaches one (`relative` between relative paths) throws a
+`TypeError`; `temzdf/pwd`'s `resolve` (Working directories) takes a path
+from the working directory `:cd` set.
 
 ```ts
 import { basename, join } from "temzdf/path";
@@ -745,6 +748,50 @@ largest pane in any of them. All clients show the same tab page.
 - `panes()` gives each pane's `tab` (undefined for a float on every tab page).
 - Hooks: `TabEntered(n)`, `TabClosed(n)`.
 
+## Working directories
+
+As Vim's `:cd`, `:tcd` and `:lcd`, a working directory can be set for the
+workspace, a tab page or a pane (`temzdf/pwd`,
+`doc/design/working-directories.md`): a relative path is taken from the
+pane's, else its tab page's, else the workspace's, else `startDir`. They
+are scripts' variables; the session server's own working directory never
+changes, and what a terminal's shell is in is its own business.
+
+- `:cd DIR` sets the workspace's and forgets the tab page's and the pane's,
+  `:tcd DIR` (`:tc`) the tab page's and forgets the pane's, `:lcd DIR`
+  (`:lc`) the pane's. A relative `DIR` is taken from the directory in
+  effect (as Vim 9.2 does: after `:cd A`, `:lcd B`, `:tcd sub` the tab
+  page's is `A/B/sub`), `~` is the home directory, no `DIR` is the home
+  directory. One that is not there changes nothing and says so. `:pwd`
+  (`:pw`) shows the directory in effect.
+- `pwd.set(dir, { scope, id? })` (a Promise: rejected when `dir` is
+  relative, not there or no directory; kept without `.`, `..` and a
+  separator at its end, symbolic links not resolved; only that scope
+  changes), `pwd.get({ scope, id? })` (the scope's own; the workspace's is
+  `startDir` while unset) or `pwd.get({ scope: "auto", pane? })` (the one
+  in effect for a pane), `pwd.unset({ scope, id? })` (a tab page's or a
+  pane's) and `pwd.resolve(path, { pane? })` (absolute, `.` and `..`
+  taken out, `~` expanded; not looked for). `scope` is `"workspace"`,
+  `"tab"` or `"pane"`; `id` as `getVar`'s (a pane's id, a tab page's
+  number; the focused pane, the current tab page when left out; none for
+  the workspace). Without `pane`, the focused pane: code run from a prompt
+  passes `contextPane()` (`temzdf/panes`).
+- `pwd.enable()` (the defaults do) copies a pane's own directory to a pane
+  split from it (`PaneOpened`'s `from`, at the next safe point), as Vim's
+  windows do with `:lcd`.
+
+```ts
+import { action, keymap } from "temzdf";
+import pwd from "temzdf/pwd";
+import { dirname } from "temzdf/path";
+// <Space>c in a text pane: this tab page into the file's directory.
+keymap.add("vim/normal", "<Space>c", () => {
+  const file = action.text.info().path;
+  if (file === undefined) return;
+  pwd.set(dirname(file), { scope: "tab" }).catch((e) => console.log(`cd: ${e}`));
+});
+```
+
 ## The previous pane
 
 `panes()` gives each pane's `useTime`: when it last got the focus, a count
@@ -1107,8 +1154,12 @@ with Vim's patterns (`/ ? n N * #`, hlsearch, incsearch) and Ex commands
 (`:w :q :wq :x :e :s :d :y :noh :set :marks :delm`, `:s///c`, Vim's
 ranges, `|`; for panes, buffers and tab pages, also from `<C-b>:` in any
 pane, `:sp :vs :new :vnew :enew :close :only :bn :bp :b :ls :bd :tabnew
-:tabn :tabp :tabc :tabo :wa :qa :wqa`, and `:ter[minal]`: a shell in the
-focused pane, instead of what it shows; no arguments yet). `import vim from "temzdf/edit/vim";
+:tabn :tabp :tabc :tabo :wa :qa :wqa`, `:cd :tc[d] :lc[d] :pw[d]` (Working
+directories), and `:ter[minal]`: a shell in the
+focused pane, instead of what it shows; no arguments yet). File names
+given to `:e`, `:sp`, `:vs`, `:new`, `:vnew`, `:tabnew`, `:tabedit`, `:w`,
+`:wq`, `:x`, `:exit` and `:preview` are taken from the working directory
+in effect. `import vim from "temzdf/edit/vim";
 vim.options.shiftwidth = 2;` changes its settings. Its mappings are in the
 namespace `builtin-edit-vim`; `vim.disable()` takes them away
 (`temzdf/edit/notepad` edits without modes instead).

@@ -20,6 +20,7 @@ import terminal from "temzdf/pane/terminal";
 import { commandLine as cmdlineCompletion, keys as completionKeys } from "temzdf/ff/completion";
 import { finderCommand, finderKeys } from "temzdf/ff";
 import history from "temzdf/history";
+import pwd from "temzdf/pwd";
 
 pdf.enable();
 terminal.enable();
@@ -46,3 +47,6 @@ finderKeys.enable();
 // <C-b>: (cmdline) and / ? (search), brought back with <Up>/<Down> (those
 // starting as the line) and <C-p>/<C-n> (all) while no completion runs.
 history.enable();
+// Working directories (:cd, :tcd, :lcd): a pane's own goes to the panes
+// split from it.
+pwd.enable();

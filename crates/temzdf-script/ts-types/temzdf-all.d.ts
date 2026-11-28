@@ -1310,6 +1310,65 @@ export function contextPane(): number | undefined;
 
 }
 
+declare module "temzdf/pwd" {
+/** Where a working directory is set: the current workspace (`:cd`), a
+ * tab page (`:tcd`) or a pane (`:lcd`). */
+export type PwdScope = "workspace" | "tab" | "pane";
+/** A scope, and whose: `id` as getVar takes it (a pane's id, a tab
+ * page's number from 1; the focused pane, the current tab page when left
+ * out; none for the workspace). */
+export type PwdOpt = {
+	scope: PwdScope;
+	id?: number;
+};
+/** Set the working directory of `opt`'s scope to `dir`: an absolute path
+ * of a directory there (symbolic links followed), kept with `.` and `..`
+ * taken out and no separator at its end (links not resolved). Only that
+ * scope changes. Rejected when `dir` is relative, not there or no
+ * directory. */
+export function set(dir: string, opt: PwdOpt): Promise<void>;
+/** The working directory of `opt`'s scope: the pane's, the tab page's or
+ * the workspace's own (undefined when unset; the workspace's is
+ * `startDir` then), or with `{ scope: "auto", pane? }` the one in effect
+ * for `pane` (the focused one): its own, else its tab page's, else the
+ * workspace's. The workspace's and "auto" are never undefined. */
+export function get(opt: PwdOpt | {
+	scope: "auto";
+	pane?: number;
+}): string | undefined;
+/** Forget the working directory of a tab page or a pane (the current
+ * one's): the next scope out is in effect again. The workspace's stays. */
+export function unset(opt: {
+	scope: "tab" | "pane";
+	id?: number;
+}): void;
+/** `path` made absolute: `~` and `~/...` in the home directory
+ * (`stdpath("home")`), a relative path in the directory in effect for
+ * `pane` (the focused one; `get({ scope: "auto", pane })`), an absolute
+ * one as it is; `.` and `..` taken out. Whether it is there is not
+ * looked at. Code run from a prompt passes `contextPane()` as `pane`. */
+export function resolve(path: string, opt?: {
+	pane?: number;
+}): string;
+/** Working directories (doc/config.md, "Working directories"): set, get,
+ * unset and resolve, and the copying to split panes (namespace
+ * builtin-pwd). */
+const pwd: {
+	enable: () => void;
+	disable: () => void;
+	readonly enabled: boolean;
+	set: typeof set;
+	get: typeof get;
+	unset: typeof unset;
+	resolve: typeof resolve;
+};
+
+export {
+	pwd as default,
+};
+
+}
+
 declare module "temzdf/storage" {
 /** What a stored value may be: what JSON holds. */
 export type JsonValue = null | boolean | number | string | JsonValue[] | {

@@ -96,6 +96,17 @@ server on one `Session`). Next and open:
 
 ## Deferred
 
+- Working directories (`doc/design/working-directories.md`), not made
+  yet by the user's decision (2026-11-28): `:cd -` (each scope's previous
+  directory); an event when one changes (as Vim's `DirChanged`; it would
+  be `pwd.onChanged`); `:verbose pwd` and showing which scope is in
+  effect; `pwd.resolve` in the other commands, the finders and `temzdf
+  action`'s relative paths; completing file names; new terminals
+  starting in the working directory (to decide with how they now take the
+  shell's directory); a `<C-w>p` key on `prevPane`, options for its rule
+  (`paneConfig`), and choosing the pane focused after the focused one
+  closes by use time.
+
 - Guard the `nested` flag of `ToHost::Call`/`Eval` (d0f9464): nothing
   checks `Bridge::answering()` (`crates/temzdf-server/src/session/script.rs`).
   If it always said true, calls typed while a task holds an atomic section

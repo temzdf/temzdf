@@ -848,6 +848,16 @@ was (2026-10-26). They keep the numbers of the first list (1-7 became
     (`doc/design/working-directories.md`), never the process's: one
     process serves every client and pane.
 
+33. *Decided (2026-11-28)*: **scripts act on another pane by passing it
+    to the action** (`pane` and `id` arguments), not by making it current
+    for a while (Vim's `win_execute()`). Such a switch is not planned for
+    now: whatever runs during it (hooks, focus reports, the mode, the
+    working directory) would see the borrowed pane (Vim's patch 9.1.2138
+    fixed one such case). It may come once every action takes its target
+    and a temporary switch cannot break anything; an action without a
+    pane argument gets one when something needs it
+    (`doc/design/working-directories.md`).
+
 ## Prior art: modes and keys in tmux and zellij
 
 Read from the sources (tmux `acee541`, zellij 0.45.1 `efd8fd5`, 2026-10-26),

@@ -4,11 +4,13 @@
 // (resolveRange, with this buffer's marks and searches). The commands on
 // text are for text panes only; those on panes, buffers and tab pages work
 // in any pane (<C-b>: opens a command line there).
-import { action, o } from "temzdf";
+import { action, o, stdpath, waitResolved } from "temzdf";
 import type { KeyContext, KeyInfo, Position, Range as TextRange } from "temzdf";
 import { command, parseBang, resolveRange, splitBar } from "temzdf/command";
 import type { CmdCompleteParams, CmdCompletion, CmdCtx, VimRangeEnv } from "temzdf/command";
 import type { Define } from "temzdf/keyset";
+import pwd from "temzdf/pwd";
+import type { PwdScope } from "temzdf/pwd";
 import { operate } from "./operators";
 import { convert } from "./pattern";
 import { deleteMarks, listMarks, markLine, recordJump, setMark } from "./marks";
@@ -71,7 +73,7 @@ function workPanes(): ReturnType<typeof action.panes> {
 function splitPane(vertical: boolean, buffer: number, file: string): void {
   const side = vertical ? (o.splitright ? "right" : "left") : o.splitbelow ? "bottom" : "top";
   const pane = action.split({ side, buffer });
-  if (!isNullish(pane) && file !== "") action.openFile(file, { pane });
+  if (!isNullish(pane) && file !== "") action.openFile(pwd.resolve(file), { pane });
 }
 
 /** The focused pane's buffer (in any kind of pane). */
@@ -442,7 +444,8 @@ function isModified(buffer: number): boolean {
 export function exCommands(add: Define["command"]): void {
   const text = { when: inText };
   const range = { when: inText, prefix: "vim-range" } as const;
-  const write = (bang: boolean, arg: string) => action.write(arg === "" ? { force: bang } : { path: arg, force: bang });
+  const write = (bang: boolean, arg: string) =>
+    action.write(arg === "" ? { force: bang } : { path: pwd.resolve(arg), force: bang });
 
   // A range alone: to its last line.
   add(
@@ -493,7 +496,7 @@ export function exCommands(add: Define["command"]): void {
       const [bang, arg] = bangArg(c.args);
       const pane = focusedPaneInfo(action);
       if (arg !== "") {
-        action.openFile(arg, { pane: pane?.id });
+        action.openFile(pwd.resolve(arg), { pane: pane?.id });
       } else if (pane?.kind !== "edit") {
         // Reloading is for text panes (the others follow their files).
         throw new Error("E32: No file name");
@@ -572,7 +575,7 @@ export function exCommands(add: Define["command"]): void {
   );
   const tabnew = (c: CmdCtx) => {
     const arg = bangArg(c.args)[1];
-    action.newTab(arg === "" ? { buffer: action.newBuffer() } : { file: arg });
+    action.newTab(arg === "" ? { buffer: action.newBuffer() } : { file: pwd.resolve(arg) });
   };
   add("tabnew", tabnew);
   add("tabedit", tabnew, { shortName: "tabe" });
@@ -606,6 +609,12 @@ export function exCommands(add: Define["command"]): void {
   };
   add("wqall", writeQuitAll, { shortName: "wqa" });
   add("xall", writeQuitAll, { shortName: "xa" });
+  // Working directories (temzdf/pwd): relative to the one in effect, as
+  // Vim does; each also forgets the scopes inside it (Vim's post_chdir).
+  add("cd", (c) => chdir("workspace", bangArg(c.args)[1]));
+  add("tcd", (c) => chdir("tab", bangArg(c.args)[1]), { shortName: "tc" });
+  add("lcd", (c) => chdir("pane", bangArg(c.args)[1]), { shortName: "lc" });
+  add("pwd", () => action.message(pwd.get({ scope: "auto" })!), { shortName: "pw" });
   add("marks", () => action.message(listMarks()), text);
   add(
     "delmarks",
@@ -649,6 +658,33 @@ export function exCommands(add: Define["command"]): void {
     },
     { ...text, shortName: "se", complete: completeOption },
   );
+}
+
+/** `:cd`, `:tcd`, `:lcd`: `arg` (the home directory when empty) relative to
+ * the directory in effect becomes `scope`'s; once that worked, the scopes
+ * inside it are forgotten (`:cd` the tab page's and the pane's, `:tcd` the
+ * pane's). A failure changes nothing and shows why. Keys typed meanwhile
+ * wait (`:cd x | e y` reads y in x). */
+function chdir(scope: PwdScope, arg: string): void {
+  const dir = arg === "" ? stdpath("home") : pwd.resolve(arg);
+  if (dir === undefined) throw new Error("E472: Command failed (no home directory)");
+  // The pane and tab page of now, whatever happens before it is set.
+  const pane = action.focusedPane();
+  const tab = action.currentTab();
+  waitResolved(async (ctx) => {
+    try {
+      await pwd.set(dir, scope === "workspace" ? { scope } : { scope, id: scope === "pane" ? pane : tab });
+    } catch (e) {
+      ctx.action.message(`E344: Can't find directory "${arg}": ${e instanceof Error ? e.message : String(e)}`, {
+        error: true,
+      });
+      return;
+    }
+    ctx.atomic(() => {
+      if (scope === "workspace") pwd.unset({ scope: "tab", id: tab });
+      if (scope !== "pane" && pane !== undefined) pwd.unset({ scope: "pane", id: pane });
+    });
+  });
 }
 
 const names: Record<string, keyof typeof options> = {

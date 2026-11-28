@@ -64,7 +64,8 @@ the way, with the reasons.
   `onLine`, `promptType`, the keys, and stage 2 kept by the server.
 - [design/working-directories.md](design/working-directories.md): the
   previous pane (`useTime`, `temzdf/panes`), the pane a new pane came
-  from (`PaneOpened`'s `from`), `startDir` and `stdpath()`.
+  from (`PaneOpened`'s `from`), `startDir` and `stdpath()`, and the
+  working directories of `:cd`, `:tcd` and `:lcd` (`temzdf/pwd`).
 - [design/storage.md](design/storage.md): the scripts' key-value
   storage (`temzdf/storage`): browsers' `storage` API, `storage.session`
   and `storage.local` shared by every session, the files, the limit, broken

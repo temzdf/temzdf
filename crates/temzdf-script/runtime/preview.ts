@@ -6,6 +6,7 @@
 // preview.enable();` (defaults.ts does).
 import { action } from "temzdf";
 import { keyset } from "temzdf/keyset";
+import pwd from "temzdf/pwd";
 import { focusedPaneInfo } from "./lib/panes";
 
 /** The viewer FILE opens in, by its extension; undefined for neither. */
@@ -17,8 +18,10 @@ export function previewKind(file: string): "pdf" | "markdown" | undefined {
 }
 
 /** FILE in its viewer, in the focused pane. */
-function preview(file: string): void {
-  if (file === "") throw new Error("E32: No file name");
+function preview(name: string): void {
+  if (name === "") throw new Error("E32: No file name");
+  // Relative to the working directory in effect (temzdf/pwd).
+  const file = pwd.resolve(name);
   const kind = previewKind(file);
   if (kind === undefined) throw new Error(`preview: ${file} is neither a PDF nor Markdown`);
   const pane = focusedPaneInfo(action);
