@@ -329,9 +329,9 @@ fn counts_choose_the_tab_page_and_the_pdf_page() {
         )]);
         s.run_command("new-tab", &[what], Instant::now()).unwrap();
     }
-    assert_eq!(s.tab, 2);
+    assert_eq!(s.cur_ws().tab, 2);
     type_keys(&mut s, &rx, "<C-b>2gt", None).unwrap();
-    assert_eq!((s.tab, s.current_mode()), (1, "terminal"));
+    assert_eq!((s.cur_ws().tab, s.current_mode()), (1, "terminal"));
     // {N}G: page N.
     let (mut s, rx) = open(Open::Pdf, &dir.0);
     type_keys(&mut s, &rx, "2G", None).unwrap();
@@ -372,7 +372,7 @@ fn the_prefix_and_a_colon_run_ex_commands_in_any_pane() {
         assert_eq!(s.pane_count(), 2, "{what:?}");
         assert_eq!(s.current_mode(), mode, "{what:?}");
         assert_eq!(type_keys(&mut s, &rx, "<C-b>:close | tabnew<CR>", None).unwrap(), Vec::<String>::new(), "{what:?}");
-        assert_eq!((s.pane_count(), s.tabs.len()), (2, 2), "{what:?}: one pane on each tab page");
+        assert_eq!((s.pane_count(), s.cur_ws().tabs.len()), (2, 2), "{what:?}: one pane on each tab page");
         // Those on text are not commands here.
         let seen = type_keys(&mut s, &rx, "<C-b>:tabprevious | s/a/b/<CR>", None).unwrap();
         assert!(seen.iter().any(|e| e.contains("E492")), "{what:?}: {seen:?}");
@@ -559,9 +559,9 @@ fn the_normal_mode_stays_for_sizes_and_goes_with_the_focus() {
     assert_eq!(s.current_mode(), "terminal", "back to the pane's mode");
     // A pane out to a tab page of its own; tab pages in turn.
     type_keys(&mut s, &rx, "<C-b>T", None).unwrap();
-    assert_eq!((s.tabs.len(), s.tab, s.focus(), s.current_mode()), (2, 1, f, "terminal"));
+    assert_eq!((s.cur_ws().tabs.len(), s.cur_ws().tab, s.focus(), s.current_mode()), (2, 1, f, "terminal"));
     type_keys(&mut s, &rx, "<C-b>gt", None).unwrap();
-    assert_eq!((s.tab, s.current_mode()), (0, "terminal"));
+    assert_eq!((s.cur_ws().tab, s.current_mode()), (0, "terminal"));
 }
 
 #[test]

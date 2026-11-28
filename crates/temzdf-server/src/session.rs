@@ -56,6 +56,7 @@ mod tests;
 mod text;
 #[cfg(test)]
 mod vim_tests;
+mod workspaces;
 
 use frame::Keys;
 use input::Invoked;
@@ -358,11 +359,13 @@ pub struct Session {
     /// What a new shell pane runs; `None`: `$SHELL` (`%COMSPEC%` on Windows).
     shell: Option<Vec<String>>,
     panes: HashMap<PaneId, PaneEntry>,
-    /// Floating panes, bottom to top (whether they are hidden: each tab's).
-    floats: Vec<floats::Float>,
-    /// The tab pages and the current one's index.
-    tabs: Vec<tabs::Tab>,
-    tab: usize,
+    /// The workspaces (bundles of tab pages) and the current one's index:
+    /// reach it through `cur_ws` and `cur_ws_mut` only.
+    workspaces: Vec<workspaces::Workspace>,
+    workspace: usize,
+    // (Nothing makes another workspace yet.)
+    #[allow(dead_code)]
+    next_workspace: workspaces::WorkspaceId,
     next_tab: tabs::TabId,
     next_id: u32,
     modes: Modes<Target>,
@@ -450,9 +453,9 @@ impl Session {
             invocation_keys: String::new(),
             shell: None,
             panes: HashMap::new(),
-            floats: Vec::new(),
-            tabs: vec![tabs::Tab::new(1)],
-            tab: 0,
+            workspaces: vec![workspaces::Workspace::new(1, 1)],
+            workspace: 0,
+            next_workspace: 2,
             next_tab: 2,
             next_id: 1,
             modes,
@@ -578,8 +581,8 @@ impl Session {
                 .to_owned(),
             m => m.to_uppercase(),
         };
-        let right = if self.tabs.len() > 1 {
-            format!("{}/{}  {}", self.tab + 1, self.tabs.len(), self.name)
+        let right = if self.cur_ws().tabs.len() > 1 {
+            format!("{}/{}  {}", self.cur_ws().tab + 1, self.cur_ws().tabs.len(), self.name)
         } else {
             self.name.clone()
         };
@@ -597,7 +600,7 @@ impl Session {
         if let Spot::NewTab = spot {
             self.open_tab();
         }
-        self.place_in(self.tab, id, spot)
+        self.place_in(self.cur_ws().tab, id, spot)
     }
 
     /// Put pane `id` into tab `i`'s layout at `spot` (a split, or the first
@@ -606,7 +609,7 @@ impl Session {
         let area = self.area();
         // A float has no place in the layout to split: the tiled pane
         // focused last stands in (rather than "no room").
-        let tiled = |t: PaneId| if self.is_float(t) { self.tabs[i].tiled_focus } else { t };
+        let tiled = |t: PaneId| if self.is_float(t) { self.cur_ws().tabs[i].tiled_focus } else { t };
         let (target, split, before, size) = match spot {
             // (A pane of another tab is no target here.)
             Spot::Split { target: Some(t), split, before, size } if self.in_tab(i, t) => {
@@ -614,9 +617,9 @@ impl Session {
             }
             Spot::Split { target: None, split, before, size } => (None, split, before, size),
             // The target went away meanwhile: split the focused pane instead.
-            _ => (Some(tiled(self.tabs[i].focus)), Split::Horizontal, false, None),
+            _ => (Some(tiled(self.cur_ws().tabs[i].focus)), Split::Horizontal, false, None),
         };
-        let tab = &mut self.tabs[i];
+        let tab = &mut self.cur_ws_mut().tabs[i];
         match tab.layout.as_mut() {
             None => tab.layout = Some(Layout::new(id)),
             Some(layout) => {
@@ -632,14 +635,14 @@ impl Session {
     /// Take pane `id` out of the layout again (its creation failed).
     fn unplace(&mut self, id: PaneId) {
         if self.is_float(id) {
-            self.floats.retain(|f| f.pane != id);
+            self.cur_ws_mut().floats.retain(|f| f.pane != id);
             return;
         }
         // Placed in another tab (`add_waiting_pane`): out of its layout,
         // and the tab goes if that was its only pane.
-        if let Some(i) = self.tab_of(id).filter(|&i| i != self.tab) {
-            if self.tabs[i].layout.as_mut().is_some_and(|l| !l.remove(id)) {
-                self.tabs[i].layout = None;
+        if let Some(i) = self.tab_of(id).filter(|&i| i != self.cur_ws().tab) {
+            if self.cur_ws_mut().tabs[i].layout.as_mut().is_some_and(|l| !l.remove(id)) {
+                self.cur_ws_mut().tabs[i].layout = None;
                 self.remove_tab(i);
             }
             return;
@@ -650,8 +653,8 @@ impl Session {
             self.cur_tab_mut().layout = None;
             // A new tab that got no pane goes again, back to the tab it
             // was opened from (`open_tab` put it right after that one).
-            if self.tabs.len() > 1 {
-                let new = self.tab;
+            if self.cur_ws().tabs.len() > 1 {
+                let new = self.cur_ws().tab;
                 self.enter_tab(new.saturating_sub(1));
                 self.remove_tab(new);
             }
@@ -830,10 +833,11 @@ impl Session {
             return Ok(Outcome::Redraw);
         }
         let g = content_geometry(e.content(), self.geometry.cell, None);
+        let tab = self.tab_id();
         if let Some(d) = self.docs.get_mut(&buf)
             && d.host.is_none()
         {
-            d.waiting.push((Spot::Replace(pane), self.tabs[self.tab].id));
+            d.waiting.push((Spot::Replace(pane), tab));
             return Ok(Outcome::None);
         }
         // A terminal shown again shows its end.
@@ -1123,7 +1127,9 @@ impl Session {
     /// Give every pane its rectangle (after the layout or the screen changed).
     fn relayout(&mut self) {
         let area = self.area();
-        let rects: Vec<(PaneId, Rect)> = self.layouts().flat_map(|(_, l)| l.rects(area)).collect();
+        // Every workspace's tiled panes (they share the panes' buffers).
+        let rects: Vec<(PaneId, Rect)> =
+            self.all_tabs().filter_map(|t| t.layout.as_ref()).flat_map(|l| l.rects(area)).collect();
         for (id, r) in rects {
             self.set_rect(id, r);
         }
@@ -1270,7 +1276,7 @@ impl Session {
                         };
                         let name = entry.name.clone();
                         self.docs.remove(&id);
-                        if self.cur_tab().layout.is_none() && self.floats.is_empty() {
+                        if self.cur_tab().layout.is_none() && self.cur_ws().floats.is_empty() {
                             self.error = Some(e);
                             return Outcome::Quit;
                         }
@@ -1280,9 +1286,9 @@ impl Session {
                         let opening = self.docs.values().any(|d| !d.waiting.is_empty());
                         if self.cur_tab().layout.is_none()
                             && !opening
-                            && let Some(top) = self.floats.iter().rev().find(|f| f.focusable).map(|f| f.pane)
+                            && let Some(top) = self.cur_ws().floats.iter().rev().find(|f| f.focusable).map(|f| f.pane)
                         {
-                            self.floats.retain(|f| f.pane != top);
+                            self.cur_ws_mut().floats.retain(|f| f.pane != top);
                             self.cur_tab_mut().layout = Some(Layout::new(top));
                             self.cur_tab_mut().tiled_focus = top;
                             self.set_focus(top);
@@ -1503,22 +1509,22 @@ impl Session {
     /// leave the others); with none, the tab closes, and with the last tab
     /// the session ends.
     fn close(&mut self, id: PaneId) -> Outcome {
-        if let Some(i) = self.tab_of(id).filter(|i| *i != self.tab) {
+        if let Some(i) = self.tab_of(id).filter(|i| *i != self.cur_ws().tab) {
             return self.close_in_tab(i, id);
         }
         let next = if self.is_float(id) {
-            self.floats.retain(|f| f.pane != id);
+            self.cur_ws_mut().floats.retain(|f| f.pane != id);
             self.focusable_floats().last().map_or(self.cur_tab().tiled_focus, |f| f.pane)
         } else {
             let own = tabs::FloatTab::Only(self.tab_id());
             let top = self.focusable_floats().into_iter().rev().find(|f| f.tab == own).map(|f| f.pane);
             // No pane tiled here (should not be): this tab page goes, the
             // session only with the last one.
-            let Some(layout) = self.cur_tab_mut().layout.as_mut() else { return self.remove_tab(self.tab) };
+            let Some(layout) = self.cur_tab_mut().layout.as_mut() else { return self.remove_tab(self.cur_ws().tab) };
             if layout.panes().len() <= 1 {
-                let Some(top) = top else { return self.remove_tab(self.tab) };
+                let Some(top) = top else { return self.remove_tab(self.cur_ws().tab) };
                 layout.replace(id, top);
-                self.floats.retain(|f| f.pane != top);
+                self.cur_ws_mut().floats.retain(|f| f.pane != top);
                 top
             } else {
                 let next = layout.next(id);

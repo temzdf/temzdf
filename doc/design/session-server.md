@@ -265,7 +265,7 @@ request and routes it to the panes showing that PDF.
   given with `rename-tab`. A click goes to a tab page, a middle click closes
   it.
 - Floats carry Vim's popup `tabpage` (one tab page by default, or all); one
-  stack for all, shown or hidden per tab page.
+  stack per workspace, shown or hidden per tab page.
 - Commands as Vim and tmux name them (`new-tab`, `close-tab`, `next-tab`,
   `prev-tab`, `goto-tab`, `move-tab` as `:tabmove`, `rename-tab`,
   `break-pane` as `<C-w>T`); default keys after the prefix as Vim's: `gt`,
@@ -277,6 +277,8 @@ request and routes it to the panes showing that PDF.
   is current. (It used to keep the current tab page's state in the
   session's fields, as Vim keeps the current tab page's windows in globals,
   swapped on switching; that was dropped to make room for workspaces.)
+  Tab pages and floats belong to a workspace, a bundle of tab pages; there
+  is one so far (`doc/design/workspaces.md`).
 
 ## Decided while implementing
 

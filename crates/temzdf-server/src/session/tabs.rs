@@ -1,6 +1,8 @@
 //! Tab pages, as in Vim: each has its own layout, focus and floats shown or
 //! hidden; buffers are shared. Every tab keeps its own state in its [`Tab`],
 //! the current one included: switching only changes which tab is current.
+//! Tabs belong to a workspace (`workspaces`); "the tabs" here are the
+//! current workspace's.
 
 use temzdf_protocol::script::ScriptValue;
 use temzdf_scene::{Attrs, Cell, Color, TextGrid, grapheme_width, graphemes, str_width};
@@ -41,13 +43,13 @@ impl Tab {
 impl Session {
     /// The current tab.
     pub(super) fn cur_tab(&self) -> &Tab {
-        &self.tabs[self.tab]
+        &self.cur_ws().tabs[self.cur_ws().tab]
     }
 
     /// The current tab, to change.
     pub(super) fn cur_tab_mut(&mut self) -> &mut Tab {
-        let i = self.tab;
-        &mut self.tabs[i]
+        let ws = self.cur_ws_mut();
+        &mut ws.tabs[ws.tab]
     }
 
     /// The current tab's id.
@@ -55,56 +57,63 @@ impl Session {
         self.cur_tab().id
     }
 
-    /// Every tab's layout (index, layout), the current one included.
+    /// Every tab's layout (index, layout) in the current workspace, the
+    /// current tab's included.
     pub(super) fn layouts(&self) -> impl Iterator<Item = (usize, &Layout)> {
-        self.tabs.iter().enumerate().filter_map(|(i, t)| t.layout.as_ref().map(|l| (i, l)))
+        self.cur_ws().tabs.iter().enumerate().filter_map(|(i, t)| t.layout.as_ref().map(|l| (i, l)))
     }
 
     /// Whether tab `i`'s floats are hidden.
     pub(super) fn tab_floats_hidden(&self, i: usize) -> bool {
-        self.tabs[i].floats_hidden
+        self.cur_ws().tabs[i].floats_hidden
     }
 
     /// Show tab `i`'s floats (a new one opened there).
     pub(super) fn show_tab_floats(&mut self, i: usize) {
-        if let Some(t) = self.tabs.get_mut(i) {
+        if let Some(t) = self.cur_ws_mut().tabs.get_mut(i) {
             t.floats_hidden = false;
         }
     }
 
     /// The index of tab `id`.
     pub(super) fn tab_index(&self, id: TabId) -> Option<usize> {
-        self.tabs.iter().position(|t| t.id == id)
+        self.cur_ws().tabs.iter().position(|t| t.id == id)
     }
 
     /// Whether a float on `tab` shows on the current tab (shown or hidden).
     pub(super) fn here(&self, tab: FloatTab) -> bool {
-        self.on_tab(tab, self.tab)
+        self.on_tab(tab, self.cur_ws().tab)
     }
 
     /// Whether a float on `tab` shows on tab `i` (shown or hidden).
     pub(super) fn on_tab(&self, tab: FloatTab, i: usize) -> bool {
-        tab == FloatTab::All || tab == FloatTab::Only(self.tabs[i].id)
+        tab == FloatTab::All || tab == FloatTab::Only(self.cur_ws().tabs[i].id)
     }
 
-    /// Whether `pane` is on screen in some tab: a tiled pane of any tab, or
-    /// a float its tab shows (a float on all tabs: the current tab's say).
+    /// Whether `pane` is on screen in some tab of some workspace: a tiled
+    /// pane of any tab, or a float its tab shows (a float on all tabs: its
+    /// workspace's current tab's say).
     pub(super) fn shown_anywhere(&self, pane: PaneId) -> bool {
-        match self.floats.iter().find(|f| f.pane == pane) {
-            Some(f) => match f.tab {
-                FloatTab::All => !self.cur_tab().floats_hidden || !f.focusable,
-                FloatTab::Only(t) => self.tab_index(t).is_some_and(|i| !self.tab_floats_hidden(i) || !f.focusable),
-            },
-            None => self.layouts().any(|(_, l)| l.panes().contains(&pane)),
+        for w in &self.workspaces {
+            if let Some(f) = w.floats.iter().find(|f| f.pane == pane) {
+                return match f.tab {
+                    FloatTab::All => !w.tabs[w.tab].floats_hidden || !f.focusable,
+                    FloatTab::Only(t) => {
+                        w.tabs.iter().find(|x| x.id == t).is_some_and(|x| !x.floats_hidden || !f.focusable)
+                    }
+                };
+            }
         }
+        self.all_tabs().any(|t| t.layout.as_ref().is_some_and(|l| l.panes().contains(&pane)))
     }
 
-    /// The tab `pane` is in: its layout's, or the tabs a float shows on
-    /// (the current one for a float on all tabs).
+    /// The tab of the current workspace `pane` is in: its layout's, or the
+    /// tabs a float shows on (the current one for a float on all tabs).
+    /// `None` for a pane of another workspace.
     pub(super) fn tab_of(&self, pane: PaneId) -> Option<usize> {
-        if let Some(f) = self.floats.iter().find(|f| f.pane == pane) {
+        if let Some(f) = self.cur_ws().floats.iter().find(|f| f.pane == pane) {
             return match f.tab {
-                FloatTab::All => Some(self.tab),
+                FloatTab::All => Some(self.cur_ws().tab),
                 FloatTab::Only(t) => self.tab_index(t),
             };
         }
@@ -114,21 +123,21 @@ impl Session {
     /// Whether `pane` is in tab `i`: in its layout, or a float it shows
     /// (a float on all tabs is in every tab).
     pub(super) fn in_tab(&self, i: usize, pane: PaneId) -> bool {
-        match self.floats.iter().find(|f| f.pane == pane) {
+        match self.cur_ws().floats.iter().find(|f| f.pane == pane) {
             Some(f) => self.on_tab(f.tab, i),
-            None => self.tabs[i].layout.as_ref().is_some_and(|l| l.panes().contains(&pane)),
+            None => self.cur_ws().tabs[i].layout.as_ref().is_some_and(|l| l.panes().contains(&pane)),
         }
     }
 
     /// Tab `i`'s focused pane.
     fn tab_focus(&self, i: usize) -> PaneId {
-        self.tabs[i].focus
+        self.cur_ws().tabs[i].focus
     }
 
     /// What the tab line shows for tab `i`: its name, else its focused
     /// pane's buffer name.
     pub(super) fn tab_label(&self, i: usize) -> String {
-        self.tabs[i].name.clone().unwrap_or_else(|| self.pane_name(self.tab_focus(i)))
+        self.cur_ws().tabs[i].name.clone().unwrap_or_else(|| self.pane_name(self.tab_focus(i)))
     }
 
     /// Tell a terminal shown in `pane` that it gained or lost the focus.
@@ -141,14 +150,14 @@ impl Session {
     /// Tab `i`'s focus on a pane it shows (after its panes changed while it
     /// was not current): the tiled pane focused last, else the first.
     fn fix_focus(&mut self, i: usize) {
-        let tiled = self.tabs[i].layout.as_ref().map(|l| l.panes()).unwrap_or_default();
-        if !tiled.contains(&self.tabs[i].tiled_focus) {
-            self.tabs[i].tiled_focus = tiled.first().copied().unwrap_or(0);
+        let tiled = self.cur_ws().tabs[i].layout.as_ref().map(|l| l.panes()).unwrap_or_default();
+        if !tiled.contains(&self.cur_ws().tabs[i].tiled_focus) {
+            self.cur_ws_mut().tabs[i].tiled_focus = tiled.first().copied().unwrap_or(0);
         }
-        let focus = self.tabs[i].focus;
+        let focus = self.cur_ws().tabs[i].focus;
         let shown = tiled.contains(&focus) || self.shown_floats_of(i).iter().any(|f| f.pane == focus);
         if !shown {
-            self.tabs[i].focus = self.tabs[i].tiled_focus;
+            self.cur_ws_mut().tabs[i].focus = self.cur_ws().tabs[i].tiled_focus;
         }
     }
 
@@ -160,12 +169,12 @@ impl Session {
     /// `enter_tab`, with `TabEntered` naming index `number` (what `i` will
     /// be once a tab before it is gone).
     fn enter_tab_numbered(&mut self, i: usize, number: usize) {
-        if i == self.tab || i >= self.tabs.len() {
+        if i == self.cur_ws().tab || i >= self.cur_ws().tabs.len() {
             return;
         }
         let old = self.focus();
         self.term_focus(old, false);
-        self.tab = i;
+        self.cur_ws_mut().tab = i;
         self.fix_focus(i);
         // Pointer state belonged to the other tab's panes.
         self.dragging = None;
@@ -190,15 +199,16 @@ impl Session {
     pub(super) fn open_tab(&mut self) {
         let id = self.next_tab;
         self.next_tab += 1;
-        self.tabs.insert(self.tab + 1, Tab::new(id));
-        self.enter_tab(self.tab + 1);
+        let ws = self.cur_ws_mut();
+        ws.tabs.insert(ws.tab + 1, Tab::new(id));
+        self.enter_tab(self.cur_ws().tab + 1);
     }
 
     /// The panes that go with tab `i`: its tiled ones and its own floats.
     pub(super) fn tab_panes(&self, i: usize) -> Vec<PaneId> {
-        let id = self.tabs[i].id;
+        let id = self.cur_ws().tabs[i].id;
         let mut panes = self.layouts().find(|(t, _)| *t == i).map(|(_, l)| l.panes()).unwrap_or_default();
-        panes.extend(self.floats.iter().filter(|f| f.tab == FloatTab::Only(id)).map(|f| f.pane));
+        panes.extend(self.cur_ws().floats.iter().filter(|f| f.tab == FloatTab::Only(id)).map(|f| f.pane));
         panes
     }
 
@@ -206,23 +216,23 @@ impl Session {
     /// stay, hidden. The tab after it becomes current if it was (Vim). The
     /// last tab: the session ends.
     pub(super) fn remove_tab(&mut self, i: usize) -> Outcome {
-        if self.tabs.len() <= 1 {
+        if self.cur_ws().tabs.len() <= 1 {
             return Outcome::Quit;
         }
-        if i == self.tab {
+        if i == self.cur_ws().tab {
             // (Hooks see the tab numbered as it is after the close.)
-            if i + 1 < self.tabs.len() {
+            if i + 1 < self.cur_ws().tabs.len() {
                 self.enter_tab_numbered(i + 1, i);
             } else {
                 self.enter_tab(i - 1);
             }
         }
-        let id = self.tabs[i].id;
+        let id = self.cur_ws().tabs[i].id;
         let panes = self.tab_panes(i);
-        self.floats.retain(|f| f.tab != FloatTab::Only(id));
-        self.tabs.remove(i);
-        if i < self.tab {
-            self.tab -= 1;
+        self.cur_ws_mut().floats.retain(|f| f.tab != FloatTab::Only(id));
+        self.cur_ws_mut().tabs.remove(i);
+        if i < self.cur_ws().tab {
+            self.cur_ws_mut().tab -= 1;
         }
         for p in panes {
             self.discard_pane(p);
@@ -256,20 +266,21 @@ impl Session {
     pub(super) fn close_in_tab(&mut self, i: usize, id: PaneId) -> Outcome {
         let mut gone = false;
         if self.is_float(id) {
-            self.floats.retain(|f| f.pane != id);
+            self.cur_ws_mut().floats.retain(|f| f.pane != id);
         } else {
             // Its own shown float takes the place of its last tiled pane.
-            let tab = FloatTab::Only(self.tabs[i].id);
-            let top = (!self.tabs[i].floats_hidden)
-                .then(|| self.floats.iter().rev().find(|f| f.tab == tab && f.focusable).map(|f| f.pane))
+            let tab = FloatTab::Only(self.cur_ws().tabs[i].id);
+            let top = (!self.cur_ws().tabs[i].floats_hidden)
+                .then(|| self.cur_ws().floats.iter().rev().find(|f| f.tab == tab && f.focusable).map(|f| f.pane))
                 .flatten();
-            if let Some(layout) = self.tabs[i].layout.as_mut() {
+            let ws = self.cur_ws_mut();
+            if let Some(layout) = ws.tabs[i].layout.as_mut() {
                 if layout.panes().len() <= 1 {
                     // Else the tab closes.
                     match top {
                         Some(top) => {
                             layout.replace(id, top);
-                            self.floats.retain(|f| f.pane != top);
+                            ws.floats.retain(|f| f.pane != top);
                         }
                         None => gone = true,
                     }
@@ -282,8 +293,8 @@ impl Session {
             return self.remove_tab(i);
         }
         // Not focused there any more: forget it as that tab's focus too.
-        if self.tabs[i].focus == id {
-            self.tabs[i].focus = 0;
+        if self.cur_ws().tabs[i].focus == id {
+            self.cur_ws_mut().tabs[i].focus = 0;
         }
         self.fix_focus(i);
         let focus = self.focus();
@@ -297,11 +308,11 @@ impl Session {
     /// Move `pane` (of the current tab) to a new tab after it (Vim's
     /// `<C-w>T`). A tab's only tiled pane stays.
     pub(super) fn break_pane(&mut self, pane: PaneId) -> Result<(), String> {
-        if !self.panes.contains_key(&pane) || self.tab_of(pane) != Some(self.tab) {
+        if !self.panes.contains_key(&pane) || self.tab_of(pane) != Some(self.cur_ws().tab) {
             return Err(format!("no pane {pane} in this tab"));
         }
         if self.is_float(pane) {
-            self.floats.retain(|f| f.pane != pane);
+            self.cur_ws_mut().floats.retain(|f| f.pane != pane);
         } else {
             let tab = self.cur_tab_mut();
             let layout = tab.layout.as_mut().ok_or("no tiled pane")?;
@@ -327,37 +338,38 @@ impl Session {
     /// Move the current tab as Vim's `:tabmove`: after tab `to` (counted
     /// from 1; 0: first), or by `+N`/`-N` places; `None`: last.
     pub(super) fn move_tab(&mut self, to: Option<&str>) -> Result<(), String> {
-        let last = self.tabs.len() - 1;
+        let last = self.cur_ws().tabs.len() - 1;
         let target = match to.map(str::trim) {
             None | Some("") | Some("$") => last,
             Some(s) if s.starts_with('+') || s.starts_with('-') => {
                 let n: i64 = s.parse().map_err(|_| format!("{s:?} is not +N or -N"))?;
-                (self.tab as i64 + n).clamp(0, last as i64) as usize
+                (self.cur_ws().tab as i64 + n).clamp(0, last as i64) as usize
             }
             Some(s) => {
                 let n: usize = s.parse().map_err(|_| format!("{s:?} is not a tab number"))?;
                 // After tab N, counted before the move.
-                if n > self.tab { n.min(self.tabs.len()) - 1 } else { n }
+                if n > self.cur_ws().tab { n.min(self.cur_ws().tabs.len()) - 1 } else { n }
             }
         };
-        let t = self.tabs.remove(self.tab);
-        self.tabs.insert(target, t);
-        self.tab = target;
+        let ws = self.cur_ws_mut();
+        let t = ws.tabs.remove(ws.tab);
+        ws.tabs.insert(target, t);
+        ws.tab = target;
         Ok(())
     }
 
     /// The tabs, for `tabs()`.
     pub(super) fn tab_list(&self) -> ScriptValue {
-        let list = (0..self.tabs.len())
+        let list = (0..self.cur_ws().tabs.len())
             .map(|i| {
-                let id = self.tabs[i].id;
+                let id = self.cur_ws().tabs[i].id;
                 let mut panes = self.layouts().find(|(t, _)| *t == i).map(|(_, l)| l.panes()).unwrap_or_default();
-                panes.extend(self.floats.iter().filter(|f| f.tab == FloatTab::Only(id)).map(|f| f.pane));
+                panes.extend(self.cur_ws().floats.iter().filter(|f| f.tab == FloatTab::Only(id)).map(|f| f.pane));
                 ScriptValue::map([
                     ("index", ScriptValue::Num((i + 1) as f64)),
-                    ("name", self.tabs[i].name.clone().map_or(ScriptValue::Null, ScriptValue::Str)),
+                    ("name", self.cur_ws().tabs[i].name.clone().map_or(ScriptValue::Null, ScriptValue::Str)),
                     ("label", ScriptValue::Str(self.tab_label(i))),
-                    ("current", ScriptValue::Bool(i == self.tab)),
+                    ("current", ScriptValue::Bool(i == self.cur_ws().tab)),
                     ("panes", ScriptValue::List(panes.into_iter().map(|p| ScriptValue::Num(p as f64)).collect())),
                 ])
             })
@@ -383,7 +395,7 @@ impl Session {
         Ok(match n {
             -1 => FloatTab::All,
             0 => FloatTab::Only(self.tab_id()),
-            n if n > 0 => FloatTab::Only(self.tabs[self.tab_number(n)?].id),
+            n if n > 0 => FloatTab::Only(self.cur_ws().tabs[self.tab_number(n)?].id),
             n => return Err(format!("tabpage: {n} is not -1, 0 or a tab page")),
         })
     }
@@ -391,8 +403,8 @@ impl Session {
     /// The index of tab page `n` (counted from 1).
     pub(super) fn tab_number(&self, n: impl TryInto<usize> + std::fmt::Display + Copy) -> Result<usize, String> {
         match n.try_into().ok().and_then(|n: usize| n.checked_sub(1)) {
-            Some(i) if i < self.tabs.len() => Ok(i),
-            _ => Err(format!("no tab page {n} (there are {})", self.tabs.len())),
+            Some(i) if i < self.cur_ws().tabs.len() => Ok(i),
+            _ => Err(format!("no tab page {n} (there are {})", self.cur_ws().tabs.len())),
         }
     }
 
@@ -400,7 +412,7 @@ impl Session {
     pub(super) fn tabline_shown(&self) -> bool {
         let wanted = match self.options.showtabline {
             ShowTabline::Never => false,
-            ShowTabline::Auto => self.tabs.len() > 1,
+            ShowTabline::Auto => self.cur_ws().tabs.len() > 1,
             ShowTabline::Always => true,
         };
         wanted && self.geometry.rows > 1
@@ -412,8 +424,8 @@ impl Session {
             return None;
         }
         let labels: Vec<(String, String)> =
-            (0..self.tabs.len()).map(|i| (format!(" {} ", i + 1), self.tab_label(i))).collect();
-        let (row, spans) = tabline_cells(&labels, self.tab, self.geometry.cols as usize);
+            (0..self.cur_ws().tabs.len()).map(|i| (format!(" {} ", i + 1), self.tab_label(i))).collect();
+        let (row, spans) = tabline_cells(&labels, self.cur_ws().tab, self.geometry.cols as usize);
         Some((TextGrid { col: 0, row: 0, rows: vec![row] }, spans))
     }
 
@@ -430,7 +442,9 @@ impl Session {
                 self.enter_tab(i);
                 Outcome::Redraw
             }
-            (MouseEventKind::Press(MouseButton::Middle), Some(i)) if self.tabs.len() > 1 => self.request_close_tab(i),
+            (MouseEventKind::Press(MouseButton::Middle), Some(i)) if self.cur_ws().tabs.len() > 1 => {
+                self.request_close_tab(i)
+            }
             _ => Outcome::None,
         })
     }

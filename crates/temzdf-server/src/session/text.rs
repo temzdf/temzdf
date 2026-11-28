@@ -904,8 +904,8 @@ impl Session {
                 self.panes.contains_key(&p).then_some(super::VarOwner::Pane(p))
             }
             "tab" => {
-                let i = id.map_or(self.tab, |n| (n as usize).wrapping_sub(1));
-                self.tabs.get(i).map(|t| super::VarOwner::Tab(t.id))
+                let i = id.map_or(self.cur_ws().tab, |n| (n as usize).wrapping_sub(1));
+                self.cur_ws().tabs.get(i).map(|t| super::VarOwner::Tab(t.id))
             }
             other => return Err(format!("no scope {other:?} (buffer, pane, tab)")),
         }

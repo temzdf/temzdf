@@ -122,8 +122,8 @@ Each crate lives in `crates/NAME` (`crates/termpix-core`, `crates/termpix-ui`,
   (`ScriptHost`: a thread, a memory cap, stop). The runner's `build.rs`
   builds the guest with a nested cargo (`target/script-guest`, profile
   `script-guest`) and precompiles it with Cranelift.
-- `temzdf-server`: `Session` (panes, layout, focus, modes and key
-  mappings, the command registry, the composed frame), the session server
+- `temzdf-server`: `Session` (panes, workspaces of tab pages with their
+  layouts and focus, modes and key mappings, the command registry, the composed frame), the session server
   process and the forward-search sockets. No terminal code.
 - `temzdf-tty`: the terminal frontend (`TtyFrontend`: shows scene frames
   through `termpix`; terminal setup, frame pacing, effects; `Presenter`,

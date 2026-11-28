@@ -395,7 +395,7 @@ impl Session {
                 let tab = self.tab_of(pane).ok_or_else(|| format!("focusPane: no pane {pane}"))?;
                 // Refused before going to its tab page (else a failed call
                 // would have changed tabs).
-                if let Some(f) = self.floats.iter().find(|f| f.pane == pane) {
+                if let Some(f) = self.cur_ws().floats.iter().find(|f| f.pane == pane) {
                     if !f.focusable {
                         return Err(format!("focusPane: pane {pane} never takes the focus"));
                     }
@@ -611,10 +611,13 @@ impl Session {
                             ("buffer", ScriptValue::Num(buffer as f64)),
                             ("focused", ScriptValue::Bool(id == self.focus())),
                             ("floating", ScriptValue::Bool(self.is_float(id))),
-                            ("focusable", ScriptValue::Bool(self.floats.iter().all(|f| f.pane != id || f.focusable))),
+                            (
+                                "focusable",
+                                ScriptValue::Bool(self.cur_ws().floats.iter().all(|f| f.pane != id || f.focusable)),
+                            ),
                             (
                                 "tab",
-                                match self.floats.iter().find(|f| f.pane == id).map(|f| f.tab) {
+                                match self.cur_ws().floats.iter().find(|f| f.pane == id).map(|f| f.tab) {
                                     Some(super::tabs::FloatTab::All) => ScriptValue::Null,
                                     _ => {
                                         self.tab_of(id).map_or(ScriptValue::Null, |i| ScriptValue::Num((i + 1) as f64))
@@ -643,9 +646,9 @@ impl Session {
             "close-tab" => {
                 let i = match id(0) {
                     Some(n) => self.tab_number(n).map_err(|e| format!("closeTab: {e}"))?,
-                    None => self.tab,
+                    None => self.cur_ws().tab,
                 };
-                if self.tabs.len() <= 1 {
+                if self.cur_ws().tabs.len() <= 1 {
                     return Err("closeTab: the last tab page stays (killSession ends the session)".into());
                 }
                 ok(self.request_close_tab(i))
@@ -653,15 +656,15 @@ impl Session {
             "next-tab" => {
                 let i = match count_arg(args.first()) {
                     Some(n) => self.tab_number(n).map_err(|e| format!("nextTab: {e}"))?,
-                    None => (self.tab + 1) % self.tabs.len(),
+                    None => (self.cur_ws().tab + 1) % self.cur_ws().tabs.len(),
                 };
                 self.enter_tab(i);
                 ok(Outcome::Redraw)
             }
             "prev-tab" => {
-                let len = self.tabs.len();
+                let len = self.cur_ws().tabs.len();
                 let back = count_arg(args.first()).unwrap_or(1) % len;
-                self.enter_tab((self.tab + len - back) % len);
+                self.enter_tab((self.cur_ws().tab + len - back) % len);
                 ok(Outcome::Redraw)
             }
             "goto-tab" => {
@@ -693,8 +696,8 @@ impl Session {
                 ok(Outcome::Redraw)
             }
             "rename-tab" => {
-                let tab = self.tab;
-                self.tabs[tab].name = text(0).filter(|s| !s.is_empty());
+                let tab = self.cur_ws().tab;
+                self.cur_ws_mut().tabs[tab].name = text(0).filter(|s| !s.is_empty());
                 ok(Outcome::Redraw)
             }
             "break-pane" => {
@@ -703,7 +706,7 @@ impl Session {
                 ok(Outcome::Redraw)
             }
             "tabs" => Ok((self.tab_list(), Outcome::None)),
-            "current-tab" => Ok((ScriptValue::Num((self.tab + 1) as f64), Outcome::None)),
+            "current-tab" => Ok((ScriptValue::Num((self.cur_ws().tab + 1) as f64), Outcome::None)),
             "focused-pane" => Ok((
                 if self.panes.contains_key(&self.focus()) {
                     ScriptValue::Num(self.focus() as f64)

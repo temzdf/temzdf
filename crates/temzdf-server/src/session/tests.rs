@@ -311,9 +311,9 @@ fn a_tab_opened_while_the_configuration_loads_leaves_no_tab_page_empty() {
     // Then the session's first pane, once the configuration loaded.
     s.script.first = Some((PaneSpec::Shell, None));
     let _ = s.open_first();
-    assert_eq!(s.layouts().count(), s.tabs.len(), "every tab page has a pane");
-    assert_eq!(s.tab, 1, "the configuration's tab page stays current");
-    for n in 1..=s.tabs.len() {
+    assert_eq!(s.layouts().count(), s.cur_ws().tabs.len(), "every tab page has a pane");
+    assert_eq!(s.cur_ws().tab, 1, "the configuration's tab page stays current");
+    for n in 1..=s.cur_ws().tabs.len() {
         cmd(&mut s, "goto-tab", &[&n.to_string()]).unwrap();
         assert!(!s.is_starting(), "tab page {n} shows something");
         assert!(s.panes.contains_key(&s.focus()), "tab page {n} has a focus");
@@ -987,11 +987,11 @@ fn floats_cascade_raise_take_turns_and_hide_together() {
     let b = s.focus();
     assert_ne!(b, a);
     assert_eq!(s.pane_count(), 3);
-    let (fa, fb) = (s.floats[0].frame, s.floats[1].frame);
+    let (fa, fb) = (s.cur_ws().floats[0].frame, s.cur_ws().floats[1].frame);
     assert_eq!((fb.x, fb.y, fb.w, fb.h), (fa.x + 2, fa.y + 2, fa.w, fa.h), "two cells right and down");
     // Focus moves among the floats, raising them.
     cmd(&mut s, "move-focus", &["left"]).unwrap();
-    assert_eq!((s.focus(), s.floats.last().unwrap().pane), (a, a));
+    assert_eq!((s.focus(), s.cur_ws().floats.last().unwrap().pane), (a, a));
     // The cycle: floats from the top, then the tiled panes.
     assert_eq!(s.focus_order(), [a, b, tiled]);
     cmd(&mut s, "focus-next-pane", &[]).unwrap();
@@ -1006,7 +1006,7 @@ fn floats_cascade_raise_take_turns_and_hide_together() {
     assert!(s.pane_at(10.0, 10.0) == Some(tiled), "hidden floats take no clicks");
     // Shown again: the top float has the focus.
     s.run_command("toggle-floats", &[], Instant::now()).unwrap();
-    assert_eq!(s.focus(), s.floats.last().unwrap().pane);
+    assert_eq!(s.focus(), s.cur_ws().floats.last().unwrap().pane);
     // Moving and resizing by commands.
     s.run_command(
         "float-config",
@@ -1017,7 +1017,7 @@ fn floats_cascade_raise_take_turns_and_hide_together() {
         Instant::now(),
     )
     .unwrap();
-    let fa = s.floats.iter().find(|f| f.pane == a).unwrap().frame;
+    let fa = s.cur_ws().floats.iter().find(|f| f.pane == a).unwrap().frame;
     assert_eq!((fa.x, fa.w), (0, 32));
     s.set_focus(a);
     s.run_command("resize-pane", &[ScriptValue::Str("left".into()), ScriptValue::Num(5.0)], Instant::now()).unwrap();
@@ -1043,7 +1043,7 @@ fn the_last_tiled_pane_gives_way_to_a_shown_float() {
     // Shown, the top float takes the tiled pane's place.
     s.run_command("toggle-floats", &[], Instant::now()).unwrap();
     assert_eq!(s.close(tiled), Outcome::Redraw);
-    assert_eq!((s.cur_tab().layout.as_ref().unwrap().panes(), s.floats.len(), s.focus()), (vec![f], 0, f));
+    assert_eq!((s.cur_tab().layout.as_ref().unwrap().panes(), s.cur_ws().floats.len(), s.focus()), (vec![f], 0, f));
     assert_eq!(s.panes[&f].rect, s.area(), "the whole screen");
     // A tiled pane floats and comes back beside the focused tiled pane.
     cmd(&mut s, "split", &["right"]).unwrap();
@@ -1063,9 +1063,9 @@ fn a_floating_terminal_closes_when_its_program_exits() {
     wait_text(&mut s, &rx, |r| r[0] == "tiled");
     let tiled = s.focus();
     float(&mut s, &helper(&["sleep", "200"]), &[]);
-    let out = pump(&mut s, &rx, |s| s.floats.is_empty());
+    let out = pump(&mut s, &rx, |s| s.cur_ws().floats.is_empty());
     assert_ne!(out, Outcome::Quit);
-    assert_eq!((s.floats.len(), s.focus()), (0, tiled));
+    assert_eq!((s.cur_ws().floats.len(), s.focus()), (0, tiled));
     // The tiled pane to return to closes while a float has the focus.
     cmd(&mut s, "split", &["right"]).unwrap();
     let right = s.focus();
@@ -1074,14 +1074,14 @@ fn a_floating_terminal_closes_when_its_program_exits() {
     s.run_command("toggle-floats", &[], Instant::now()).unwrap();
     assert_eq!(s.focus(), tiled, "hiding the floats focuses a tiled pane that is there");
     s.run_command("toggle-floats", &[], Instant::now()).unwrap();
-    assert_eq!(s.floats.len(), 1);
-    assert_eq!(s.focus(), s.floats[0].pane);
+    assert_eq!(s.cur_ws().floats.len(), 1);
+    assert_eq!(s.focus(), s.cur_ws().floats[0].pane);
     // With no float, toggling floats opens a floating shell.
     let only = s.focus();
     s.close(only);
     s.run_command("toggle-floats", &[], Instant::now()).unwrap();
-    assert_eq!(s.floats.len(), 1);
-    assert_eq!(s.focus(), s.floats[0].pane);
+    assert_eq!(s.cur_ws().floats.len(), 1);
+    assert_eq!(s.focus(), s.cur_ws().floats[0].pane);
 }
 
 #[test]
@@ -1096,7 +1096,7 @@ fn dragging_a_float_moves_and_resizes_it_and_its_program_on_release() {
         &helper(&["sleep", "30000"]),
         &[("width", n(20.0)), ("height", n(6.0)), ("col", n(10.0)), ("row", n(5.0))],
     );
-    let frame = |s: &Session| s.floats.iter().find(|x| x.pane == f).unwrap().frame;
+    let frame = |s: &Session| s.cur_ws().floats.iter().find(|x| x.pane == f).unwrap().frame;
     let cols = |s: &Session| s.terms[&s.panes[&f].buffer()].term.geometry().cols;
     assert_eq!(frame(&s), Rect::new(10, 5, 22, 8));
     // Cells to pixels (10 x 20 cells), at the cell's centre.
@@ -1206,7 +1206,7 @@ fn no_image_lies_under_text_drawn_over_it() {
         &helper(&["sleep", "30000"]),
         &[("width", pct("100%")), ("height", pct("100%")), ("title", pct("title"))],
     );
-    assert_eq!(s.floats[0].frame, s.area());
+    assert_eq!(s.cur_ws().floats[0].frame, s.area());
     s.message("a message");
     let frame = s.frame();
     let notice = s.notice_rects()[0];
@@ -1306,7 +1306,7 @@ fn a_float_opened_while_the_configuration_loads_leaves_the_first_pane_tiled() {
     s.new_pane(&PaneSpec::Shell, None).unwrap();
     assert!(!s.is_starting());
     assert_eq!(s.cur_tab().layout.as_ref().map(|l| l.panes().len()), Some(1));
-    assert_eq!(s.floats.len(), 1);
+    assert_eq!(s.cur_ws().floats.len(), 1);
 }
 
 #[test]
@@ -1341,8 +1341,8 @@ fn a_float_waiting_for_its_file_keeps_its_title_and_focus() {
     let opts = ScriptValue::map([("title", ScriptValue::Str("paper".into())), ("focus", ScriptValue::Bool(false))]);
     let (pane, _) = s.run_command("open-float", &[what, opts], Instant::now()).unwrap();
     assert_eq!(pane, ScriptValue::Null, "opening: no pane yet");
-    pump(&mut s, &rx, |s| !s.floats.is_empty());
-    assert_eq!(s.floats[0].title.as_deref(), Some("paper"));
+    pump(&mut s, &rx, |s| !s.cur_ws().floats.is_empty());
+    assert_eq!(s.cur_ws().floats[0].title.as_deref(), Some("paper"));
     assert_eq!(s.focus(), tiled, "focus: false");
 }
 
@@ -1358,7 +1358,7 @@ fn panes_waiting_for_a_document_go_to_the_tab_they_were_asked_for() {
     s.open(&sample).unwrap();
     let other = new_tab(&mut s, &helper(&["sleep", "30000"]));
     pump(&mut s, &rx, opened);
-    assert_eq!((s.tab, s.focus()), (1, other), "the current tab stays");
+    assert_eq!((s.cur_ws().tab, s.focus()), (1, other), "the current tab stays");
     let first: Vec<_> = s.layouts().filter(|(i, _)| *i == 0).map(|(_, l)| l.panes().len()).collect();
     assert_eq!(first, [2], "the split went into the first tab");
     assert_eq!(s.cur_tab().layout.as_ref().unwrap().panes(), [other]);
@@ -1372,10 +1372,10 @@ fn panes_waiting_for_a_document_go_to_the_tab_they_were_asked_for() {
     s.run_command("open-float", &[buffer], Instant::now()).unwrap();
     let first_tab = s.tab_id();
     let other = new_tab(&mut s, &helper(&["sleep", "30000"]));
-    pump(&mut s, &rx, |s| opened(s) && s.floats.len() == 2);
-    assert_eq!(s.floats.len(), 2, "the buffer's float opened too");
-    assert!(s.floats.iter().all(|f| f.tab == tabs::FloatTab::Only(first_tab)), "on the first tab");
-    assert_eq!((s.tab, s.focus()), (1, other));
+    pump(&mut s, &rx, |s| opened(s) && s.cur_ws().floats.len() == 2);
+    assert_eq!(s.cur_ws().floats.len(), 2, "the buffer's float opened too");
+    assert!(s.cur_ws().floats.iter().all(|f| f.tab == tabs::FloatTab::Only(first_tab)), "on the first tab");
+    assert_eq!((s.cur_ws().tab, s.focus()), (1, other));
 }
 
 #[test]
@@ -1388,7 +1388,7 @@ fn tab_numbers_out_of_range_do_not_wrap_around() {
     assert!(s.float_tab(&ScriptValue::Num(huge as f64)).is_err());
     assert!(s.float_tab(&ScriptValue::Str(huge.to_string())).is_err());
     assert!(s.run_command("next-tab", &[ScriptValue::Num(huge as f64)], Instant::now()).is_err());
-    assert_eq!(s.tab, 1);
+    assert_eq!(s.cur_ws().tab, 1);
 }
 
 /// `new-tab` with a command; returns its pane.
@@ -1420,22 +1420,22 @@ fn tabs_open_switch_move_and_close() {
     wait_text(&mut s, &rx, |r| r[0] == "one");
     let one = s.focus();
     let two = new_tab(&mut s, &helper(&["print", "two\\n", "sleep", "30000"]));
-    assert_eq!((s.tabs.len(), s.tab, s.focus()), (2, 1, two));
+    assert_eq!((s.cur_ws().tabs.len(), s.cur_ws().tab, s.focus()), (2, 1, two));
     let (_, rows) = wait_text(&mut s, &rx, |r| r[1] == "two");
     assert!(!rows.iter().any(|r| r.contains("one")), "only the current tab shows");
     // After the last, the first; the focus is the tab's own.
     cmd(&mut s, "next-tab", &[]).unwrap();
-    assert_eq!((s.tab, s.focus()), (0, one));
+    assert_eq!((s.cur_ws().tab, s.focus()), (0, one));
     wait_text(&mut s, &rx, |r| r[1] == "one");
     // A count goes to that tab (Vim's {N}gt), back as many (gT).
     cmd(&mut s, "next-tab", &["2"]).unwrap();
-    assert_eq!((s.tab, s.focus()), (1, two));
+    assert_eq!((s.cur_ws().tab, s.focus()), (1, two));
     cmd(&mut s, "prev-tab", &["3"]).unwrap();
-    assert_eq!(s.tab, 0);
+    assert_eq!(s.cur_ws().tab, 0);
     assert!(cmd(&mut s, "goto-tab", &["3"]).unwrap_err().contains("no tab page 3"));
     // A new tab goes after the current one.
     let three = new_tab(&mut s, &helper(&["print", "three\\n", "sleep", "30000"]));
-    assert_eq!(s.tab, 1);
+    assert_eq!(s.cur_ws().tab, 1);
     for (i, name) in ["a", "c", "b"].iter().enumerate() {
         cmd(&mut s, "goto-tab", &[&(i + 1).to_string()]).unwrap();
         cmd(&mut s, "rename-tab", &[name]).unwrap();
@@ -1444,9 +1444,9 @@ fn tabs_open_switch_move_and_close() {
     // :tabmove: after tab N (0: first), last, or by places.
     cmd(&mut s, "goto-tab", &["2"]).unwrap();
     cmd(&mut s, "move-tab", &[]).unwrap();
-    assert_eq!((labels(&mut s), s.tab), (vec!["a".into(), "b".into(), "c".into()], 2));
+    assert_eq!((labels(&mut s), s.cur_ws().tab), (vec!["a".into(), "b".into(), "c".into()], 2));
     cmd(&mut s, "move-tab", &["0"]).unwrap();
-    assert_eq!((labels(&mut s), s.tab), (vec!["c".into(), "a".into(), "b".into()], 0));
+    assert_eq!((labels(&mut s), s.cur_ws().tab), (vec!["c".into(), "a".into(), "b".into()], 0));
     cmd(&mut s, "move-tab", &["+1"]).unwrap();
     assert_eq!(labels(&mut s), ["a", "c", "b"]);
     // After itself (Vim: no effect), then after the last.
@@ -1462,10 +1462,10 @@ fn tabs_open_switch_move_and_close() {
     assert_eq!(s.focus(), three);
     let buffers = s.buffer_count();
     assert_eq!(cmd(&mut s, "close-tab", &[]), Ok(Outcome::Redraw));
-    assert_eq!((s.tabs.len(), s.tab, s.focus(), s.buffer_count()), (2, 1, two, buffers));
+    assert_eq!((s.cur_ws().tabs.len(), s.cur_ws().tab, s.focus(), s.buffer_count()), (2, 1, two, buffers));
     assert!(!s.panes.contains_key(&three));
     cmd(&mut s, "close-tab", &["1"]).unwrap();
-    assert_eq!((s.tabs.len(), s.tab, s.focus()), (1, 0, two));
+    assert_eq!((s.cur_ws().tabs.len(), s.cur_ws().tab, s.focus()), (1, 0, two));
     assert!(cmd(&mut s, "close-tab", &[]).unwrap_err().contains("last tab page"));
 }
 
@@ -1484,7 +1484,7 @@ fn a_tabs_last_pane_gives_way_to_its_own_float_else_the_tab_closes() {
     assert!(s.is_float(all));
     // Without one, the tab closes; the float on all tabs stays.
     assert_eq!(s.close(own), Outcome::Redraw);
-    assert_eq!((s.tabs.len(), s.tab), (1, 0));
+    assert_eq!((s.cur_ws().tabs.len(), s.cur_ws().tab), (1, 0));
     assert!(s.shown_floats().iter().any(|f| f.pane == all));
     // The last tab's last pane: the session ends (the float does not
     // keep it).
@@ -1500,9 +1500,9 @@ fn panes_of_other_tabs_close_there() {
     // A tab whose only program ends while another tab is current goes.
     new_tab(&mut s, &helper(&["sleep", "300"]));
     cmd(&mut s, "goto-tab", &["1"]).unwrap();
-    let out = pump(&mut s, &rx, |s| s.tabs.len() == 1);
+    let out = pump(&mut s, &rx, |s| s.cur_ws().tabs.len() == 1);
     assert_ne!(out, Outcome::Quit);
-    assert_eq!((s.tabs.len(), s.tab, s.focus()), (1, 0, one));
+    assert_eq!((s.cur_ws().tabs.len(), s.cur_ws().tab, s.focus()), (1, 0, one));
     // One of two panes there: the tab stays, its focus moves on.
     let a = new_tab(&mut s, &helper(&["sleep", "30000"]));
     cmd(&mut s, "split", &["right"]).unwrap();
@@ -1511,7 +1511,7 @@ fn panes_of_other_tabs_close_there() {
     let buf = s.panes[&b].buffer();
     cmd(&mut s, "goto-tab", &["1"]).unwrap();
     s.delete_buffer(buf).unwrap();
-    assert_eq!((s.tabs.len(), s.tab, s.focus()), (2, 0, one));
+    assert_eq!((s.cur_ws().tabs.len(), s.cur_ws().tab, s.focus()), (2, 0, one));
     cmd(&mut s, "goto-tab", &["2"]).unwrap();
     assert_eq!((s.cur_tab().layout.as_ref().unwrap().panes(), s.focus()), (vec![a], a));
     assert_eq!(s.panes[&a].rect, s.area(), "the whole screen again");
@@ -1529,7 +1529,7 @@ fn toggle_floating_keeps_to_the_current_tab() {
     let e = cmd(&mut s, "toggle-floating", &[&left.to_string()]).unwrap_err();
     assert!(e.contains("in this tab"), "{e}");
     let places = s.layouts().filter(|(_, l)| l.panes().contains(&left)).count()
-        + s.floats.iter().filter(|f| f.pane == left).count();
+        + s.cur_ws().floats.iter().filter(|f| f.pane == left).count();
     assert_eq!(places, 1, "a pane is in one place");
 }
 
@@ -1543,7 +1543,7 @@ fn a_tab_that_cannot_start_goes_back_where_it_was() {
     cmd(&mut s, "goto-tab", &["1"]).unwrap();
     let what = ScriptValue::map([("command", ScriptValue::List(vec![ScriptValue::Str("/nonexistent/x".into())]))]);
     assert!(s.run_command("new-tab", &[what], Instant::now()).is_err());
-    assert_eq!((s.tabs.len(), s.tab, s.focus()), (2, 0, one));
+    assert_eq!((s.cur_ws().tabs.len(), s.cur_ws().tab, s.focus()), (2, 0, one));
 }
 
 #[test]
@@ -1556,7 +1556,7 @@ fn break_pane_moves_a_pane_to_a_new_tab() {
     cmd(&mut s, "split", &["right"]).unwrap();
     let right = s.focus();
     cmd(&mut s, "break-pane", &[]).unwrap();
-    assert_eq!((s.tabs.len(), s.tab, s.focus()), (2, 1, right));
+    assert_eq!((s.cur_ws().tabs.len(), s.cur_ws().tab, s.focus()), (2, 1, right));
     assert_eq!(s.cur_tab().layout.as_ref().unwrap().panes(), [right]);
     assert_eq!(s.panes[&right].rect, s.area());
     cmd(&mut s, "prev-tab", &[]).unwrap();
@@ -1566,8 +1566,8 @@ fn break_pane_moves_a_pane_to_a_new_tab() {
     let f = float(&mut s, &helper(&["sleep", "30000"]), &[]);
     cmd(&mut s, "break-pane", &[]).unwrap();
     assert!(!s.is_float(f));
-    assert_eq!((s.tab, s.cur_tab().layout.as_ref().unwrap().panes()), (1, vec![f]));
-    assert_eq!(s.tabs.len(), 3);
+    assert_eq!((s.cur_ws().tab, s.cur_tab().layout.as_ref().unwrap().panes()), (1, vec![f]));
+    assert_eq!(s.cur_ws().tabs.len(), 3);
 }
 
 #[test]
@@ -1621,13 +1621,13 @@ fn the_tab_line_takes_the_top_row_and_its_clicks_switch_and_close() {
     // A click on a tab goes there; the middle button closes it.
     let cell = GEOMETRY.cell;
     click(&mut s, 2 * cell.width as i32, cell.height as i32 / 2);
-    assert_eq!((s.tab, s.focus()), (0, one));
+    assert_eq!((s.cur_ws().tab, s.focus()), (0, one));
     wait_text(&mut s, &rx, |r| r[1] == "one");
     let middle =
         |kind| MouseEvent { kind, x: 12 * cell.width as i32, y: 0, unit: CoordUnit::Pixel, modifiers: Modifiers::NONE };
     s.mouse(&middle(MouseEventKind::Press(MouseButton::Middle)), Instant::now());
     s.mouse(&middle(MouseEventKind::Release(MouseButton::Middle)), Instant::now());
-    assert_eq!(s.tabs.len(), 1);
+    assert_eq!(s.cur_ws().tabs.len(), 1);
     // One tab: the line goes, the panes get the row back.
     assert_eq!(s.area().y, 0);
     assert_eq!(s.terms[&buf].term.geometry().rows, GEOMETRY.rows - 1);
@@ -2539,7 +2539,7 @@ fn floats_show_on_their_tab_or_on_all_and_hide_per_tab() {
     assert_eq!(shown(&s), [second, all]);
     // A hidden float is not focused, and its tab page stays where it is.
     assert!(cmd(&mut s, "focus-pane", &[&own.to_string()]).is_err());
-    assert_eq!(s.tab, 1, "still on the second tab page");
+    assert_eq!(s.cur_ws().tab, 1, "still on the second tab page");
     // panes() says where each pane is.
     assert_eq!(pane_info(&mut s, own).get("tab"), Some(&ScriptValue::Num(1.0)));
     assert_eq!(pane_info(&mut s, second).get("tab"), Some(&ScriptValue::Num(2.0)));
@@ -2574,16 +2574,16 @@ fn tabs_switch_and_break_out() {
     cmd(&mut s, "split", &["right"]).unwrap();
     let right = s.focus();
     cmd(&mut s, "break-pane", &[]).unwrap();
-    assert_eq!((s.tabs.len(), s.tab, s.focus(), s.current_mode()), (2, 1, right, "terminal"));
+    assert_eq!((s.cur_ws().tabs.len(), s.cur_ws().tab, s.focus(), s.current_mode()), (2, 1, right, "terminal"));
     new_tab(&mut s, &helper(&["sleep", "30000"]));
     cmd(&mut s, "next-tab", &[]).unwrap();
-    assert_eq!((s.tab, s.current_mode()), (0, "terminal"));
+    assert_eq!((s.cur_ws().tab, s.current_mode()), (0, "terminal"));
     cmd(&mut s, "prev-tab", &[]).unwrap();
-    assert_eq!(s.tab, 2);
+    assert_eq!(s.cur_ws().tab, 2);
     cmd(&mut s, "next-tab", &["2"]).unwrap();
-    assert_eq!((s.tab, s.focus()), (1, right));
+    assert_eq!((s.cur_ws().tab, s.focus()), (1, right));
     cmd(&mut s, "prev-tab", &["2"]).unwrap();
-    assert_eq!(s.tab, 2);
+    assert_eq!(s.cur_ws().tab, 2);
 }
 
 #[test]

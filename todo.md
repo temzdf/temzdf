@@ -61,6 +61,9 @@ server on one `Session`). Next and open:
   Suspect: the cell size derived from the kernel's pixel size after a resize
   (`Winsize::geometry` divides by rows/cols; padding would skew it, worst at the
   bottom). Needs the terminal, mode and the `resized to geometry` log line.
+- [ ] Workspaces: decide how to switch them and the rest left open in
+  `doc/design/workspaces.md` ("Not decided yet"); the core holds one
+  workspace so far (2026-11-28).
 - [ ] PDF panes' fixed keys (the outline) as mappings: deferred by the user
   (decision 8 of `doc/design/keymaps.md`, which weighs the ways).
 - [ ] Naming and crate layout once temzdf is more than a PDF viewer (open

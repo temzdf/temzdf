@@ -281,35 +281,35 @@ fn content(frame: Rect) -> Rect {
 
 impl Session {
     pub(super) fn is_float(&self, pane: PaneId) -> bool {
-        self.floats.iter().any(|f| f.pane == pane)
+        self.cur_ws().floats.iter().any(|f| f.pane == pane)
     }
 
     pub(super) fn float_mut(&mut self, pane: PaneId) -> Option<&mut Float> {
-        self.floats.iter_mut().find(|f| f.pane == pane)
+        self.cur_ws_mut().floats.iter_mut().find(|f| f.pane == pane)
     }
 
     /// The current tab's floats (its own and those on all tabs), bottom to
     /// top, shown or hidden.
     pub(super) fn tab_floats(&self) -> Vec<&Float> {
-        self.tab_floats_of(self.tab)
+        self.tab_floats_of(self.cur_ws().tab)
     }
 
     /// Tab `i`'s floats (its own and those on all tabs), bottom to top,
     /// shown or hidden.
     pub(super) fn tab_floats_of(&self, i: usize) -> Vec<&Float> {
-        self.floats.iter().filter(|f| self.on_tab(f.tab, i)).collect()
+        self.cur_ws().floats.iter().filter(|f| self.on_tab(f.tab, i)).collect()
     }
 
     /// The floats on screen, bottom to top (while they are hidden, those
     /// that never take the focus).
     pub(super) fn shown_floats(&self) -> Vec<&Float> {
-        self.shown_floats_of(self.tab)
+        self.shown_floats_of(self.cur_ws().tab)
     }
 
     /// The floats tab `i` shows, bottom to top (while they are hidden,
     /// those that never take the focus).
     pub(super) fn shown_floats_of(&self, i: usize) -> Vec<&Float> {
-        let hidden = self.tabs[i].floats_hidden;
+        let hidden = self.cur_ws().tabs[i].floats_hidden;
         self.tab_floats_of(i).into_iter().filter(|f| !hidden || !f.focusable).collect()
     }
 
@@ -338,7 +338,7 @@ impl Session {
         let focusable = spec.focusable;
         let float = Float { frame, title, ..Float::new(id, spec, tab) };
         let rect = float.content();
-        self.floats.push(float);
+        self.cur_ws_mut().floats.push(float);
         // A new float shows the others of its tab page too (one that never
         // takes the focus shows alone).
         if focusable && self.here(tab) {
@@ -364,9 +364,9 @@ impl Session {
 
     /// Raise a float to the top.
     pub(super) fn raise(&mut self, pane: PaneId) {
-        if let Some(i) = self.floats.iter().position(|f| f.pane == pane) {
-            let f = self.floats.remove(i);
-            self.floats.push(f);
+        if let Some(i) = self.cur_ws().floats.iter().position(|f| f.pane == pane) {
+            let f = self.cur_ws_mut().floats.remove(i);
+            self.cur_ws_mut().floats.push(f);
         }
     }
 
@@ -374,8 +374,9 @@ impl Session {
     pub(super) fn relayout_floats(&mut self) {
         let area = self.area();
         let rects: Vec<(PaneId, Rect)> = self
-            .floats
+            .workspaces
             .iter_mut()
+            .flat_map(|w| &mut w.floats)
             .map(|f| {
                 f.frame = f.spec.frame(area);
                 (f.pane, f.content())
@@ -389,7 +390,7 @@ impl Session {
     /// Where a float opened from the focused float goes: beside it, moved
     /// right and down (zellij).
     pub(super) fn cascade(&self) -> FloatSpec {
-        let Some(f) = self.floats.iter().find(|f| f.pane == self.focus()) else { return FloatSpec::default() };
+        let Some(f) = self.cur_ws().floats.iter().find(|f| f.pane == self.focus()) else { return FloatSpec::default() };
         let r = f.content();
         let moved =
             Rect::new(f.frame.x.saturating_add(CASCADE), f.frame.y.saturating_add(CASCADE), f.frame.w, f.frame.h);
@@ -493,7 +494,7 @@ impl Session {
     /// the last focused tiled one. The last tiled pane stays.
     pub(super) fn toggle_floating(&mut self, pane: PaneId) -> Result<(), String> {
         // (Another tab's pane would stay in its layout there.)
-        if !self.panes.contains_key(&pane) || self.tab_of(pane) != Some(self.tab) {
+        if !self.panes.contains_key(&pane) || self.tab_of(pane) != Some(self.cur_ws().tab) {
             return Err(format!("no pane {pane} in this tab"));
         }
         if self.is_float(pane) {
@@ -504,7 +505,7 @@ impl Session {
             if !layout.split_at(Some(target), pane, crate::layout::Split::Horizontal, before, area) {
                 return Err("no room for another pane".into());
             }
-            self.floats.retain(|f| f.pane != pane);
+            self.cur_ws_mut().floats.retain(|f| f.pane != pane);
         } else {
             let layout = self.cur_tab_mut().layout.as_mut().ok_or("no tiled pane")?;
             if layout.panes().len() <= 1 {
@@ -571,7 +572,8 @@ impl Session {
         Some(match m.kind {
             MouseEventKind::Press(MouseButton::Left) => {
                 self.set_focus(pane);
-                let start = self.floats.iter().find(|f| f.pane == pane).map_or_else(Rect::default, |f| f.frame);
+                let start =
+                    self.cur_ws().floats.iter().find(|f| f.pane == pane).map_or_else(Rect::default, |f| f.frame);
                 self.float_drag = Some(FloatDrag { pane, grip, from: (col, row), start });
                 Outcome::Redraw
             }

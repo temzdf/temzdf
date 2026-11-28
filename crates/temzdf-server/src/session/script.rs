@@ -653,7 +653,7 @@ impl Session {
             .into_iter()
             .map(|p| ("PaneClosePre".to_owned(), vec![ScriptValue::Num(p as f64)]))
             .collect();
-        self.request_op(pre, Deferred::CloseTab(self.tabs[i].id))
+        self.request_op(pre, Deferred::CloseTab(self.cur_ws().tabs[i].id))
     }
 
     fn run_deferred(&mut self, op: Deferred) -> Outcome {
@@ -661,7 +661,7 @@ impl Session {
             Deferred::ClosePane(id) if self.panes.contains_key(&id) => self.close(id),
             Deferred::ClosePane(_) => Outcome::None,
             Deferred::CloseTab(id) => match self.tab_index(id) {
-                Some(i) if self.tabs.len() > 1 => self.remove_tab(i),
+                Some(i) if self.cur_ws().tabs.len() > 1 => self.remove_tab(i),
                 _ => Outcome::None,
             },
             Deferred::DeleteBuffer(buf) => self.delete_buffer(buf).unwrap_or(Outcome::None),
@@ -1016,8 +1016,8 @@ impl Session {
             // The configuration may have opened tab pages (`newTab`): the
             // first pane goes into the first one without a pane, which it
             // left behind, and the configuration's tab page stays current.
-            let current = self.tab;
-            let empty = (0..self.tabs.len()).find(|&i| !self.layouts().any(|(t, _)| t == i));
+            let current = self.cur_ws().tab;
+            let empty = (0..self.cur_ws().tabs.len()).find(|&i| !self.layouts().any(|(t, _)| t == i));
             if let Some(i) = empty {
                 self.enter_tab(i);
             }
@@ -1538,7 +1538,7 @@ mod tests {
             s.enter_tab(closed);
             s.script_events.clear();
             let _ = s.remove_tab(closed);
-            assert_eq!(s.tab + 1, entered);
+            assert_eq!(s.cur_ws().tab + 1, entered);
             let events: Vec<_> = s.script_events.iter().filter(|(n, _)| n == "TabEntered").collect();
             assert_eq!(events, [&("TabEntered".to_owned(), vec![ScriptValue::Num(entered as f64)])]);
             s.open_tab();

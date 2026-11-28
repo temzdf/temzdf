@@ -113,8 +113,8 @@ fits: a float is a pane that shows a buffer, outside the layout tree.
 ### Model
 
 - A floating pane is a `PaneEntry` like any other (PDF or terminal, any
-  buffer), kept in a stack (`floats: Vec<Float>`, last on top) instead of the
-  layout tree. Pane commands work on it (`showBuffer`, `edit`, `closePane`,
+  buffer), kept in its workspace's stack (`floats: Vec<Float>`, last on top)
+  instead of the layout tree. Pane commands work on it (`showBuffer`, `edit`, `closePane`,
   `resizePane`, `deleteBuffer`).
 - Its place is stored as given: `width`, `height`, `row`, `col`, each either
   cells or a fraction of the screen (`"50%"`), plus an `anchor` (default:
@@ -271,8 +271,9 @@ borders, animations.
 
 With tab pages, a float shows on the tab page it opened on, or on all of
 them, as Vim's popup `tabpage` option (`openFloat(what, { tabpage: -1 })`;
-`floatConfig` changes it). The stack is one for all tab pages (raising a
-float on one raises it everywhere); showing and hiding is per tab page, and
+`floatConfig` changes it). The stack is one for all tab pages of a
+workspace (`doc/design/workspaces.md`; raising a float on one raises it
+everywhere); showing and hiding is per tab page, and
 floats on every tab page follow the current one's. Closing a tab page's
 last tiled pane puts only a float of that tab page in its place: one on
 every tab page would leave the others. `toggleFloating` makes a float on

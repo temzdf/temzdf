@@ -134,7 +134,10 @@ impl Session {
             let placed = self.place_in(i, id, spot).map_err(|e| format!("{e:#}"));
             match placed.and_then(|rect| self.insert_pane(id, rect, doc, false)) {
                 // The pane that tab shows focused when entered.
-                Ok(()) => (self.tabs[i].focus, self.tabs[i].tiled_focus) = (id, id),
+                Ok(()) => {
+                    let tab = &mut self.cur_ws_mut().tabs[i];
+                    (tab.focus, tab.tiled_focus) = (id, id);
+                }
                 Err(e) => self.message(&e),
             }
         }

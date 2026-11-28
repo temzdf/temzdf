@@ -21,6 +21,9 @@ the way, with the reasons.
 - [design/session-server.md](design/session-server.md): the session server
   (tmux-like; terminal, PDF and later web panes), clients, the scene
   protocol, shared documents, the crate layout, tab pages.
+- [design/workspaces.md](design/workspaces.md): workspaces, bundles of tab
+  pages: the model decided so far (one workspace; the core's data
+  structures) and what is still open.
 - [design/scripting.md](design/scripting.md): the scripting and
   configuration design: where scripts run, the execution model, commands,
   modes, hooks, buffers, layout.
