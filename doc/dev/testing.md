@@ -73,9 +73,9 @@ instead of Xvfb (every terminal and the GUI, `-I` too; keys and pointer
 through `crates/wlinput`, screenshots with grim).
 
 Every judged scenario in every terminal and the GUI, summed up:
-`scripts/e2e-all.sh -R -j 8` (about a minute and a half; `-d wayland` for
-sway; `-R` renders the comparisons with release builds, `-j` runs
-scenarios at once); the GUI's `gui-focus`, `gui-ime` (`-I`) and `gui-destroyed`
+`scripts/e2e-all.sh -R` (about a minute and a half; `-d wayland` for
+sway; `-R` renders the comparisons with release builds; runs go at once,
+`-j` of them, half the CPUs by default); the GUI's `gui-focus`, `gui-ime` (`-I`) and `gui-destroyed`
 included, not on macOS. On macOS, read `doc/terminals/macos.md` ("Checking GUI
 terminals on a Mac without a human"): the same scenarios run there,
 best in a VM (`scripts/macos-vm.sh e2e ARGS...`).
@@ -607,11 +607,16 @@ What makes the runs quick, on every display:
 - `-R`: `expect`'s headless renders with release builds
   (`E2E_RENDERER`, `E2E_GUI_RENDERER` of `scripts/e2e.sh`; `-R` builds
   them), about 300 ms each instead of 630 on Linux.
-- `-j N` (Linux): N scenarios at once, each with its own Xvfb (started
+- `-j N` (Linux; default half the CPUs, at most 16): N runs (a
+  scenario in a terminal) at once, each with its own Xvfb (started
   with `-displayfd`, which picks a free display itself: `xvfb-run -a` once
   gave two runs started together the same display, and kitty crashed) or
-  sway. A scenario runs in its terminals
-  one after another, as some use fixed paths (`target/e2e-sync`, ...).
+  sway, the longest last time first (the times of the summary's lines),
+  so that the end does not wait for one alone. A run keeps the files its
+  scenario makes in its own directory, `OUTDIR/files` (`runFiles` in
+  `scripts/e2e/command.ts`: `command` may be a function of it, `prepare`
+  and the helpers' `files` get it), so a scenario runs in every terminal
+  at once; a scenario needs no fixed path under `target/`.
 
 X11, kitty, Ghostty, WezTerm and the GUI (46 runs, 175 checks; 28 hardware
 threads, 2026-10-29): 884 s before; 678 s waiting for the first screen
@@ -619,6 +624,12 @@ threads, 2026-10-29): 884 s before; 678 s waiting for the first screen
 `-j 4`, 88 s with `-j 8`, everything passing (`-j 8` twice more on X11
 and Wayland too). Wayland: 683 s before. With `gui-focus`, `gui-ime` and
 `synctex-reload` added (182 checks): 96 s on X11, 65 s on Wayland (`-R -j 8`).
+Runs (a scenario in a terminal) at once instead of scenarios, the longest
+first (73 runs, 494 checks; 28 hardware threads, 2026-11-29): 160 s
+before, 149 s with `-j 8`, 104 s with `-j 12`, 85 s with `-j 16` (twice),
+93 s with the default (14), everything passing; Wayland 71 s (twice; 125
+s with `-j 8`). Under that load a tile can still come after a pause:
+Ghostty's `viewer` once failed `zoom` on Wayland with `-j 8`.
 
 ## Windows in a VM
 

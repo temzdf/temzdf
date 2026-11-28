@@ -9,10 +9,10 @@
 //   -P PATH   how clients take pixels, passed on (shared, socket)
 //   -o DIR    where the runs go, as DIR/TERM/SCENARIO (default target/e2e-all,
 //             target/e2e-all-DISP with -d)
-//   -j N      run N scenarios at once (default 1). A scenario runs in its
-//             terminals one after another, never two of it at once: some use
-//             fixed paths (target/e2e-sync, target/e2e-reload, ...). Each run
-//             has its own display server. On macOS -j is 1.
+//   -j N      run N runs (a scenario in a terminal) at once, the longest
+//             last time first (default: half the CPUs, at most 16).
+//             Each run has its own display server and keeps the files its
+//             scenario makes in its own directory. On macOS -j is 1.
 //   -R        draw `expect`'s comparisons with the release builds
 //             (target/release/temzdf, temzdf-gui: E2E_RENDERER and
 //             E2E_GUI_RENDERER), much quicker; builds them first
@@ -26,6 +26,7 @@
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { availableParallelism } from "node:os";
 import { parseArgs } from "node:util";
 
 const usage = "usage: scripts/e2e-all.sh [-t TERM]... [-d DISP] [-P PATH] [-o DIR] [-j N] [-R] [SCENARIO...]";
@@ -83,7 +84,7 @@ async function main(argv: string[]): Promise<number> {
       d: { type: "string" },
       P: { type: "string" },
       o: { type: "string" },
-      j: { type: "string", default: "1" },
+      j: { type: "string" },
       R: { type: "boolean" },
       h: { type: "boolean" },
     },
@@ -94,7 +95,11 @@ async function main(argv: string[]): Promise<number> {
   }
   const pass = [...(values.d ? ["-d", values.d] : []), ...(values.P ? ["-P", values.P] : [])];
   const outdir = values.o ?? `target/e2e-all${values.d ? `-${values.d}` : ""}`;
-  let jobs = Number(values.j);
+  // Each run has a display server, a terminal and a temzdf of its own, and
+  // they mostly wait (for a screen to stand still): half the CPUs, at most
+  // 16 (-j 16 passed every time on 28 CPUs, 2026-11-29).
+  let jobs =
+    values.j === undefined ? Math.min(16, Math.max(1, Math.floor(availableParallelism() / 2))) : Number(values.j);
   if (values.R) {
     // Up to date for sure (cargo knows; a second when they are).
     cargo(["build", "-q", "--release", "-p", "temzdf", "-p", "temzdf-gui"]);
@@ -118,9 +123,11 @@ async function main(argv: string[]): Promise<number> {
   let terms = values.t ?? [];
   if (terms.length === 0) terms = inVm ? ["ghostty", "wezterm", "gui"] : ["kitty", "ghostty", "wezterm", "gui"];
 
-  // The scenarios and, for each, the terminals it runs in.
+  // The scenarios and, for each, the terminals it runs in; how long each
+  // run took last time (its line of the summary), for the order below.
   const start = performance.now();
   const inTerms = new Map<string, string[]>();
+  const lastSecs = new Map<string, number>();
   for (const t of terms) {
     if (t === "kitty" && inVm) {
       console.log(`${t}: not in a VM (no OpenGL there)`);
@@ -131,6 +138,8 @@ async function main(argv: string[]): Promise<number> {
       // The GUI runs its own scenarios only (gui*), terminals not those.
       if ((t === "gui") !== s.startsWith("gui")) continue;
       inTerms.set(s, [...(inTerms.get(s) ?? []), t]);
+      const last = / (\d+)s PASS /.exec(readFileSyncOr(path.join(outdir, t, `${s}.line`)))?.[1];
+      if (last !== undefined) lastSecs.set(`${t} ${s}`, Number(last));
       rmSync(path.join(outdir, t, `${s}.line`), { force: true });
       rmSync(path.join(outdir, t, `${s}.counts`), { force: true });
     }
@@ -175,23 +184,27 @@ async function main(argv: string[]): Promise<number> {
     // One at a time: as each ends.
     if (jobs === 1) process.stdout.write(line);
   };
-  const runScenario = async (s: string) => {
-    for (const t of inTerms.get(s) ?? []) await runOne(t, s);
-  };
+  // Each scenario in each terminal is a run of its own (each keeps its
+  // files in its own directory: runFiles), the longest last time first, so
+  // that the end does not wait for one alone; runs not timed yet keep their
+  // order, after those.
+  const runs = order.flatMap((s) => (inTerms.get(s) ?? []).map((t) => ({ t, s })));
+  const secsOf = (r: { t: string; s: string }) => lastSecs.get(`${r.t} ${r.s}`) ?? -1;
+  if (jobs > 1) runs.sort((a, b) => secsOf(b) - secsOf(a));
 
-  const later: string[] = [];
+  const later: { t: string; s: string }[] = [];
   const running = new Set<Promise<void>>();
-  for (const s of order) {
-    if (jobs > 1 && alone.includes(s)) {
-      later.push(s);
+  for (const r of runs) {
+    if (jobs > 1 && alone.includes(r.s)) {
+      later.push(r);
       continue;
     }
     if (running.size >= jobs) await Promise.race(running);
-    const p = runScenario(s).finally(() => running.delete(p));
+    const p = runOne(r.t, r.s).finally(() => running.delete(p));
     running.add(p);
   }
   await Promise.all(running);
-  for (const s of later) await runScenario(s);
+  for (const r of later) await runOne(r.t, r.s);
 
   // The summary (with -j, the lines too), in the order of terminals and
   // scenarios.
