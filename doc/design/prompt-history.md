@@ -3,17 +3,18 @@
 The prompts' line history: the lines run in the Vim mode's `:`, `/` and
 `?`, `<C-b>:` and the commands finder's `edit`, brought back with
 `<Up>`/`<Down>` and `<C-p>`/`<C-n>`. Decided with the user on 2026-11-28;
-**(user)** marks the user's decisions. Built in stage 1
-(`crates/temzdf-script/runtime/history.ts`, the module `temzdf/history`);
-stage 2 is in `todo.md`.
+**(user)** marks the user's decisions. Built in two stages
+(`crates/temzdf-script/runtime/history.ts`, the module `temzdf/history`):
+stage 1 in the script host's memory, stage 2 kept in the scripts' storage
+(`doc/design/storage.md`).
 
 ## Stage 1: in the script host's memory
 
 - The history is **a script module** (`temzdf/history`), kept in the
-  script host's memory only **(user)**: reloading the configuration or
-  restarting the script host starts it empty. Vim loses its history too
-  when it is killed or crashes before writing viminfo; keeping it in the
-  scripts kept the server unchanged, and stage 2 makes it last.
+  script host's memory **(user)**: in stage 1 reloading the configuration
+  or restarting the script host started it empty (Vim loses its history
+  too when it is killed or crashes before writing viminfo); keeping it in
+  the scripts kept the server unchanged, and stage 2 makes it last.
 - Lines are kept **by namespace**, which every call names **(user)**:
   `cmdline` (`:`, `<C-b>:`, the finder's `edit`) and `search` (`/` and
   `?` together, as Vim's search history). The namespace of a prompt is its
@@ -77,12 +78,50 @@ How it is built (not decided with the user):
 - Stage 1 leaves out `q:`/`q/`, the history as completion candidates and
   the searches outside the Vim mode (`runtime/lib/search.ts`).
 
-## Stage 2: kept by the server
+## Stage 2: kept in the scripts' storage
 
-Not built (`todo.md`). The server keeps a store by namespace, as a
-browser's `storage.session` and `storage.local` **(user)**: the module
-writes to it as the history changes and reads it when the script host
-starts, so the history lasts across configuration reloads; the server
-writes it to a file under `state_dir()` to keep it across sessions. A
-store as browsers have suits JavaScript, and writing as it changes is more
-certain than asking the script host for its state before it stops.
+Decided with the user on 2026-11-28, with the storage itself
+(`temzdf/storage`, `doc/design/storage.md`): browsers' `storage.session`
+and `storage.local`, the history its first user.
+
+- **Where** **(user)**: `history.options.storage` (the fallback, `"local"`
+  by default) and `history.options.namespaces[ns].storage` choose, by
+  namespace:
+  - `"local"`: on disk (`storage.local`), shared by every session and
+    kept across sessions;
+  - `"session"`: across configuration reloads, not on disk
+    (`storage.session`);
+  - `"none"`: in the script host's memory only, as in stage 1.
+- **What** **(user)**: the storage namespace `builtin-history`, a key per
+  history namespace (`cmdline`, `search`), its value the lines, the newest
+  first.
+- **Read, merge, write** **(user)**: `add` changes the lines in memory
+  first, as in stage 1, so that `<Up>` has the line at once. Then,
+  asynchronously, it reads the stored lines (other sessions may have added
+  some), adds the line to them alike (to the front, the same line removed,
+  cut at `maxCount`), writes them back and takes the result as the lines
+  in memory. A session's reads and writes go one after another (a chain
+  of Promises).
+- **`history.enable()` reads the stored lines** **(user)**; until they
+  are in, the history works from memory alone, and the lines added
+  meanwhile stay the newest when they come.
+- **`set(ns, lines)`** writes the lines to the storage as they are, not
+  tidied **(user)**.
+- **Failures** (a namespace beyond the storage's limit, a file that
+  cannot be written) never stop the history: a message says so once
+  **(user)**.
+
+How it is built (not decided with the user):
+
+- The steps run in dispatched tasks (one waiting for each), so the
+  session's tests wait for them; the storage's own calls are dispatched
+  as well (`doc/design/storage.md`).
+- A step's result replaces the lines in memory only when no other step
+  is queued after it: a later one had lines added that the earlier result
+  lacks, and its own result has them.
+- `enable()` schedules the read (`schedule`), so that it runs once the
+  configuration has run and `history.options` set there count: the areas
+  no namespace uses are not read. Nothing is dispatched while the
+  configuration loads.
+- Lines added before the stored ones come in are kept in front of them;
+  the merge is not written back (each `add` writes its own line).

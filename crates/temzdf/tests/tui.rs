@@ -3090,3 +3090,46 @@ mod shots {
         assert!(failed.is_empty(), "scenes not rendered: {failed:?}");
     }
 }
+
+#[test]
+fn the_prompt_history_is_kept_on_disk_for_the_next_session() {
+    use std::os::unix::fs::PermissionsExt;
+    let env = Env::new("history-disk");
+    env.config("config.js", "import { command } from \"temzdf/command\";\ncommand.add(\"Noop\", () => {});\n");
+    let mut t = Term::spawn(&[BIN, "-s", "h1"], &env.options());
+    t.wait_for("the prompt", prompt);
+    t.keys(&["C-b", ":"]);
+    t.type_text("Noop one\n");
+    let file = env.path("state/temzdf/storage/builtin-history.json");
+    // Pretty.
+    wait_file(&file, "{\n  \"cmdline\": [\n    \"Noop one\"\n  ]\n}\n");
+    assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+    env.run(&["kill-session", "h1"]);
+    drop(t);
+    // The next session has it on <Up>.
+    let mut t = Term::spawn(&[BIN, "-s", "h2"], &env.options());
+    t.wait_for("the prompt", prompt);
+    t.keys(&["C-b", ":"]);
+    t.key("Up");
+    t.wait_text("Noop one");
+    t.key("Esc");
+    env.run(&["kill-session", "h2"]);
+}
+
+#[test]
+fn clean_keeps_the_prompt_history_off_the_disk() {
+    let env = Env::new("history-clean");
+    let mut t = Term::spawn(&[BIN, "--clean", "-s", "c"], &env.options());
+    t.wait_for("the prompt", prompt);
+    t.keys(&["C-b", ":"]);
+    // No such command: an error, but the line is kept all the same.
+    t.type_text("NoSuchCommand\n");
+    let get = "(await import(\"temzdf/storage\")).default.local.namespace(\"builtin-history\").get()";
+    let deadline = std::time::Instant::now() + tuitest::TIMEOUT;
+    while !env.query("c", get).contains("NoSuchCommand") {
+        assert!(std::time::Instant::now() < deadline, "the line never reached storage.local");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(!env.path("state/temzdf/storage").exists(), "nothing on disk");
+    env.run(&["kill-session", "c"]);
+}

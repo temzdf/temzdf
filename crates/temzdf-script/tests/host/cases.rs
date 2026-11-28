@@ -137,7 +137,7 @@ fn base() -> u32 {
             match s.recv() {
                 FromHost::Request { req, op, .. } => {
                     let f = match op {
-                        HostOp::On { func, .. } | HostOp::Map { func, .. } => Some(func),
+                        HostOp::On { func, .. } | HostOp::Map { func, .. } | HostOp::Schedule { func } => Some(func),
                         _ => None,
                     };
                     most = most.max(f);
@@ -179,7 +179,9 @@ fn describe(token: Token, op: &HostOp) -> String {
                 .collect();
             format!("{t} {name}({})", args.join(","))
         }
-        HostOp::On { func, .. } | HostOp::Map { func, .. } if *func < base() => String::new(),
+        HostOp::On { func, .. } | HostOp::Map { func, .. } | HostOp::Schedule { func } if *func < base() => {
+            String::new()
+        }
         HostOp::On { event, func, nested } => format!("{t} on {event} f{} nested={nested}", func - base()),
         HostOp::Map { modes, keys, func: f, .. } => {
             format!("{t} map {} {keys} f{}", modes.join(","), f - base())

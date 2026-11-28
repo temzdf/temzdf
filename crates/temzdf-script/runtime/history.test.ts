@@ -1,10 +1,11 @@
 // The prompts' history (runtime/history.ts): the API (add, list, set,
-// maxCount) and the keys in the Vim mode's command line, <C-b>: and the
+// maxCount), what it keeps in temzdf/storage, and the keys in the Vim mode's command line, <C-b>: and the
 // search (`temzdf test`, doc/dev/testing.md).
 import { isPrompt } from "temzdf";
 import { command } from "temzdf/command";
 import * as completion from "temzdf/ff/completion";
 import history from "temzdf/history";
+import storage from "temzdf/storage";
 import { module, test } from "temzdf/test";
 import type { TestContext } from "temzdf/test";
 
@@ -232,4 +233,71 @@ test("<C-n> in : or / without a history does not start a completion", async (ass
   await keys(t, "/o<C-n>");
   assert.false(t.run(() => completion.active()));
   await keys(t, "<Esc>");
+});
+
+// ------------------------------------------------------- the storage
+
+const stored = {
+  local: storage.local.namespace("builtin-history"),
+  session: storage.session.namespace("builtin-history"),
+};
+
+/** history.options.storage (and namespace t's) set for the test. */
+function storageFor(t: TestContext, where: "local" | "session" | "none", ns?: "none" | "session"): void {
+  t.run(() => {
+    history.options.storage = where;
+    if (ns !== undefined) history.options.namespaces.t = { storage: ns };
+  });
+  t.after(() =>
+    t.run(() => {
+      history.options.storage = "local";
+      delete history.options.namespaces.t;
+    }),
+  );
+}
+
+test("the lines added go to storage.local (namespace builtin-history)", async (assert, t) => {
+  await ran(t, ["Hist one", "Hist two"]);
+  assert.deepEqual(await stored.local.get("cmdline"), { cmdline: ["Hist two", "Hist one"] });
+  t.run(() => history.add("t", "x"));
+  await t.settle();
+  assert.deepEqual((await stored.local.get("t")).t, ["x"]);
+});
+
+test('storage "session" keeps them in storage.session, "none" nowhere', async (assert, t) => {
+  await stored.session.remove("t");
+  storageFor(t, "session");
+  t.run(() => history.add("t", "s"));
+  await t.settle();
+  assert.deepEqual(await stored.session.get("t"), { t: ["s"] });
+  assert.deepEqual((await stored.local.get("t")).t, [], "not local (emptied before the test)");
+  storageFor(t, "session", "none");
+  t.run(() => history.add("t", "n"));
+  await t.settle();
+  assert.deepEqual(await stored.session.get("t"), { t: ["s"] }, "the namespace's own: none");
+  assert.deepEqual(list(t, "t"), ["n", "s"], "in memory still");
+});
+
+test("an add reads the stored lines first: those of other sessions come in", async (assert, t) => {
+  await t.settle();
+  // As another session would have written them.
+  await stored.local.set({ t: ["other", "older"] });
+  t.run(() => history.add("t", "mine"));
+  assert.deepEqual(list(t, "t"), ["mine"], "at once: memory alone");
+  await t.settle();
+  assert.deepEqual(list(t, "t"), ["mine", "other", "older"]);
+  assert.deepEqual((await stored.local.get("t")).t, ["mine", "other", "older"]);
+});
+
+test("enable reads the stored lines; those added meanwhile stay the newest", async (assert, t) => {
+  t.run(() => history.set("t", ["both", "new"]));
+  await t.settle();
+  // Written by another session since.
+  await stored.local.set({ t: ["stored", "both"] });
+  t.run(() => {
+    history.disable();
+    history.enable();
+  });
+  await t.settle();
+  assert.deepEqual(list(t, "t"), ["both", "new", "stored"]);
 });

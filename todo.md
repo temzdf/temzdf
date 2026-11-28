@@ -47,14 +47,9 @@ server on one `Session`). Next and open:
 - [ ] Prompts (input panes were replaced by text panes on 2026-11-07:
   `openPrompt`, the Vim mode's command line on it): choosing how the
   search's prompt shows (the user: a configuration's own action opening
-  it, mapped). The history is built in memory (stage 1, 2026-11-28,
-  `temzdf/history`, `doc/design/prompt-history.md`).
-- [ ] Prompt history, stage 2 (`doc/design/prompt-history.md`, the user,
-  2026-11-28): the server keeps a store by namespace, as a browser's
-  `storage.session` / `storage.local`; `temzdf/history` writes to it
-  whenever the history changes and the script host reads it when it
-  starts, so the history lasts across configuration reloads; the server
-  writes it to a file under `state_dir()` to keep it across sessions.
+  it, mapped). The history is built (2026-11-28, `temzdf/history`,
+  `doc/design/prompt-history.md`): stage 1 in memory, stage 2 kept in
+  `temzdf/storage` (`doc/design/storage.md`), on disk by default.
 - [ ] A log level (or verbosity) for temzdf's logs: today some lines are
   there for scripts/e2e.sh (`complete frame written`, `incomplete frame
   shown`, geometry) and others only with variables (`TEMZDF_TIMING`); the

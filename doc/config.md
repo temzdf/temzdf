@@ -772,8 +772,9 @@ mode maps readline's keys (`<C-a>`, `<C-e>`, `<C-w>`, `<C-u>`, `<C-k>`,
 ### Prompt history
 
 `temzdf/history` keeps the lines run in prompts, by namespace, in the
-script host's memory (reloading the configuration or restarting the
-script host empties it; `doc/design/prompt-history.md`). The shipped
+script host's memory and in the scripts' storage ("Storage" above), so
+that they last across configuration reloads and sessions
+(`doc/design/prompt-history.md`). The shipped
 prompts use their `promptType` as the namespace: `cmdline` (the Vim
 mode's `:`, `<C-b>:`, the commands finder's `edit`) and `search` (the Vim
 mode's `/` and `?`). Each prompt adds its line when it runs it (`<CR>`);
@@ -790,11 +791,24 @@ a line cancelled with `<Esc>` is not kept, nor one a script runs with
   until the next `add`. `history.set(ns, [])` empties it.
 - `history.options.maxCount` (1000): how many lines a namespace keeps;
   `history.options.namespaces[ns] = { maxCount }` sets a namespace's own.
+- `history.options.storage` (`"local"`): where the lines are kept besides
+  memory, `history.options.namespaces[ns].storage` a namespace's own:
+  `"local"` on disk (`storage.local`, namespace `builtin-history`, a key
+  per history namespace), shared by every session and kept across
+  sessions; `"session"` across configuration reloads, not on disk;
+  `"none"` in memory only (reloading the configuration empties it).
+
+Each `add` puts the line in memory at once, then reads the stored lines
+(other sessions may have added some), adds the line to them, writes them
+back and takes them as the lines; `set` writes its lines as they are.
+`history.enable()` reads the stored lines in (the lines added before they
+came stay the newest). A failure to keep them (a namespace beyond the
+storage's limit) is said once and stops nothing.
 
 ```ts
 import history from "temzdf/history";
 history.options.maxCount = 200;
-history.options.namespaces.search = { maxCount: 50 };
+history.options.namespaces.search = { maxCount: 50, storage: "session" };
 ```
 
 The keys (namespace `builtin-history`, in the modes `vim/cmdline` and

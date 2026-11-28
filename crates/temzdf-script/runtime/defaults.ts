@@ -42,7 +42,7 @@ cmdlineCompletion.enable();
 // the finder's prompt.
 finderCommand.enable();
 finderKeys.enable();
-// The prompts' history (in memory): the lines run in :, <C-b>: (cmdline)
-// and / ? (search), brought back with <Up>/<Down> (those starting as the
-// line) and <C-p>/<C-n> (all) while no completion runs.
+// The prompts' history (kept in storage.local): the lines run in :,
+// <C-b>: (cmdline) and / ? (search), brought back with <Up>/<Down> (those
+// starting as the line) and <C-p>/<C-n> (all) while no completion runs.
 history.enable();

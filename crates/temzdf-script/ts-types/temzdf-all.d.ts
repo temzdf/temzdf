@@ -1225,28 +1225,40 @@ export {
 }
 
 declare module "temzdf/history" {
+/** Where a namespace's lines are kept besides the script host's memory:
+ * `"local"` in `storage.local` (on disk, shared by every session),
+ * `"session"` in `storage.session` (across configuration reloads, not on
+ * disk), `"none"` nowhere (gone with the script host). */
+export type HistoryStorage = "local" | "session" | "none";
 /** Settings of the history (history.options in a configuration). */
 export const options: {
 	/** How many lines a namespace keeps (the oldest go first), when
 	 * `namespaces[ns].maxCount` does not say. */
 	maxCount: number;
+	/** Where the lines are kept, when `namespaces[ns].storage` does not
+	 * say. */
+	storage: HistoryStorage;
 	/** Settings by namespace. */
 	namespaces: Record<string, {
 		maxCount?: number;
+		storage?: HistoryStorage;
 	}>;
 };
 /** Add `line` as the newest of `ns`: an empty or blank line is not
  * kept, the same line already there moves to the front, the oldest beyond
- * the namespace's maxCount go. */
+ * the namespace's maxCount go. In memory at once; then the stored lines
+ * are read, the line added to them alike and written back, and the
+ * result is the namespace's lines. */
 export function add(ns: string, line: string): void;
 /** The lines of `ns`, the newest first (a copy). */
 export function list(ns: string): string[];
 /** Replace the lines of `ns` with `lines` (the newest first) as they are:
  * empty lines, repeats and more than maxCount stay (maxCount applies at
- * the next add). */
+ * the next add). Written to the storage as they are too. */
 export function set(ns: string, lines: readonly string[]): void;
 /** The prompts' history (doc/config.md, "Prompt history"): add, list and
- * set by namespace, options, and the keys (namespace builtin-history). */
+ * set by namespace, options, and the keys (namespace builtin-history).
+ * enable() also reads the stored lines. */
 const history: {
 	enable: () => void;
 	disable: () => void;
@@ -1258,9 +1270,13 @@ const history: {
 		/** How many lines a namespace keeps (the oldest go first), when
 		 * `namespaces[ns].maxCount` does not say. */
 		maxCount: number;
+		/** Where the lines are kept, when `namespaces[ns].storage` does not
+		 * say. */
+		storage: HistoryStorage;
 		/** Settings by namespace. */
 		namespaces: Record<string, {
 			maxCount?: number;
+			storage?: HistoryStorage;
 		}>;
 	};
 };

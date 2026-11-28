@@ -797,3 +797,18 @@ fn storage_session_outlives_a_reload_and_local_goes_to_its_file() {
     })()"#;
     assert_eq!(eval(&mut s, &rx, get), Ok(Some(r#"[{"a":[1,null]},{"b":"local"}]"#.into())));
 }
+
+#[test]
+#[cfg_attr(miri, ignore = "the script host (WebAssembly), the file system")]
+fn the_prompt_history_comes_back_after_a_reload() {
+    let dir = TempDir::new("history-reload");
+    let (mut s, rx) = config_session(&dir.0, "text\n", None).unwrap();
+    s.storage.state = Some(dir.0.join("state"));
+    type_keys(&mut s, &rx, ":set nonumber<CR>", None).unwrap();
+    let file = dir.0.join("state/storage/builtin-history.json");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "{\n  \"cmdline\": [\n    \"set nonumber\"\n  ]\n}\n");
+    s.run_command("reload-config", &[], Instant::now()).unwrap();
+    settle(&mut s, &rx, true, None);
+    let list = r#"(await import("temzdf/history")).default.list("cmdline")"#;
+    assert_eq!(eval(&mut s, &rx, list), Ok(Some(r#"["set nonumber"]"#.into())));
+}
