@@ -13,12 +13,23 @@ use temzdf_webview::cdp::Send as _;
 use temzdf_webview::{Browser, Frame, Incoming, Out, Page, Scroll};
 use termpix_core::input::{CoordUnit, Modifiers, MouseButton, MouseEvent, MouseEventKind};
 
-/// Chromium on PATH, as `:browser` looks for it.
+/// A Chromium-based browser, as `:browser` looks for one: on PATH, then
+/// (on Windows) where Edge and Chrome install.
 fn chromium() -> Option<std::path::PathBuf> {
-    let path = std::env::var_os("PATH")?;
-    ["chromium", "chromium-browser", "google-chrome-stable", "google-chrome"]
+    let names = ["chromium", "chromium-browser", "google-chrome-stable", "google-chrome", "msedge", "chrome"];
+    let ext = if cfg!(windows) { ".exe" } else { "" };
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let on_path = names
         .iter()
-        .find_map(|name| std::env::split_paths(&path).map(|d| d.join(name)).find(|p| p.is_file()))
+        .find_map(|n| std::env::split_paths(&path).map(|d| d.join(format!("{n}{ext}"))).find(|p| p.is_file()));
+    let installed = [
+        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+        r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+    ];
+    on_path.or_else(|| {
+        cfg!(windows).then(|| installed.iter().map(std::path::PathBuf::from).find(|p| p.is_file())).flatten()
+    })
 }
 
 const FIRST: &str = r#"<!doctype html><title>First</title>
@@ -128,7 +139,7 @@ impl Driver {
 #[test]
 fn a_page_in_chromium_shows_scrolls_copies_follows_links_and_zooms() {
     let Some(exe) = chromium() else {
-        eprintln!("skipped: no Chromium on PATH (chromium, chromium-browser, google-chrome-stable, google-chrome)");
+        eprintln!("skipped: no Chromium-based browser found");
         return;
     };
     let url = serve();

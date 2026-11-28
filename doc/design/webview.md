@@ -18,7 +18,9 @@ is in `todo.md` ("Deferred").
 - **The user's own Chromium-based browser** **(user)**: temzdf neither
   bundles nor downloads one. The script side looks for it on `PATH`
   (`chromium`, `chromium-browser`, `google-chrome-stable`, `google-chrome`,
-  through `temzdf/process`'s `exepath`) and hands the path to the server:
+  `msedge`, `chrome`, through `temzdf/process`'s `exepath`; on Windows
+  then where Edge and Chrome install, as they are not on `PATH`) and hands
+  the path to the server:
   which browser is a policy, kept in the scripts. Choosing it in the
   configuration is for later.
 - **A thin synchronous client of our own** **(user)**
@@ -33,12 +35,13 @@ is in `todo.md` ("Deferred").
   (JSON, each message ended by NUL). A debugging port listens on
   127.0.0.1 without authentication, so any local user could take the
   browser over (its cookies, `file://`); the pipe is the parent's alone,
-  and needs no WebSocket crate. Setting up fds 3 and 4 takes `pre_exec`
-  (unsafe, async-signal-safe calls only). **Unix only for now** **(user)**:
-  on Windows Chromium wants them as CRT descriptors 3 and 4, passed through
-  `STARTUPINFO.lpReserved2` (as libuv does for Puppeteer and Playwright),
-  which `std::process` cannot do; until that is written, opening a page
-  fails there with a message.
+  and needs no WebSocket crate. On Unix the pipes become fds 3 and 4 in
+  `pre_exec` (unsafe, async-signal-safe calls only). On Windows (added on
+  the user's request the same day) Chromium takes them as the C runtime's
+  descriptors 3 and 4, which a parent passes in `STARTUPINFOW.lpReserved2`
+  (a count, a flag byte each, a handle each: what libuv does for Puppeteer
+  and Playwright), so it is started with a `CreateProcessW` of our own,
+  the pipes' child ends inheritable only until it returns.
 - **One browser per session** **(user)**, started by the first page,
   ended with the last: a page is a target (a tab) attached in flat mode,
   its messages told apart by `sessionId`. A temporary profile

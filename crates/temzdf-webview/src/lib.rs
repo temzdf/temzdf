@@ -2,7 +2,7 @@
 //! of the user's, driven over the DevTools protocol through a pipe
 //! ([`browser`], [`cdp`]), one target per page ([`page`]), its frames a
 //! screencast of PNGs decoded on the reading thread. A prototype: no
-//! keyboard input, no new windows, Unix only. Panes produce scenes; this
+//! keyboard input, no new windows. Panes produce scenes; this
 //! crate knows nothing of terminals.
 
 pub mod browser;

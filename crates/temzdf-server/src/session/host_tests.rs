@@ -813,17 +813,26 @@ fn the_prompt_history_comes_back_after_a_reload() {
     assert_eq!(eval(&mut s, &rx, list), Ok(Some(r#"["set nonumber"]"#.into())));
 }
 
-/// A Chromium-based browser on PATH, as `:browser` looks for one.
-#[cfg(unix)]
-fn chromium_on_path() -> bool {
-    let Some(path) = std::env::var_os("PATH") else { return false };
-    ["chromium", "chromium-browser", "google-chrome-stable", "google-chrome"]
+/// A Chromium-based browser, as `:browser` looks for one: on PATH, then
+/// (on Windows) where Edge and Chrome install.
+fn browser_found() -> Option<std::path::PathBuf> {
+    let names = ["chromium", "chromium-browser", "google-chrome-stable", "google-chrome", "msedge", "chrome"];
+    let ext = if cfg!(windows) { ".exe" } else { "" };
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let on_path = names
         .iter()
-        .any(|n| std::env::split_paths(&path).any(|d| d.join(n).is_file()))
+        .find_map(|n| std::env::split_paths(&path).map(|d| d.join(format!("{n}{ext}"))).find(|p| p.is_file()));
+    let installed = [
+        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+        r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+    ];
+    on_path.or_else(|| {
+        cfg!(windows).then(|| installed.iter().map(std::path::PathBuf::from).find(|p| p.is_file())).flatten()
+    })
 }
 
 /// Serve `pages` (path, HTML) from 127.0.0.1 until the test ends.
-#[cfg(unix)]
 fn serve_pages(pages: &'static [(&'static str, &'static str)]) -> String {
     use std::io::{Read, Write};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -847,11 +856,10 @@ fn serve_pages(pages: &'static [(&'static str, &'static str)]) -> String {
 }
 
 #[test]
-#[cfg(unix)]
 #[cfg_attr(miri, ignore = "a browser process")]
 fn browser_opens_a_web_page_in_the_pane_and_it_scrolls_zooms_and_follows_links() {
-    if !chromium_on_path() {
-        eprintln!("skipped: no Chromium-based browser on PATH");
+    if browser_found().is_none() {
+        eprintln!("skipped: no Chromium-based browser found");
         return;
     }
     const PAGES: &[(&str, &str)] = &[

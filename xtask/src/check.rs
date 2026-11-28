@@ -46,6 +46,7 @@ pub(crate) const WINDOWS_CRATES: &[&str] = &[
     "temzdf-texteditor",
     "temzdf-tty",
     "temzdf-watchfs",
+    "temzdf-webview",
     "temzdf-testhelper",
     "termpix",
     "termpix-core",

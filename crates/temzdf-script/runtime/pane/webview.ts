@@ -1,6 +1,7 @@
 // Web pages (namespace builtin-pane-webview, doc/design/webview.md; a
 // prototype): `:browser URL` opens an http(s) page in the focused pane,
-// drawn by a Chromium-based browser found on PATH; the mode `webview`
+// drawn by a Chromium-based browser found on PATH (on Windows also where
+// Edge and Chrome install); the mode `webview`
 // scrolls it, zooms it (by webview.options.zoomLevels), goes back and
 // forward, and copies the selection. The mouse goes to the page. Defined
 // when enabled: `import webview from "temzdf/pane/webview";
@@ -8,13 +9,34 @@
 import { action, waitResolved } from "temzdf";
 import type { MapContext } from "temzdf";
 import { keyset } from "temzdf/keyset";
+import { exists } from "temzdf/fs";
+import { SEPARATOR } from "temzdf/path";
 import { exepath } from "temzdf/process";
 import { prefix } from "../lib/prefix";
 
 const M = "webview";
 
 /** The browsers looked for on PATH, in order. */
-const BROWSERS = ["chromium", "chromium-browser", "google-chrome-stable", "google-chrome"];
+const BROWSERS = ["chromium", "chromium-browser", "google-chrome-stable", "google-chrome", "msedge", "chrome"];
+
+/** Where Windows installs Edge and Chrome (not on PATH), looked at after it. */
+const WINDOWS_BROWSERS = [
+  "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+  "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe",
+  "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+];
+
+/** The first browser found: on PATH, then (on Windows) where it installs them. */
+async function findBrowser(): Promise<string | undefined> {
+  for (const name of BROWSERS) {
+    const exe = await exepath(name);
+    if (exe !== undefined) return exe;
+  }
+  if (SEPARATOR === "\\") {
+    for (const path of WINDOWS_BROWSERS) if (await exists(path, { isFile: true })) return path;
+  }
+  return undefined;
+}
 
 /** Settings (webview.options in a configuration). */
 export const options: {
@@ -39,13 +61,9 @@ function browser(url: string): void {
   if (!/^https?:\/\//.test(url)) throw new Error(`browser: only http:// and https:// URLs: ${url}`);
   const pane = action.focusedPane();
   waitResolved(async (ctx) => {
-    let exe: string | undefined;
-    for (const name of BROWSERS) {
-      exe = await exepath(name);
-      if (exe !== undefined) break;
-    }
+    const exe = await findBrowser();
     if (exe === undefined) {
-      ctx.action.message(`browser: no Chromium-based browser on PATH (${BROWSERS.join(", ")})`, { error: true });
+      ctx.action.message(`browser: no Chromium-based browser found (${BROWSERS.join(", ")} on PATH)`, { error: true });
       return;
     }
     try {
