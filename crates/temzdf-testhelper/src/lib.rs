@@ -43,9 +43,17 @@ use std::time::Duration;
 /// for a package's tests only as dependencies of its integration tests, so
 /// unit tests build it themselves; the lock on the target directory is free
 /// while tests run.)
+///
+/// `TEMZDF_TESTHELPER`, when set, names one built already: cargo-nextest
+/// runs each test in a process of its own, and a hundred `cargo build`s at
+/// once wait for each other on that lock (`cargo xtask check` builds it
+/// first and sets the variable).
 pub fn path() -> &'static str {
     static PATH: OnceLock<String> = OnceLock::new();
     PATH.get_or_init(|| {
+        if let Some(built) = std::env::var("TEMZDF_TESTHELPER").ok().filter(|p| !p.is_empty()) {
+            return built;
+        }
         let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
         let mut build = std::process::Command::new(cargo);
         build
