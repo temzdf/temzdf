@@ -1169,6 +1169,30 @@ fn floats_open_hide_and_embed() {
 
 #[test]
 #[cfg_attr(miri, ignore = "Miri cannot open a pty")]
+fn terminal_starts_a_shell_in_place_of_what_a_pane_shows() {
+    let (mut s, rx) = terminal_session(&helper(&["print", "tiled\\n", "sleep", "30000"]));
+    wait_text(&mut s, &rx, |r| r[0] == "tiled");
+    let a = s.focus;
+    cmd(&mut s, "split", &[]).unwrap();
+    let b = s.focus;
+    let old = s.pane_buffer(a).unwrap();
+    let opts = ScriptValue::map([("pane", ScriptValue::Num(a as f64))]);
+    let (pane, _) = s.run_command("terminal", &[opts], Instant::now()).unwrap();
+    assert_eq!(pane, ScriptValue::Num(a as f64), "returns the pane");
+    assert_eq!(s.pane_count(), 2, "no pane split off");
+    assert_eq!(s.focus, b, "the focus stays");
+    let new = s.pane_buffer(a).unwrap();
+    assert_ne!(new, old, "a new buffer");
+    assert!(s.terms.contains_key(&new), "a terminal");
+    assert!(s.terms.contains_key(&old) && !s.shown(old), "the old one stays, hidden");
+    let terms = s.terms.len();
+    let none = ScriptValue::map([("pane", ScriptValue::Num(999.0))]);
+    assert!(s.run_command("terminal", &[none], Instant::now()).is_err(), "no such pane");
+    assert_eq!(s.terms.len(), terms, "nothing started");
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Miri cannot open a pty")]
 fn no_image_lies_under_text_drawn_over_it() {
     // WezTerm draws images over text whatever their z: text over images
     // (messages, a float's title) needs the images cut out below it.

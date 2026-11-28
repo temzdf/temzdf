@@ -510,6 +510,16 @@ export function exCommands(add: Define["command"]): void {
   add("new", (c) => splitPane(false, action.newBuffer(), bangArg(c.args)[1]));
   add("vnew", (c) => splitPane(true, action.newBuffer(), bangArg(c.args)[1]), { shortName: "vne" });
   add("enew", () => action.showBuffer(action.newBuffer(), action.focusedPane()), { shortName: "ene" });
+  // :terminal: a shell in the focused pane, instead of what it shows (Vim's
+  // ++curwin); no command or options yet.
+  add(
+    "terminal",
+    (c) => {
+      if (bangArg(c.args)[1] !== "") throw new Error("E488: Trailing characters");
+      action.terminal();
+    },
+    { shortName: "ter" },
+  );
   add(
     "close",
     () => {

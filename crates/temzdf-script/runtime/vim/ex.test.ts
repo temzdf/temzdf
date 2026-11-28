@@ -104,3 +104,24 @@ test("Ex commands split, switch and close panes, buffers and tab pages", async (
   assert.equal(a.tabs().length, 1);
   assert.ok((await ex(t, "tabc")).some((e) => e.includes("E784")));
 });
+
+test(":terminal starts a shell in the focused pane, the buffer it showed hidden", async (assert, t) => {
+  const a = t.action;
+  const first = a.text.info();
+  const pane = a.focusedPane()!;
+  const before = new Set(a.buffers({ all: true }).map((b) => b.id));
+  t.after(() => t.run(() => restore(t, first.buffer, first.attrs, before)));
+  assert.ok(
+    (await ex(t, "ter x")).some((e) => e.includes("E488")),
+    "no arguments yet",
+  );
+  assert.equal(a.panes().find((p) => p.id === pane)?.kind, "edit", "nothing started");
+  const count = paneCount(t);
+  assert.deepEqual(await ex(t, "terminal"), []);
+  assert.equal(paneCount(t), count, "no pane split off");
+  const now = a.panes().find((p) => p.focused)!;
+  assert.equal(now.id, pane, "the same pane");
+  assert.equal(now.kind, "terminal");
+  const old = a.buffers({ all: true }).find((b) => b.id === first.buffer);
+  assert.deepEqual(old?.panes, [], "the buffer it showed stays, hidden");
+});

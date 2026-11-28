@@ -464,7 +464,8 @@ with the plan.
   pane and buffer along (`remain-on-exit` keeps the pane); a terminal shown
   nowhere that exits stays as a finished terminal.
 - Commands `buffers()`, `showBuffer(id, pane?)` (`:b`), `edit(path)` (`:e`
-  for a PDF), `deleteBuffer(id)`; events `BufferCreated(id, kind)`,
+  for a PDF), `terminal({ pane? })` (a new shell in place of what a pane
+  shows), `deleteBuffer(id)`; events `BufferCreated(id, kind)`,
   `BufferDeleted(id)`.
 - A terminal's scrollback position is per buffer for now (libghostty keeps
   one viewport). Hidden PDFs drop tiles and display lists but keep their

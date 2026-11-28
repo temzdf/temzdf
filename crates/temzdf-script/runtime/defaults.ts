@@ -29,7 +29,7 @@ buffers.enable();
 vim.enable();
 // After vim: its text-mode keys (<CR> on a link) are tried first.
 markdown.enable();
-// :preview FILE: a PDF or Markdown file in its viewer, split off beside.
+// :preview FILE: a PDF or Markdown file in its viewer, in the focused pane.
 preview.enable();
 // Completion's keys in the modes where text is typed: <C-n>/<C-p> select
 // (starting a completion), <C-y> accepts, <C-e> cancels; <Tab>/<S-Tab> in

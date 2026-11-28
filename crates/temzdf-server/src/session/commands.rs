@@ -464,6 +464,15 @@ impl Session {
                     .map_err(|e| format!("edit: {e:#}"))?;
                 ok(Outcome::Redraw)
             }
+            "terminal" => {
+                let pane = args.first().and_then(|o| o.get("pane")).and_then(ScriptValue::as_num);
+                let pane = pane.map_or(self.focus, |p| p as PaneId);
+                if !self.panes.contains_key(&pane) {
+                    return Err(format!("terminal: no pane {pane}"));
+                }
+                self.open_terminal(&Spawn::default(), Spot::Replace(pane)).map_err(|e| format!("terminal: {e:#}"))?;
+                Ok((ScriptValue::Num(pane as f64), Outcome::Redraw))
+            }
             "delete-buffer" => {
                 let buf = match id(0) {
                     Some(b) => b,

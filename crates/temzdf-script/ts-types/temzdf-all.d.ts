@@ -576,6 +576,8 @@ declare module "temzdf" {
     showBuffer(buffer: number, pane?: number): void;
     /** Open a file in the focused pane, as Vim's :edit: a PDF by its extension, anything else as text */
     edit(path: string): void;
+    /** Start a new shell in a pane (the focused one) instead of what it shows (Vim's :terminal ++curwin); what it showed stays, hidden. Returns the pane */
+    terminal(opts?: { pane?: number }): number;
     /** Delete a buffer (the focused pane's): end its program or close its document, and close its panes; a BufferDeletePre hook may cancel it */
     deleteBuffer(buffer?: number): void;
     /** End the session; a SessionEndPre hook may cancel it (unsaved changes), unless `force` */
@@ -1202,7 +1204,7 @@ interface Keyset {
 }
 /** The viewer FILE opens in, by its extension; undefined for neither. */
 export function previewKind(file: string): "pdf" | "markdown" | undefined;
-/** `:preview FILE`: a PDF or Markdown file in its viewer, split off beside as :vsplit (namespace builtin-preview). */
+/** `:preview FILE`: a PDF or Markdown file in its viewer, in the focused pane as :edit (namespace builtin-preview). */
 const _default: Keyset;
 
 export {

@@ -21,7 +21,7 @@ removing the hooks), `enabled` says which:
 | `temzdf/mode/normal` | `builtin-mode-normal` | the normal mode: panes, tab pages, floating panes, `<C-b>]` put, detach, kill |
 | `temzdf/mode/input` | `builtin-mode-input` | prompts' `input` mode (readline's keys, `<CR>`, `<Esc>`) |
 | `temzdf/buffers` | `builtin-buffers` | hooks: unsaved changes kept, files changed elsewhere read again |
-| `temzdf/preview` | `builtin-preview` | `:preview FILE`: a PDF or Markdown file in its viewer, in a pane split off beside (as `:vsplit`) |
+| `temzdf/preview` | `builtin-preview` | `:preview FILE`: a PDF or Markdown file in its viewer, in the focused pane (as `:edit`) |
 | `temzdf/edit/vim` | `builtin-edit-vim` | text panes edit as Vim does (the default) |
 | `temzdf/edit/notepad` | `builtin-edit-notepad` | text panes edit without modes, as Notepad does (not enabled by default) |
 
@@ -537,7 +537,9 @@ cursor and scroll.
   `exited`, `modified`, `attrs`), but `unlisted` ones (`buffers({ all:
   true })` lists those too); `showBuffer(id, pane?)` shows one in a pane (Vim's `:buffer`);
   `edit(path)` opens a file in the focused pane (`:edit`; a PDF by its
-  extension, anything else as text); `deleteBuffer(id?)`
+  extension, anything else as text); `terminal({ pane? })` starts a new
+  shell in a pane (the focused one) instead of what it shows (`:terminal`);
+  `deleteBuffer(id?)`
   ends a terminal's program or closes a document and closes its panes.
   A Markdown viewer's buffer is its document (kind `markdown`) in either
   mode, and its panes are of kind `markdown` in either mode: switching
@@ -945,7 +947,8 @@ with Vim's patterns (`/ ? n N * #`, hlsearch, incsearch) and Ex commands
 (`:w :q :wq :x :e :s :d :y :noh :set :marks :delm`, `:s///c`, Vim's
 ranges, `|`; for panes, buffers and tab pages, also from `<C-b>:` in any
 pane, `:sp :vs :new :vnew :enew :close :only :bn :bp :b :ls :bd :tabnew
-:tabn :tabp :tabc :tabo :wa :qa :wqa`). `import vim from "temzdf/edit/vim";
+:tabn :tabp :tabc :tabo :wa :qa :wqa`, and `:ter[minal]`: a shell in the
+focused pane, instead of what it shows; no arguments yet). `import vim from "temzdf/edit/vim";
 vim.options.shiftwidth = 2;` changes its settings. Its mappings are in the
 namespace `builtin-edit-vim`; `vim.disable()` takes them away
 (`temzdf/edit/notepad` edits without modes instead).
@@ -1136,7 +1139,7 @@ tables, task lists, strikethrough, autolinks, footnotes, alerts; `$`,
 `$$` and ```` ```math ```` math) in a new pane, or in `pane`. `.md` files
 still open in the text editor; the viewer is opened with the function, or
 with `:preview FILE` (`temzdf/preview`: a `.md`, `.markdown` or `.pdf`
-file in its viewer, split off the focused pane as `:vsplit` does). The
+file in its viewer, in the focused pane as `:edit` does). The
 file is read again when it changes, each pane keeping its place. Two
 modes, per pane, switched in place with `markdown.setMode("text" |
 "graphics", { pane? })` (`markdown.mode()` says which; `o.markdownmode`

@@ -1026,25 +1026,44 @@ impl Session {
         self.terms.get_mut(&buf).map(|t| &mut *t.term)
     }
 
-    /// Start a program in a new terminal pane.
+    /// Start a program in a new terminal pane, or in pane `p` instead of
+    /// what it shows for `Spot::Replace(p)` (Vim's `:terminal ++curwin`).
     fn open_terminal(&mut self, spawn: &Spawn, spot: Spot) -> Result<PaneId> {
+        if let Spot::Replace(p) = spot {
+            let Some(e) = self.panes.get(&p) else { bail!("no pane {p}") };
+            let geometry = content_geometry(e.content(), self.geometry.cell, None);
+            let buf = self.spawn_term(spawn, geometry)?;
+            self.show_in(p, buf).map_err(anyhow::Error::msg)?;
+            return Ok(p);
+        }
         let id = self.alloc_id();
         let focus = self.takes_focus(&spot);
         let rect = self.place(id, spot)?;
+        // The size its pane will give it (status lines show by default).
+        let geometry = content_geometry(content_rect(rect, true), self.geometry.cell, None);
+        let buf = match self.spawn_term(spawn, geometry) {
+            Ok(b) => b,
+            Err(e) => {
+                self.unplace(id);
+                return Err(e);
+            }
+        };
+        self.insert_pane(id, rect, buf, focus).map_err(anyhow::Error::msg)?;
+        Ok(id)
+    }
+
+    /// Start a program in a new terminal buffer of `geometry`, shown in no
+    /// pane yet.
+    fn spawn_term(&mut self, spawn: &Spawn, geometry: Geometry) -> Result<BufferId> {
         let buf = self.alloc_id();
         let events = self.events.clone();
         let sink: temzdf_term::Sink = Arc::new(move |e| events(SessionEvent::Term(buf, e)));
         let mut spawn = spawn.clone();
         spawn.argv = spawn.argv.or_else(|| self.shell.clone());
         spawn.env.push(("TEMZDF_SESSION_NAME".into(), self.name.clone()));
-        // The size its pane will give it (status lines show by default).
-        let geometry = content_geometry(content_rect(rect, true), self.geometry.cell, None);
         let term = match TermBuffer::spawn(&spawn, geometry, sink) {
             Ok(t) => t,
-            Err(e) => {
-                self.unplace(id);
-                bail!("cannot start {}: {e}", spawn.argv.as_ref().map_or("the shell".into(), |a| a.join(" ")));
-            }
+            Err(e) => bail!("cannot start {}: {e}", spawn.argv.as_ref().map_or("the shell".into(), |a| a.join(" "))),
         };
         let mut term = Box::new(term);
         term.set_colors(
@@ -1054,8 +1073,7 @@ impl Session {
         );
         self.terms.insert(buf, TermEntry { term, exited: false });
         self.buffer_created(buf);
-        self.insert_pane(id, rect, buf, focus).map_err(anyhow::Error::msg)?;
-        Ok(id)
+        Ok(buf)
     }
 
     /// Move the focus, telling terminals that asked for focus reports.
