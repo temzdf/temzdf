@@ -1323,10 +1323,10 @@ export type CmdFilter = {
 	/** For `live`: the pane `when` is asked about (default: the focused one). */
 	pane?: number;
 };
-/** The buffer variable marking a prompt as a command line: ":" (Ex commands; Vim's `:` and `<C-b>:`), "/" or "?" (Vim's searches). */
-export const CMDLINE_VAR = "cmdline";
-/** The kind of command line `pane` (a mapping's context's, the focused one) shows (CMDLINE_VAR), or undefined. */
-export function cmdlineKind(pane?: number | KeyContext): string | undefined;
+/** The buffer variable telling what a prompt is for: "cmdline" (Ex commands; Vim's `:`, `<C-b>:`, the finder's edit), "search" (Vim's `/` and `?`); a script's own prompts may set it too. */
+export const PROMPT_TYPE_VAR = "promptType";
+/** What the prompt `pane` (a mapping's context's, the focused one) is for (PROMPT_TYPE_VAR), or undefined. */
+export function promptType(pane?: number | KeyContext): string | undefined;
 /** Whether `pane` (a mapping's context's, the focused one) is an Ex command line: for `when`. */
 export function isCmdline(pane?: number | KeyContext): boolean;
 /** Ex commands (doc/design/ex-commands.md): the registry and running a command line (with helpers parsing one: `parseBang`, `splitArgs`, `splitBar`, `parsePrefix`, `resolveRange`). */

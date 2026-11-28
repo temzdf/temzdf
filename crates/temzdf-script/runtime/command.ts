@@ -202,21 +202,21 @@ function spec({ name, shortName, prefix, bar, desc, namespace, complete }: Entry
   return { name, shortName, prefix, bar, desc, namespace, complete };
 }
 
-/** The buffer variable marking a prompt as a command line: ":" (Ex commands; Vim's `:` and `<C-b>:`), "/" or "?" (Vim's searches). */
-export const CMDLINE_VAR = "cmdline";
+/** The buffer variable telling what a prompt is for: "cmdline" (Ex commands; Vim's `:`, `<C-b>:`, the finder's edit), "search" (Vim's `/` and `?`); a script's own prompts may set it too. */
+export const PROMPT_TYPE_VAR = "promptType";
 
-/** The kind of command line `pane` (a mapping's context's, the focused one) shows (CMDLINE_VAR), or undefined. */
-export function cmdlineKind(pane?: number | KeyContext): string | undefined {
+/** What the prompt `pane` (a mapping's context's, the focused one) is for (PROMPT_TYPE_VAR), or undefined. */
+export function promptType(pane?: number | KeyContext): string | undefined {
   const id = typeof pane === "object" ? pane.pane : pane;
   const info = id === undefined ? focusedPaneInfo(action) : action.panes().find((p) => p.id === id);
   if (info === undefined) return undefined;
-  const v = action.getVar("buffer", CMDLINE_VAR, info.buffer);
+  const v = action.getVar("buffer", PROMPT_TYPE_VAR, info.buffer);
   return typeof v === "string" ? v : undefined;
 }
 
 /** Whether `pane` (a mapping's context's, the focused one) is an Ex command line: for `when`. */
 export function isCmdline(pane?: number | KeyContext): boolean {
-  return cmdlineKind(pane) === ":";
+  return promptType(pane) === "cmdline";
 }
 
 function run(line: string, mods: Mods): void {

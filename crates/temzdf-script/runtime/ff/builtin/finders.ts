@@ -5,7 +5,7 @@
 // closed, with the focus back on the pane the finder started from.
 import { action, openPrompt } from "temzdf";
 import type { Actions, PaneKind } from "temzdf";
-import { CMDLINE_VAR, command } from "temzdf/command";
+import { PROMPT_TYPE_VAR, command } from "temzdf/command";
 import type { Action, Decoration, Detail, InvokeParams, Item, Renderer, Source } from "temzdf/ff";
 
 /** The items an action acts on: the marked ones, else the cursor's. */
@@ -220,7 +220,7 @@ export function commandActions(): Record<"execute" | "edit", Action<CommandDetai
               }
             },
           });
-          if (line !== undefined) action.setVar("buffer", CMDLINE_VAR, ":", line.buffer);
+          if (line !== undefined) action.setVar("buffer", PROMPT_TYPE_VAR, "cmdline", line.buffer);
         });
       },
     },

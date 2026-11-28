@@ -575,9 +575,11 @@ Vim's `wildchar` and cmdwin, or `<C-n>`), command and option names by
 prefix and buffer names by substring (Vim's defaults), no file paths yet.
 
 - **The marker**: the openers of a command line (the Vim mode's `:`, `/`
-  and `?`, `<C-b>:`) set the prompt buffer's variable `cmdline` to `:`,
-  `/` or `?`; `isCmdline(ctx)` (`temzdf/command`) holds for `:` only, so
-  search prompts get no Ex completion. A variable rather than a prompt
+  and `?`, `<C-b>:`) set the prompt buffer's variable `promptType` to
+  `cmdline` (`:`, `<C-b>:`) or `search` (`/`, `?`; until 2026-11-28 the
+  variable was `cmdline`, holding `:`, `/` or `?`); `isCmdline(ctx)`
+  (`temzdf/command`) holds for `cmdline` only, so search prompts get no
+  Ex completion. A variable rather than a prompt
   option: any script opening a command line of its own can set it.
 - **`<Tab>` / `<S-Tab>`** are in the completion keys with `when:
   isCmdline` and priority 1, doing what `<C-n>` / `<C-p>` do (start, then

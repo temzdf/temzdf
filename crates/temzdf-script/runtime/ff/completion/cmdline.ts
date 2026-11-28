@@ -1,9 +1,9 @@
 // Completing Ex commands in the command line (a prompt marked with
-// CMDLINE_VAR ":"; doc/design/completion.md, "The command line"): the
-// command's name where it is typed (after a range, after `|`), its
-// arguments by the command's `complete` option (command.add). Commands and
-// their `when` are looked up for the pane the command line runs in (the
-// prompt's origin), as command.execute will.
+// PROMPT_TYPE_VAR "cmdline"; doc/design/completion.md, "The command
+// line"): the command's name where it is typed (after a range, after
+// `|`), its arguments by the command's `complete` option (command.add).
+// Commands and their `when` are looked up for the pane the command line
+// runs in (the prompt's origin), as command.execute will.
 import { action, promptOrigin } from "temzdf";
 import type { KeyContext, Position } from "temzdf";
 import { command, parsePrefix, splitBar } from "temzdf/command";

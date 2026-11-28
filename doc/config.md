@@ -707,12 +707,16 @@ preview). Either way the pane and the buffer go and the focus goes back.
 `isPrompt(buffer?)` says whether a buffer is an open prompt, and
 `promptOrigin(buffer?)` which pane was focused when it opened (where the
 focus goes back; a mapping's `when` in the prompt gets the prompt's pane).
-The command lines (the Vim mode's `:`, `/` and `?`, and `<C-b>:`) mark
-their prompt's buffer with the variable `cmdline` (`":"`, `"/"` or `"?"`;
-`CMDLINE_VAR` in `temzdf/command`); `isCmdline(ctx?)` from
-`temzdf/command` says whether a pane (a mapping's context's, else the
-focused one) is an Ex command line, for `when`, and `cmdlineKind()` gives
-the variable. The `input`
+The shipped prompts mark their buffer with the variable `promptType`
+(`PROMPT_TYPE_VAR` in `temzdf/command`), telling what they are for:
+`"cmdline"` for Ex command lines (the Vim mode's `:`, `<C-b>:`, the
+commands finder's `edit`), `"search"` for the Vim mode's `/` and `?`.
+`promptType(ctx?)` from `temzdf/command` gives it for a pane (a mapping's
+context's, else the focused one; undefined for a pane that is no such
+prompt), and `isCmdline(ctx?)` says whether it is `"cmdline"`, for
+`when`: mappings can differ by the kind of prompt. A script opening a
+prompt of its own may set the variable too (`action.setVar("buffer",
+PROMPT_TYPE_VAR, "cmdline", buffer)`). The `input`
 mode maps readline's keys (`<C-a>`, `<C-e>`, `<C-w>`, `<C-u>`, `<C-k>`,
 `<M-b>`, `<M-f>`, arrows) to `text.*`.
 

@@ -2,7 +2,7 @@
 // cmdline.ts, registered by the defaults' `commandLine`): the marker,
 // <Tab>, command names and arguments (`temzdf test`, doc/dev/testing.md).
 import { isPrompt, promptOrigin } from "temzdf";
-import { cmdlineKind, command, isCmdline } from "temzdf/command";
+import { command, isCmdline, promptType } from "temzdf/command";
 import type { CmdCtx } from "temzdf/command";
 import * as completion from "temzdf/ff/completion";
 import { test } from "temzdf/test";
@@ -46,15 +46,24 @@ function commands(t: TestContext, define: () => void): void {
   t.after(() => t.run(() => command.clear({ namespace: NS })));
 }
 
-test("the command line is marked: : and <C-b>: as Ex, / as a search; promptOrigin is the pane", async (assert, t) => {
+test("the command line is marked (promptType): : and <C-b>: as cmdline, / and ? as search; promptOrigin is the pane", async (assert, t) => {
   const pane = await cmdline(t);
   assert.equal(t.action.currentMode(), "vim/cmdline");
   assert.true(t.run(() => isCmdline()));
+  assert.equal(
+    t.run(() => promptType()),
+    "cmdline",
+  );
   assert.equal(
     t.run(() => promptOrigin()),
     pane,
   );
   await keys(t, "<Esc>");
+  assert.equal(
+    t.run(() => promptType()),
+    undefined,
+    "the text pane is no prompt",
+  );
   assert.false(t.run(() => isCmdline()));
   assert.equal(
     t.run(() => promptOrigin()),
@@ -65,15 +74,26 @@ test("the command line is marked: : and <C-b>: as Ex, / as a search; promptOrigi
   await keys(t, "/");
   assert.true(t.run(() => isPrompt()));
   assert.equal(
-    t.run(() => cmdlineKind()),
-    "/",
+    t.run(() => promptType()),
+    "search",
   );
   assert.false(t.run(() => isCmdline()));
+  await keys(t, "<Esc>");
+  await keys(t, "?");
+  assert.equal(
+    t.run(() => promptType()),
+    "search",
+    "? as /: the direction is not in the variable",
+  );
   await keys(t, "<Esc>");
 
   await keys(t, "<C-b>:");
   assert.equal(t.action.currentMode(), "input");
   assert.true(t.run(() => isCmdline()));
+  assert.equal(
+    t.run(() => promptType()),
+    "cmdline",
+  );
   assert.equal(
     t.run(() => promptOrigin()),
     pane,
