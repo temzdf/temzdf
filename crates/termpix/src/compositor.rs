@@ -1003,6 +1003,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[cfg_attr(miri, ignore = "Miri cannot use shared memory")]
     fn shared_memory_stays_while_frames_go_fast() {
+        let _names = crate::graphics::NAMES_FOR_TESTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut c = Compositor::new(Backend::Layered, Medium::SharedMemory, geometry());
         let img = c.add_image(30, 30, test_image());
         c.present(&[layer(img, 0, 0)], &mut Vec::new()).unwrap();

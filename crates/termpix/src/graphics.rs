@@ -353,6 +353,12 @@ fn zlib(data: &[u8], level: u32) -> Vec<u8> {
 
 static UNIQUE: AtomicU64 = AtomicU64::new(0);
 
+/// Tests taking names from `UNIQUE` that check what is left under them
+/// hold this: one planting leftovers could plant under a name another
+/// just removed (termpix's tests run in one process).
+#[cfg(test)]
+pub(crate) static NAMES_FOR_TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn unique_suffix() -> String {
     format!("{}-{}", std::process::id(), UNIQUE.fetch_add(1, Ordering::Relaxed))
 }
@@ -487,6 +493,7 @@ mod tests {
     #[test]
     #[cfg_attr(miri, ignore = "Miri cannot use shared memory")]
     fn what_queries_and_file_transfers_leave_behind_is_removed() {
+        let _names = NAMES_FOR_TESTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut out = Vec::new();
         let Some(Leftover::File(path)) = query(&mut out, 1, Medium::TempFile).unwrap() else { panic!() };
         assert!(path.exists());
@@ -513,6 +520,7 @@ mod tests {
 
     #[test]
     fn temp_files_are_new_and_private() {
+        let _names = NAMES_FOR_TESTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let path = write_temp_file(b"x").unwrap();
         #[cfg(unix)]
         {
@@ -663,6 +671,7 @@ mod tests {
     #[test]
     #[cfg_attr(miri, ignore = "Miri cannot use shared memory")]
     fn shared_memory_transmit_and_cleanup() {
+        let _names = NAMES_FOR_TESTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut enc = Encoder::new(Medium::SharedMemory);
         let mut out = Vec::new();
         let data = [9u8; 2 * 2 * 4];
@@ -682,6 +691,7 @@ mod tests {
     #[test]
     #[cfg_attr(miri, ignore = "Miri cannot use shared memory")]
     fn shared_memory_stays_for_recent_frames_however_many() {
+        let _names = NAMES_FOR_TESTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut enc = Encoder::new(Medium::SharedMemory);
         let mut out = Vec::new();
         let data = [9u8; 4];
@@ -707,10 +717,14 @@ mod tests {
     #[test]
     #[cfg_attr(miri, ignore = "Miri cannot use shared memory")]
     fn names_an_earlier_process_with_our_pid_left_behind_are_passed_over() {
+        let _names = NAMES_FOR_TESTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         // The objects and files the next transfers would be named.
         let next = UNIQUE.load(Ordering::Relaxed);
         let pid = std::process::id();
-        // (A test beside this one may take one of them first: those are its.)
+        // (A test beside this one that does not hold NAMES_FOR_TESTS, as it
+        // checks nothing left under its names, may take one of them first:
+        // those are its. The tests that do check hold it, so none of them
+        // finds one planted under a name it just removed.)
         let planted: Vec<_> = (next..next + 8)
             .flat_map(|n| {
                 [
