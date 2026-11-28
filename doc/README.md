@@ -53,6 +53,9 @@ the way, with the reasons.
   built, its differences from Vim, its tests.
 - [design/ex-commands.md](design/ex-commands.md): Ex commands scripts
   define (`command.add`, `command.execute`): matching, ranges, `|`.
+- [design/webview.md](design/webview.md): webview panes, a prototype
+  (`:browser URL`): a headless Chromium of the user's over the DevTools
+  protocol through a pipe, its frames as images.
 - [design/markdown-viewer.md](design/markdown-viewer.md): the Markdown
   viewer: its text and graphics modes, the shared document, math as text.
 - [design/registers.md](design/registers.md): registers and the copy

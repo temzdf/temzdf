@@ -31,6 +31,7 @@ const MODULES: &[(&str, &str)] = &[
     ("pane/pdf", "pane/pdf.ts"),
     ("pane/terminal", "pane/terminal.ts"),
     ("pane/markdown", "pane/markdown.ts"),
+    ("pane/webview", "pane/webview.ts"),
     ("mode/normal", "mode/normal.ts"),
     ("mode/input", "mode/input.ts"),
     ("buffers", "buffers.ts"),

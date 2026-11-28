@@ -12,7 +12,9 @@ SSH.
 This changes the Markdown conclusion: Blitz has no JS, so it is at most a
 no-JS fast path.
 
-Status: research only, no decision. Figures are marked **[M]** measured,
+Status: a prototype was built from this on 2026-11-29 (the branch
+`dev-webview`, `doc/design/webview.md`: headless Chromium over CDP, the
+user's own browser, a pipe). Figures are marked **[M]** measured,
 **[C]** cited, **[E]** estimated. Versions and dates were collected by a
 research agent on that date.
 
@@ -147,6 +149,8 @@ stream frames; Firefox over BiDi is the runner-up.
 - **macOS WKWebView** snapshots: AppKit main thread, misbehaves detached from
   a window, doubtful over SSH, and a second backend.
 - **Ladybird/LibWeb**: no stable embedding API (alpha targeted for 2026).
+  Since then version 1.0 came out (the user, 2026-11-29): to look at again,
+  for a headless mode and how fast its JavaScript is.
 - **Lightpanda**: headless browser without a rendering engine (no pixels).
   Still so on 2026-11-17 (its `--dump png` draws only the text), and
   AGPL-3.0.

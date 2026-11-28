@@ -126,6 +126,9 @@ impl Session {
         if let Some(result) = self.markdown_command(name, args, now) {
             return result;
         }
+        if let Some(result) = self.webview_command(name, args) {
+            return result;
+        }
         if let "search-for" | "search-preview" | "search-cancel" = name {
             let query = if name == "search-cancel" {
                 String::new()

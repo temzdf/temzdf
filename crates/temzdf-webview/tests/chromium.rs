@@ -1,0 +1,166 @@
+//! The real thing: a Chromium found on PATH (skipped, saying so, without
+//! one), a page served from a socket of this test's, driven as a pane
+//! drives it: frames come, scrolling changes them, the selection is read,
+//! a link clicked goes to its page, zoom lays it out narrower.
+
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use serde_json::json;
+use temzdf_webview::cdp::Send as _;
+use temzdf_webview::{Browser, Frame, Incoming, Out, Page, Scroll};
+use termpix_core::input::{CoordUnit, Modifiers, MouseButton, MouseEvent, MouseEventKind};
+
+/// Chromium on PATH, as `:browser` looks for it.
+fn chromium() -> Option<std::path::PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    ["chromium", "chromium-browser", "google-chrome-stable", "google-chrome"]
+        .iter()
+        .find_map(|name| std::env::split_paths(&path).map(|d| d.join(name)).find(|p| p.is_file()))
+}
+
+const FIRST: &str = r#"<!doctype html><title>First</title>
+<style>body{margin:0;font:20px sans-serif} p{height:400px;margin:0} #l{position:fixed;top:0;left:0;width:300px;height:120px;background:#ccf;display:block}</style>
+<a id="l" href="/second">to the second</a>
+<p id="t">selected words</p><p style="background:#fcc">red</p><p style="background:#cfc">green</p><p style="background:#ccf">blue</p><p>end</p>"#;
+const SECOND: &str = "<!doctype html><title>Second</title><p>the second page</p>";
+
+/// Serve FIRST at / and SECOND at /second until the test ends.
+fn serve() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut s) = stream else { continue };
+            let mut req = [0; 2048];
+            let n = s.read(&mut req).unwrap_or(0);
+            let line = String::from_utf8_lossy(&req[..n]);
+            let body = if line.starts_with("GET /second") { SECOND } else { FIRST };
+            let _ = write!(
+                s,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    format!("http://{addr}/")
+}
+
+/// A page and what came for it.
+struct Driver {
+    browser: Browser,
+    page: Page,
+    rx: mpsc::Receiver<Incoming>,
+    frame: Option<Frame>,
+    frames: usize,
+    copied: Option<String>,
+    /// Replies to commands of the test's own.
+    replies: std::collections::HashMap<u64, serde_json::Value>,
+}
+
+impl Driver {
+    /// Handle what comes until `done` holds (or panic after 20 s).
+    fn until(&mut self, what: &str, done: impl Fn(&Self) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !done(self) {
+            let left = deadline.checked_duration_since(Instant::now()).unwrap_or_else(|| panic!("no {what} in time"));
+            let Ok(m) = self.rx.recv_timeout(left) else { panic!("no {what} in time") };
+            if std::env::var_os("WEBVIEW_TEST_DEBUG").is_some() {
+                match &m {
+                    Incoming::Frame { .. } => eprintln!("frame"),
+                    Incoming::Event { method, params, .. } if method == "Target.targetInfoChanged" => {
+                        let i = &params["targetInfo"];
+                        eprintln!("info {} {} {}", i["targetId"], i["url"], i["title"]);
+                    }
+                    other => eprintln!("{:.200}", format!("{other:?}")),
+                }
+            }
+            match m {
+                Incoming::Reply { id, result } if self.page.owns(id) => {
+                    for o in self.page.reply(&self.browser, id, result).unwrap() {
+                        if let Out::Copied(t) = o {
+                            self.copied = Some(t);
+                        }
+                    }
+                }
+                Incoming::Reply { id, result } => {
+                    self.replies.insert(id, result.unwrap_or_default());
+                }
+                Incoming::Event { method, params, .. } => {
+                    self.page.event(&self.browser, &method, &params).unwrap();
+                }
+                Incoming::Frame { ack, frame, session } if session.as_deref() == self.page.session() => {
+                    self.frame = Some(frame.unwrap());
+                    self.frames += 1;
+                    self.page.shown_frame(&self.browser, ack).unwrap();
+                }
+                Incoming::Closed(why) => panic!("the browser went: {why}"),
+                _ => {}
+            }
+        }
+    }
+
+    /// Run `js` in the page; its value is not waited for.
+    fn eval(&self, js: &str) {
+        let s = self.page.session().unwrap().to_owned();
+        self.browser.send(Some(&s), "Runtime.evaluate", json!({ "expression": js })).unwrap();
+    }
+
+    /// Run `js` in the page and wait for its value, as text.
+    fn value(&mut self, js: &str) -> String {
+        let s = self.page.session().unwrap().to_owned();
+        let params = json!({ "expression": format!("String({js})"), "returnByValue": true });
+        let id = self.browser.send(Some(&s), "Runtime.evaluate", params).unwrap();
+        self.until("a value", |d| d.replies.contains_key(&id));
+        self.replies[&id].pointer("/result/value").and_then(|v| v.as_str()).unwrap_or_default().to_owned()
+    }
+
+    fn click(&mut self, x: i32, y: i32) {
+        for kind in [MouseEventKind::Press(MouseButton::Left), MouseEventKind::Release(MouseButton::Left)] {
+            let ev = MouseEvent { kind, x, y, unit: CoordUnit::Pixel, modifiers: Modifiers::NONE };
+            self.page.mouse(&self.browser, &ev, 1).unwrap();
+        }
+    }
+}
+
+#[test]
+fn a_page_in_chromium_shows_scrolls_copies_follows_links_and_zooms() {
+    let Some(exe) = chromium() else {
+        eprintln!("skipped: no Chromium on PATH (chromium, chromium-browser, google-chrome-stable, google-chrome)");
+        return;
+    };
+    let url = serve();
+    let (tx, rx) = mpsc::channel();
+    let tx = std::sync::Mutex::new(tx);
+    let browser = Browser::launch(&exe, std::sync::Arc::new(move |m| drop(tx.lock().unwrap().send(m)))).unwrap();
+    let page = Page::open(&browser, &url, (800, 600), 1.0).unwrap();
+    let mut d = Driver { browser, page, rx, frame: None, frames: 0, copied: None, replies: Default::default() };
+
+    // Frames come, at the viewport's size, once the page is there.
+    d.until("frame", |d| d.frame.is_some());
+    d.until("title", |d| d.page.title() == "First");
+    let f = d.frame.clone().unwrap();
+    assert_eq!((f.width, f.height), (800, 600));
+
+    // Scrolling changes them.
+    let before = d.frames;
+    d.page.scroll(&d.browser, Scroll::PageDown).unwrap();
+    d.until("frame after scrolling", |d| d.frames > before && d.frame.as_ref().unwrap().rgba != f.rgba);
+
+    // The selection is read.
+    d.eval("getSelection().selectAllChildren(document.getElementById('t'))");
+    d.page.copy(&d.browser).unwrap();
+    d.until("selection", |d| d.copied.is_some());
+    assert_eq!(d.copied.as_deref(), Some("selected words"));
+
+    // Zoom lays it out narrower: 800 device px at 200% are 400 CSS px.
+    d.page.set_zoom(&d.browser, 2.0).unwrap();
+    assert_eq!(d.value("innerWidth"), "400");
+    d.page.set_zoom(&d.browser, 1.0).unwrap();
+
+    // A link clicked goes to its page (the link is fixed at the top left).
+    d.click(100, 50);
+    d.until("second page", |d| d.page.url().ends_with("/second") && d.page.title() == "Second");
+}

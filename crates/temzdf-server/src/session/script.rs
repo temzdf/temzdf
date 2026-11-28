@@ -1350,6 +1350,7 @@ const READS: &[&str] = &[
     "focused-pane",
     "session-name",
     "markdown.mode",
+    "webview.zoom",
     "buffers",
     "history",
     "register",

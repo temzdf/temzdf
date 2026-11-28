@@ -1,0 +1,601 @@
+//! One web page: a browser target (a tab) attached in flat mode, its
+//! viewport sized to a pane and scaled by a zoom (as the browser's own
+//! zoom: the page laid out narrower and drawn larger), its frames coming as
+//! a screencast. Commands go out through [`cdp::Send`]; replies and events
+//! come back through [`Page::reply`] and [`Page::event`], which say what
+//! the session should do about them ([`Out`]).
+
+use std::collections::HashMap;
+use std::io;
+
+use serde_json::{Value, json};
+use termpix_core::input::{Modifiers, MouseButton, MouseEvent, MouseEventKind, ScrollDirection, ScrollUnit};
+
+use crate::cdp;
+
+/// What a reply or an event asks of the session.
+#[derive(Debug, PartialEq)]
+pub enum Out {
+    /// The selection's text, read for copying (empty: none).
+    Copied(String),
+    /// The title or the URL changed.
+    Renamed,
+    /// Something failed (a command's error).
+    Failed(String),
+}
+
+/// What a sent command's reply is for.
+#[derive(Debug)]
+enum Pending {
+    Create,
+    Attach,
+    Selection,
+    /// `document.title`, read after a load.
+    Title,
+    History(i32),
+    /// Nothing to do but report an error.
+    Other,
+}
+
+/// A page's keyboard scrolling.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scroll {
+    Down,
+    Up,
+    HalfDown,
+    HalfUp,
+    PageDown,
+    PageUp,
+    Top,
+    Bottom,
+}
+
+impl Scroll {
+    pub fn parse(s: &str) -> Option<Self> {
+        Some(match s {
+            "down" => Self::Down,
+            "up" => Self::Up,
+            "halfDown" => Self::HalfDown,
+            "halfUp" => Self::HalfUp,
+            "pageDown" => Self::PageDown,
+            "pageUp" => Self::PageUp,
+            "top" => Self::Top,
+            "bottom" => Self::Bottom,
+            _ => return None,
+        })
+    }
+
+    fn script(self) -> &'static str {
+        match self {
+            Self::Down => "window.scrollBy(0, 40)",
+            Self::Up => "window.scrollBy(0, -40)",
+            Self::HalfDown => "window.scrollBy(0, innerHeight / 2)",
+            Self::HalfUp => "window.scrollBy(0, -innerHeight / 2)",
+            Self::PageDown => "window.scrollBy(0, innerHeight * 0.9)",
+            Self::PageUp => "window.scrollBy(0, -innerHeight * 0.9)",
+            Self::Top => "window.scrollTo(0, 0)",
+            Self::Bottom => "window.scrollTo(0, document.scrollingElement.scrollHeight)",
+        }
+    }
+}
+
+/// A web page.
+#[derive(Debug)]
+pub struct Page {
+    target: Option<String>,
+    session: Option<String>,
+    /// Where it was asked to go; the URL it is at once it says.
+    url: String,
+    title: String,
+    zoom: f64,
+    /// The viewport in device pixels (the pane's content).
+    size: (u32, u32),
+    /// Whether frames should come (it is shown).
+    shown: bool,
+    pending: HashMap<u64, Pending>,
+}
+
+impl Page {
+    /// Open `url` in a new target, `size` device pixels at `zoom`.
+    pub fn open(conn: &dyn cdp::Send, url: &str, size: (u32, u32), zoom: f64) -> io::Result<Self> {
+        let mut page = Self {
+            target: None,
+            session: None,
+            url: url.to_owned(),
+            title: String::new(),
+            zoom,
+            size,
+            shown: true,
+            pending: HashMap::new(),
+        };
+        let id = conn.send(None, "Target.createTarget", json!({ "url": "about:blank" }))?;
+        page.pending.insert(id, Pending::Create);
+        Ok(page)
+    }
+
+    pub fn url(&self) -> &str {
+        &self.url
+    }
+
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+
+    pub fn zoom(&self) -> f64 {
+        self.zoom
+    }
+
+    pub fn size(&self) -> (u32, u32) {
+        self.size
+    }
+
+    /// The target's id, once created.
+    pub fn target(&self) -> Option<&str> {
+        self.target.as_deref()
+    }
+
+    /// The session its events carry, once attached.
+    pub fn session(&self) -> Option<&str> {
+        self.session.as_deref()
+    }
+
+    /// Whether the reply to `id` is this page's.
+    pub fn owns(&self, id: u64) -> bool {
+        self.pending.contains_key(&id)
+    }
+
+    /// Send to the attached target; nothing before it is (what it would set
+    /// is applied when it attaches).
+    fn send(&mut self, conn: &dyn cdp::Send, method: &str, params: Value, what: Pending) -> io::Result<()> {
+        let Some(s) = self.session.clone() else { return Ok(()) };
+        let id = conn.send(Some(&s), method, params)?;
+        self.pending.insert(id, what);
+        Ok(())
+    }
+
+    /// The reply to one of this page's commands.
+    pub fn reply(&mut self, conn: &dyn cdp::Send, id: u64, result: Result<Value, String>) -> io::Result<Vec<Out>> {
+        let Some(what) = self.pending.remove(&id) else { return Ok(Vec::new()) };
+        let r = match result {
+            Ok(r) => r,
+            Err(e) => return Ok(vec![Out::Failed(e)]),
+        };
+        match what {
+            Pending::Create => {
+                let target = r.get("targetId").and_then(Value::as_str).unwrap_or_default().to_owned();
+                let id = conn.send(None, "Target.attachToTarget", json!({ "targetId": target, "flatten": true }))?;
+                self.target = Some(target);
+                self.pending.insert(id, Pending::Attach);
+            }
+            Pending::Attach => {
+                self.session = r.get("sessionId").and_then(Value::as_str).map(str::to_owned);
+                self.send(conn, "Page.enable", json!({}), Pending::Other)?;
+                self.send(conn, "Runtime.enable", json!({}), Pending::Other)?;
+                self.send(conn, "Emulation.setScrollbarsHidden", json!({ "hidden": true }), Pending::Other)?;
+                self.metrics(conn)?;
+                let url = self.url.clone();
+                self.send(conn, "Page.navigate", json!({ "url": url }), Pending::Other)?;
+                if self.shown {
+                    self.start(conn)?;
+                }
+            }
+            Pending::Title => {
+                let title = r.pointer("/result/value").and_then(Value::as_str).unwrap_or_default();
+                if title != self.title {
+                    self.title = title.to_owned();
+                    return Ok(vec![Out::Renamed]);
+                }
+            }
+            Pending::Selection => {
+                let text = r.pointer("/result/value").and_then(Value::as_str).unwrap_or_default();
+                return Ok(vec![Out::Copied(text.to_owned())]);
+            }
+            Pending::History(delta) => {
+                let at = r.get("currentIndex").and_then(Value::as_i64).unwrap_or(0) + i64::from(delta);
+                let entry = r.get("entries").and_then(Value::as_array).and_then(|e| e.get(usize::try_from(at).ok()?));
+                if let Some(id) = entry.and_then(|e| e.get("id")).and_then(Value::as_i64) {
+                    self.send(conn, "Page.navigateToHistoryEntry", json!({ "entryId": id }), Pending::Other)?;
+                }
+            }
+            Pending::Other => {}
+        }
+        Ok(Vec::new())
+    }
+
+    /// An event: one of its session's, or `Target.targetInfoChanged` about
+    /// its target (the session decides which page an event is for). The
+    /// title is read from the page once it loads: headless Chromium's
+    /// target info keeps the host as the title.
+    pub fn event(&mut self, conn: &dyn cdp::Send, method: &str, params: &Value) -> io::Result<Vec<Out>> {
+        // A page restored from the back-forward cache fires no load event:
+        // the top frame's navigation reads it too.
+        let top_navigated = method == "Page.frameNavigated" && params["frame"].get("parentId").is_none();
+        if top_navigated || matches!(method, "Page.loadEventFired" | "Page.navigatedWithinDocument") {
+            let read = json!({ "expression": "document.title", "returnByValue": true });
+            self.send(conn, "Runtime.evaluate", read, Pending::Title)?;
+        }
+        Ok(self.info(method, params))
+    }
+
+    fn info(&mut self, method: &str, params: &Value) -> Vec<Out> {
+        match method {
+            "Target.targetInfoChanged" => {
+                let info = &params["targetInfo"];
+                if info.get("targetId").and_then(Value::as_str) != self.target.as_deref() {
+                    return Vec::new();
+                }
+                let url = info.get("url").and_then(Value::as_str).unwrap_or_default();
+                // about:blank before the first navigation tells nothing.
+                if url == "about:blank" || url == self.url {
+                    return Vec::new();
+                }
+                self.url = url.to_owned();
+                vec![Out::Renamed]
+            }
+            "Page.frameNavigated" => {
+                let frame = &params["frame"];
+                // The top frame only (no parentId).
+                if frame.get("parentId").is_some() {
+                    return Vec::new();
+                }
+                match frame.get("url").and_then(Value::as_str) {
+                    Some(url) if url != self.url => {
+                        self.url = url.to_owned();
+                        vec![Out::Renamed]
+                    }
+                    _ => Vec::new(),
+                }
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// Frame `ack` is shown: the next may come.
+    pub fn shown_frame(&mut self, conn: &dyn cdp::Send, ack: i64) -> io::Result<()> {
+        self.send(conn, "Page.screencastFrameAck", json!({ "sessionId": ack }), Pending::Other)
+    }
+
+    /// The viewport and its scale, for `size` and `zoom`.
+    fn metrics(&mut self, conn: &dyn cdp::Send) -> io::Result<()> {
+        let params = metrics(self.size, self.zoom);
+        self.send(conn, "Emulation.setDeviceMetricsOverride", params, Pending::Other)
+    }
+
+    fn start(&mut self, conn: &dyn cdp::Send) -> io::Result<()> {
+        let (w, h) = self.size;
+        let params = json!({ "format": "png", "maxWidth": w, "maxHeight": h, "everyNthFrame": 1 });
+        self.send(conn, "Page.startScreencast", params, Pending::Other)
+    }
+
+    /// The pane is `size` device pixels now.
+    pub fn resize(&mut self, conn: &dyn cdp::Send, size: (u32, u32)) -> io::Result<()> {
+        if size == self.size || size.0 == 0 || size.1 == 0 {
+            return Ok(());
+        }
+        self.size = size;
+        self.metrics(conn)?;
+        if self.shown {
+            // The frames' size limit follows.
+            self.send(conn, "Page.stopScreencast", json!({}), Pending::Other)?;
+            self.start(conn)?;
+        }
+        Ok(())
+    }
+
+    /// Lay the page out at `zoom` (1 is 100%).
+    pub fn set_zoom(&mut self, conn: &dyn cdp::Send, zoom: f64) -> io::Result<()> {
+        self.zoom = zoom;
+        self.metrics(conn)
+    }
+
+    /// Show frames again, or stop them (no pane shows the page).
+    pub fn set_shown(&mut self, conn: &dyn cdp::Send, shown: bool) -> io::Result<()> {
+        if shown == self.shown {
+            return Ok(());
+        }
+        self.shown = shown;
+        if shown { self.start(conn) } else { self.send(conn, "Page.stopScreencast", json!({}), Pending::Other) }
+    }
+
+    pub fn scroll(&mut self, conn: &dyn cdp::Send, how: Scroll) -> io::Result<()> {
+        self.send(conn, "Runtime.evaluate", json!({ "expression": how.script() }), Pending::Other)
+    }
+
+    /// Back (`-1`) or forward (`1`) in its history.
+    pub fn go(&mut self, conn: &dyn cdp::Send, delta: i32) -> io::Result<()> {
+        self.send(conn, "Page.getNavigationHistory", json!({}), Pending::History(delta))
+    }
+
+    /// Read the selection: an [`Out::Copied`] follows.
+    pub fn copy(&mut self, conn: &dyn cdp::Send) -> io::Result<()> {
+        let params = json!({ "expression": "String(getSelection())", "returnByValue": true });
+        self.send(conn, "Runtime.evaluate", params, Pending::Selection)
+    }
+
+    /// A mouse event at device pixel (`x`, `y`) of the viewport; `clicks`
+    /// counts presses in a row (double clicks).
+    pub fn mouse(&mut self, conn: &dyn cdp::Send, ev: &MouseEvent, clicks: u32) -> io::Result<()> {
+        match mouse_params(ev, self.zoom, clicks) {
+            Some(p) => self.send(conn, "Input.dispatchMouseEvent", p, Pending::Other),
+            None => Ok(()),
+        }
+    }
+
+    /// Close its target.
+    pub fn close(&mut self, conn: &dyn cdp::Send) -> io::Result<()> {
+        if let Some(t) = self.target.take() {
+            conn.send(None, "Target.closeTarget", json!({ "targetId": t }))?;
+        }
+        self.session = None;
+        Ok(())
+    }
+}
+
+/// `Emulation.setDeviceMetricsOverride` for a viewport of `size` device
+/// pixels at `zoom`: the page is laid out `1 / zoom` as wide and drawn
+/// `zoom` times larger, as the browser's own zoom does.
+pub fn metrics(size: (u32, u32), zoom: f64) -> Value {
+    let z = if zoom.is_finite() && zoom > 0.0 { zoom } else { 1.0 };
+    let w = (f64::from(size.0) / z).round().max(1.0);
+    let h = (f64::from(size.1) / z).round().max(1.0);
+    json!({
+        "width": w, "height": h, "deviceScaleFactor": z, "mobile": false,
+        "screenWidth": w, "screenHeight": h,
+    })
+}
+
+/// `Input.dispatchMouseEvent`'s parameters for `ev` (device pixels, in the
+/// viewport) at `zoom`; `None` for what the page does not take.
+pub fn mouse_params(ev: &MouseEvent, zoom: f64, clicks: u32) -> Option<Value> {
+    let z = if zoom.is_finite() && zoom > 0.0 { zoom } else { 1.0 };
+    let (x, y) = (f64::from(ev.x) / z, f64::from(ev.y) / z);
+    let modifiers = cdp_modifiers(ev.modifiers);
+    let button = |b: MouseButton| match b {
+        MouseButton::Left => ("left", 1),
+        MouseButton::Right => ("right", 2),
+        MouseButton::Middle => ("middle", 4),
+        MouseButton::Other(8) => ("back", 8),
+        MouseButton::Other(9) => ("forward", 16),
+        MouseButton::Other(_) => ("none", 0),
+    };
+    let base = |kind: &str| json!({ "type": kind, "x": x, "y": y, "modifiers": modifiers });
+    Some(match ev.kind {
+        MouseEventKind::Press(b) | MouseEventKind::Release(b) => {
+            let (name, bits) = button(b);
+            let pressed = matches!(ev.kind, MouseEventKind::Press(_));
+            let mut p = base(if pressed { "mousePressed" } else { "mouseReleased" });
+            p["button"] = json!(name);
+            p["buttons"] = json!(if pressed { bits } else { 0 });
+            p["clickCount"] = json!(clicks.max(1));
+            p
+        }
+        MouseEventKind::Drag(b) => {
+            let (name, bits) = button(b);
+            let mut p = base("mouseMoved");
+            p["button"] = json!(name);
+            p["buttons"] = json!(bits);
+            p
+        }
+        MouseEventKind::Move => base("mouseMoved"),
+        MouseEventKind::Scroll(d) => {
+            // A notch as Chromium takes a wheel's: 100 CSS pixels.
+            let (dx, dy) = match d {
+                ScrollDirection::Up => (0.0, -100.0),
+                ScrollDirection::Down => (0.0, 100.0),
+                ScrollDirection::Left => (-100.0, 0.0),
+                ScrollDirection::Right => (100.0, 0.0),
+            };
+            wheel(base("mouseWheel"), dx, dy)
+        }
+        MouseEventKind::ScrollBy { dx, dy, unit, .. } => {
+            let per = match unit {
+                // Screen pixels, as the page's CSS pixels at this zoom.
+                ScrollUnit::Pixel => 1.0 / z,
+                ScrollUnit::Line => 100.0,
+            };
+            wheel(base("mouseWheel"), f64::from(dx) / 100.0 * per, f64::from(dy) / 100.0 * per)
+        }
+        MouseEventKind::Leave | MouseEventKind::Pinch { .. } => return None,
+    })
+}
+
+fn wheel(mut p: Value, dx: f64, dy: f64) -> Value {
+    p["deltaX"] = json!(dx);
+    p["deltaY"] = json!(dy);
+    p
+}
+
+/// The protocol's modifier bits: Alt 1, Ctrl 2, Meta 4, Shift 8.
+fn cdp_modifiers(m: Modifiers) -> u32 {
+    let mut bits = 0;
+    if m.contains(Modifiers::ALT) {
+        bits |= 1;
+    }
+    if m.contains(Modifiers::CTRL) {
+        bits |= 2;
+    }
+    if m.contains(Modifiers::SUPER) || m.contains(Modifiers::META) {
+        bits |= 4;
+    }
+    if m.contains(Modifiers::SHIFT) {
+        bits |= 8;
+    }
+    bits
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use termpix_core::input::{CoordUnit, ScrollPhase};
+
+    use super::*;
+
+    /// Records what is sent; ids from 1.
+    #[derive(Default)]
+    struct Rec(Mutex<Vec<(Option<String>, String, Value)>>);
+
+    impl cdp::Send for Rec {
+        fn send(&self, session: Option<&str>, method: &str, params: Value) -> io::Result<u64> {
+            let mut v = self.0.lock().unwrap();
+            v.push((session.map(str::to_owned), method.to_owned(), params));
+            Ok(v.len() as u64)
+        }
+    }
+
+    impl Rec {
+        fn methods(&self) -> Vec<String> {
+            self.0.lock().unwrap().iter().map(|(_, m, _)| m.clone()).collect()
+        }
+        fn last(&self, method: &str) -> (Option<String>, Value) {
+            let v = self.0.lock().unwrap();
+            let (s, _, p) = v.iter().rev().find(|(_, m, _)| m == method).unwrap_or_else(|| panic!("no {method}"));
+            (s.clone(), p.clone())
+        }
+        fn len(&self) -> u64 {
+            self.0.lock().unwrap().len() as u64
+        }
+    }
+
+    /// A page opened and attached as session `S1` of target `T1`.
+    fn attached(rec: &Rec) -> Page {
+        let mut p = Page::open(rec, "http://x.test/", (800, 600), 1.0).unwrap();
+        p.reply(rec, 1, Ok(json!({ "targetId": "T1" }))).unwrap();
+        p.reply(rec, 2, Ok(json!({ "sessionId": "S1" }))).unwrap();
+        p
+    }
+
+    #[test]
+    fn a_page_creates_attaches_then_sets_up_its_session() {
+        let rec = Rec::default();
+        let p = attached(&rec);
+        assert_eq!((p.target(), p.session()), (Some("T1"), Some("S1")));
+        assert_eq!(
+            rec.methods(),
+            [
+                "Target.createTarget",
+                "Target.attachToTarget",
+                "Page.enable",
+                "Runtime.enable",
+                "Emulation.setScrollbarsHidden",
+                "Emulation.setDeviceMetricsOverride",
+                "Page.navigate",
+                "Page.startScreencast",
+            ]
+        );
+        assert_eq!(rec.last("Target.attachToTarget").1, json!({ "targetId": "T1", "flatten": true }));
+        let (s, nav) = rec.last("Page.navigate");
+        assert_eq!((s.as_deref(), nav), (Some("S1"), json!({ "url": "http://x.test/" })));
+        assert_eq!(rec.last("Page.startScreencast").1["maxWidth"], 800);
+    }
+
+    #[test]
+    fn nothing_is_sent_to_a_session_before_it_is_attached() {
+        let rec = Rec::default();
+        let mut p = Page::open(&rec, "http://x.test/", (800, 600), 1.0).unwrap();
+        p.set_zoom(&rec, 2.0).unwrap();
+        p.scroll(&rec, Scroll::Down).unwrap();
+        assert_eq!(rec.methods(), ["Target.createTarget"]);
+        p.reply(&rec, 1, Ok(json!({ "targetId": "T1" }))).unwrap();
+        p.reply(&rec, 2, Ok(json!({ "sessionId": "S1" }))).unwrap();
+        // The zoom asked for meanwhile is what it attaches with.
+        assert_eq!(rec.last("Emulation.setDeviceMetricsOverride").1["deviceScaleFactor"], 2.0);
+    }
+
+    #[test]
+    fn zoom_lays_the_page_out_narrower_and_draws_it_larger() {
+        assert_eq!(
+            metrics((800, 600), 2.0),
+            json!({ "width": 400.0, "height": 300.0, "deviceScaleFactor": 2.0, "mobile": false,
+                "screenWidth": 400.0, "screenHeight": 300.0 })
+        );
+        assert_eq!(metrics((800, 600), 0.5)["width"], 1600.0);
+        assert_eq!(metrics((800, 600), f64::NAN)["deviceScaleFactor"], 1.0, "a bad zoom is 100%");
+        let rec = Rec::default();
+        let mut p = attached(&rec);
+        p.set_zoom(&rec, 1.25).unwrap();
+        assert_eq!(rec.last("Emulation.setDeviceMetricsOverride").1["width"], 640.0);
+        assert_eq!(p.zoom(), 1.25);
+    }
+
+    #[test]
+    fn mouse_events_become_the_protocol_s_at_the_zoom() {
+        let ev = |kind, x, y| MouseEvent { kind, x, y, unit: CoordUnit::Pixel, modifiers: Modifiers::NONE };
+        let p = mouse_params(&ev(MouseEventKind::Press(MouseButton::Left), 100, 50), 2.0, 2).unwrap();
+        assert_eq!(
+            p,
+            json!({ "type": "mousePressed", "x": 50.0, "y": 25.0, "modifiers": 0, "button": "left",
+                "buttons": 1, "clickCount": 2 })
+        );
+        let r = mouse_params(&ev(MouseEventKind::Release(MouseButton::Left), 10, 10), 1.0, 1).unwrap();
+        assert_eq!((r["type"].as_str(), r["buttons"].as_u64()), (Some("mouseReleased"), Some(0)));
+        let d = mouse_params(&ev(MouseEventKind::Drag(MouseButton::Left), 10, 10), 1.0, 1).unwrap();
+        assert_eq!((d["type"].as_str(), d["buttons"].as_u64()), (Some("mouseMoved"), Some(1)));
+        let w = mouse_params(&ev(MouseEventKind::Scroll(ScrollDirection::Down), 0, 0), 1.0, 1).unwrap();
+        assert_eq!((w["type"].as_str(), w["deltaY"].as_f64()), (Some("mouseWheel"), Some(100.0)));
+        let by = MouseEventKind::ScrollBy { dx: 0, dy: 3000, unit: ScrollUnit::Pixel, phase: ScrollPhase::Touch };
+        assert_eq!(mouse_params(&ev(by, 0, 0), 2.0, 1).unwrap()["deltaY"], 15.0, "30 screen px at 200%");
+        let mut shifted = ev(MouseEventKind::Move, 0, 0);
+        shifted.modifiers = Modifiers::from_bits(Modifiers::SHIFT.bits() | Modifiers::CTRL.bits());
+        assert_eq!(mouse_params(&shifted, 1.0, 1).unwrap()["modifiers"], 10);
+        assert!(mouse_params(&ev(MouseEventKind::Leave, 0, 0), 1.0, 1).is_none());
+    }
+
+    #[test]
+    fn titles_and_urls_follow_the_target() {
+        let rec = Rec::default();
+        let mut p = attached(&rec);
+        let info = |id: &str, url: &str, title: &str| json!({ "targetInfo": { "targetId": id, "url": url, "title": title, "type": "page" } });
+        let ev = |p: &mut Page, m: &str, v: &Value| p.event(&rec, m, v).unwrap();
+        assert!(ev(&mut p, "Target.targetInfoChanged", &info("T2", "http://other/", "Other")).is_empty());
+        assert_eq!(ev(&mut p, "Target.targetInfoChanged", &info("T1", "http://x.test/a", "x.test")), [Out::Renamed]);
+        assert_eq!(p.url(), "http://x.test/a");
+        let nav = json!({ "frame": { "id": "F", "url": "http://x.test/b" } });
+        assert_eq!(ev(&mut p, "Page.frameNavigated", &nav), [Out::Renamed]);
+        assert_eq!(p.url(), "http://x.test/b");
+        let child = json!({ "frame": { "id": "G", "parentId": "F", "url": "http://ads/" } });
+        assert!(ev(&mut p, "Page.frameNavigated", &child).is_empty(), "frames inside the page do not count");
+        // The title is read from the page once it loads.
+        assert!(ev(&mut p, "Page.loadEventFired", &json!({})).is_empty());
+        let (s, read) = rec.last("Runtime.evaluate");
+        assert_eq!((s.as_deref(), read["expression"].as_str()), (Some("S1"), Some("document.title")));
+        let id = rec.len();
+        let out = p.reply(&rec, id, Ok(json!({ "result": { "type": "string", "value": "A page" } }))).unwrap();
+        assert_eq!((out, p.title()), (vec![Out::Renamed], "A page"));
+    }
+
+    #[test]
+    fn frames_are_acknowledged_in_its_session_and_hidden_pages_stop_them() {
+        let rec = Rec::default();
+        let mut p = attached(&rec);
+        p.shown_frame(&rec, 42).unwrap();
+        assert_eq!(rec.last("Page.screencastFrameAck"), (Some("S1".into()), json!({ "sessionId": 42 })));
+        p.set_shown(&rec, false).unwrap();
+        assert_eq!(rec.methods().last().unwrap(), "Page.stopScreencast");
+        p.set_shown(&rec, true).unwrap();
+        assert_eq!(rec.methods().last().unwrap(), "Page.startScreencast");
+        p.resize(&rec, (400, 300)).unwrap();
+        assert_eq!(rec.last("Page.startScreencast").1["maxWidth"], 400, "the frames follow the size");
+    }
+
+    #[test]
+    fn the_selection_and_history_come_back_through_replies() {
+        let rec = Rec::default();
+        let mut p = attached(&rec);
+        p.copy(&rec).unwrap();
+        let id = rec.len();
+        assert!(p.owns(id));
+        let out = p.reply(&rec, id, Ok(json!({ "result": { "type": "string", "value": "hello" } }))).unwrap();
+        assert_eq!(out, [Out::Copied("hello".into())]);
+        p.go(&rec, -1).unwrap();
+        let id = rec.len();
+        let hist = json!({ "currentIndex": 1, "entries": [{ "id": 10 }, { "id": 11 }] });
+        p.reply(&rec, id, Ok(hist)).unwrap();
+        assert_eq!(rec.last("Page.navigateToHistoryEntry").1, json!({ "entryId": 10 }));
+        p.scroll(&rec, Scroll::Bottom).unwrap();
+        assert!(rec.last("Runtime.evaluate").1["expression"].as_str().unwrap().contains("scrollHeight"));
+        let id = rec.len();
+        assert_eq!(p.reply(&rec, id, Err("boom".into())).unwrap(), [Out::Failed("boom".into())]);
+        assert!(!p.owns(id), "a reply is taken once");
+    }
+}

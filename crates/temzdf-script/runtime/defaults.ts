@@ -6,7 +6,7 @@
 // vim.disable();` (or maps over them: its mappings come later and are
 // tried first). Built-in modes: `normal` (operating), `terminal`
 // (pass-through, terminal panes), `pdf` (PDF panes), `markdown` (Markdown
-// viewers' graphics mode), `input` (prompts) and
+// viewers' graphics mode), `webview` (web pages), `input` (prompts) and
 // `edit` (text panes: typed characters go in), `visual` (a terminal's
 // visual mode).
 import buffers from "temzdf/buffers";
@@ -16,6 +16,7 @@ import input from "temzdf/mode/input";
 import normal from "temzdf/mode/normal";
 import pdf from "temzdf/pane/pdf";
 import markdown from "temzdf/pane/markdown";
+import webview from "temzdf/pane/webview";
 import terminal from "temzdf/pane/terminal";
 import { commandLine as cmdlineCompletion, keys as completionKeys } from "temzdf/ff/completion";
 import { finderCommand, finderKeys } from "temzdf/ff";
@@ -31,6 +32,8 @@ buffers.enable();
 vim.enable();
 // After vim: its text-mode keys (<CR> on a link) are tried first.
 markdown.enable();
+// Web pages (a prototype): :browser URL, the mode `webview`.
+webview.enable();
 // :preview FILE: a PDF or Markdown file in its viewer, in the focused pane.
 preview.enable();
 // Completion's keys in the modes where text is typed: <C-n>/<C-p> select

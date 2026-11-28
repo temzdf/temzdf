@@ -812,3 +812,123 @@ fn the_prompt_history_comes_back_after_a_reload() {
     let list = r#"(await import("temzdf/history")).default.list("cmdline")"#;
     assert_eq!(eval(&mut s, &rx, list), Ok(Some(r#"["set nonumber"]"#.into())));
 }
+
+/// A Chromium-based browser on PATH, as `:browser` looks for one.
+#[cfg(unix)]
+fn chromium_on_path() -> bool {
+    let Some(path) = std::env::var_os("PATH") else { return false };
+    ["chromium", "chromium-browser", "google-chrome-stable", "google-chrome"]
+        .iter()
+        .any(|n| std::env::split_paths(&path).any(|d| d.join(n).is_file()))
+}
+
+/// Serve `pages` (path, HTML) from 127.0.0.1 until the test ends.
+#[cfg(unix)]
+fn serve_pages(pages: &'static [(&'static str, &'static str)]) -> String {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut s) = stream else { continue };
+            let mut req = [0; 2048];
+            let n = s.read(&mut req).unwrap_or(0);
+            let line = String::from_utf8_lossy(&req[..n]);
+            let path = line.split_whitespace().nth(1).unwrap_or("/");
+            let body = pages.iter().find(|(p, _)| *p == path).map_or("", |(_, b)| *b);
+            let _ = write!(
+                s,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    format!("http://{addr}/")
+}
+
+#[test]
+#[cfg(unix)]
+#[cfg_attr(miri, ignore = "a browser process")]
+fn browser_opens_a_web_page_in_the_pane_and_it_scrolls_zooms_and_follows_links() {
+    if !chromium_on_path() {
+        eprintln!("skipped: no Chromium-based browser on PATH");
+        return;
+    }
+    const PAGES: &[(&str, &str)] = &[
+        (
+            "/",
+            r#"<!doctype html><title>First</title><style>body{margin:0;font:20px sans-serif} p{height:500px;margin:0}
+#l{position:fixed;top:0;left:0;width:200px;height:60px;background:#88f;display:block}</style>
+<a id="l" href="/second">second</a><p style="background:#fcc">red</p><p style="background:#cfc">green</p><p>end</p>"#,
+        ),
+        ("/second", "<!doctype html><title>Second</title><p>the second page</p>"),
+    ];
+    let url = serve_pages(PAGES);
+    let dir = TempDir::new("browser");
+    let (mut s, rx) = open(Open::Terminal, &dir.0);
+    // In a pane of its own, so that deleting its buffer leaves one.
+    s.run_command("split", &[], Instant::now()).unwrap();
+    settle(&mut s, &rx, true, None);
+    let pane = s.focus();
+    let errs = type_keys(&mut s, &rx, &format!("<C-b>:browser {url}<CR>"), None).unwrap();
+    assert!(errs.is_empty(), "{errs:?}");
+    // Frames come from another process: wait for what is wanted.
+    let wait = |s: &mut Session, what: &str, done: &dyn Fn(&Session) -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !done(s) {
+            assert!(Instant::now() < deadline, "no {what} in time");
+            if let Ok(ev) = rx.recv_timeout(Duration::from_millis(20)) {
+                s.handle(ev, Instant::now());
+            }
+            let _ = s.frame();
+        }
+    };
+    let image = |s: &Session| -> Option<Vec<u8>> {
+        let Some(Kind::Webview { buf }) = s.panes.get(&pane).map(|e| &e.kind) else { return None };
+        let key = s.webviews.get(buf)?.image_key()?;
+        Some(s.images.get(key)?.pixels.to_vec())
+    };
+    wait(&mut s, "web page", &|s| image(s).is_some());
+    assert_eq!(s.current_mode(), "webview");
+    wait(&mut s, "title", &|s| s.buffer_info(s.pane_buffer(pane).unwrap()).is_some_and(|(_, n)| n == "First"));
+    let frame = s.frame();
+    assert!(frame.layers.iter().any(|l| l.dst.w > 0), "the page is a layer: {:?}", frame.layers);
+    // The page's own frame (not the blank one before it): more than one colour.
+    wait(&mut s, "the page's frame", &|s| image(s).is_some_and(|i| i.chunks(4).any(|p| p != &i[..4])));
+    if let Some(out) = std::env::var_os("TEMZDF_WEBVIEW_DUMP") {
+        let Some(Kind::Webview { buf }) = s.panes.get(&pane).map(|e| &e.kind) else { unreachable!() };
+        let img = s.images.get(s.webviews[buf].image_key().unwrap()).unwrap();
+        let file = std::fs::File::create(out).unwrap();
+        let mut enc = png::Encoder::new(file, img.width, img.height);
+        enc.set_color(png::ColorType::Rgba);
+        enc.write_header().unwrap().write_image_data(&img.pixels).unwrap();
+    }
+    // A key scrolls it: the frame changes.
+    let before = image(&s).unwrap();
+    type_keys(&mut s, &rx, "G", None).unwrap();
+    wait(&mut s, "scrolled frame", &|s| image(s).is_some_and(|i| i != before));
+    // Zoom by the steps.
+    type_keys(&mut s, &rx, "+", None).unwrap();
+    let (z, _) = s.run_command("webview.zoom", &[], Instant::now()).unwrap();
+    assert_eq!(z, ScriptValue::Num(1.1));
+    type_keys(&mut s, &rx, "0", None).unwrap();
+    // A click on the link (fixed at the top left) goes to its page.
+    type_keys(&mut s, &rx, "gg", None).unwrap();
+    let left = termpix_core::input::MouseButton::Left;
+    for kind in [MouseEventKind::Press(left), MouseEventKind::Release(left)] {
+        let (c, cell) = (s.panes[&pane].content(), s.geometry.cell);
+        let (x, y) = ((c.x + 2) * cell.width as i32, (c.y + 1) * cell.height as i32);
+        s.mouse(&MouseEvent { kind, x, y, unit: CoordUnit::Pixel, modifiers: Modifiers::NONE }, Instant::now());
+    }
+    wait(&mut s, "second page", &|s| s.buffer_info(s.pane_buffer(pane).unwrap()).is_some_and(|(_, n)| n == "Second"));
+    // Back.
+    type_keys(&mut s, &rx, "<C-o>", None).unwrap();
+    wait(&mut s, "first page again", &|s| {
+        s.buffer_info(s.pane_buffer(pane).unwrap()).is_some_and(|(_, n)| n == "First")
+    });
+    // Its buffer deleted: the browser ends with the last page.
+    let buf = s.pane_buffer(pane).unwrap();
+    s.run_command("delete-buffer", &[ScriptValue::Num(f64::from(buf))], Instant::now()).unwrap();
+    settle(&mut s, &rx, true, None);
+    assert!(s.browser.is_none() && s.webviews.is_empty());
+}

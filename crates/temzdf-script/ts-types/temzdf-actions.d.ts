@@ -540,6 +540,25 @@ declare module "temzdf" {
       /** The headings of the Markdown file a pane shows: level, text, anchor and source line (0-based) */
       outline(pane?: number): { level: number; text: string; anchor: string; line: number }[];
     };
+    webview: {
+      /** Open an http(s) `url` in a new web page shown in `pane` (the focused one) instead of what it shows, drawn by the Chromium-based browser `executable` (started with the first page, ended with the last). Returns the pane */
+      open(url: string, opts: { executable: string; pane?: number }): number;
+      /** A web page's zoom (the focused pane's; 1 is 100%) */
+      zoom(opts?: { pane?: number }): number;
+      /** Lay a web page out at zoom `factor` (1 is 100%), as the browser's own zoom does */
+      setZoom(factor: number, opts?: { pane?: number }): void;
+      /** Scroll a web page */
+      scroll(
+        how: "down" | "up" | "halfDown" | "halfUp" | "pageDown" | "pageUp" | "top" | "bottom",
+        opts?: { pane?: number },
+      ): void;
+      /** Back in a web page's history */
+      back(opts?: { pane?: number }): void;
+      /** Forward in a web page's history */
+      forward(opts?: { pane?: number }): void;
+      /** Copy a web page's selection into the copy history */
+      copy(opts?: { pane?: number }): void;
+    };
     /** For scripts' tests (temzdf/test drives the session with these; a script's function or dispatched task only, not `temzdf action`) */
     test: {
       /** Type `keys` (key notation) one at a time, each once the session settled after the one before (mapped functions done, no script running or waiting to run), then wait until it settled again; `flush` (default true) runs a prefix still waiting for a longer mapping as if its time ran out, `remap` false feeds the keys without mappings. Resolves with the error messages and the other messages shown meanwhile, the keys still pending and the mode */

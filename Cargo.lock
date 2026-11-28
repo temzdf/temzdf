@@ -5924,6 +5924,7 @@ dependencies = [
  "temzdf-texteditor",
  "temzdf-tty",
  "temzdf-watchfs",
+ "temzdf-webview",
  "termpix",
  "termpix-core",
  "termpix-ui",
@@ -5988,6 +5989,17 @@ version = "0.1.0"
 dependencies = [
  "notify",
  "temzdf-paths",
+]
+
+[[package]]
+name = "temzdf-webview"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "libc",
+ "png",
+ "serde_json",
+ "termpix-core",
 ]
 
 [[package]]

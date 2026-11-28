@@ -406,7 +406,7 @@ declare module "temzdf" {
   /** Run `fn` at the safe point: after the current invocation and its hooks, before the next key, in the order scheduled. Hooks change things this way (only InvokePost and SessionReady hooks may act themselves). */
   export function schedule(fn: () => void): void;
   /** The kinds of panes and buffers (a Markdown viewer's pane and its document are `markdown` in either mode; `markdown.mode()` tells which). */
-  export type PaneKind = "pdf" | "terminal" | "edit" | "markdown";
+  export type PaneKind = "pdf" | "terminal" | "edit" | "markdown" | "webview";
   /** A text buffer's attributes (Vim's buftype, several at once): `nofile` never modified, written only to a path given; `unlisted` left out of buffers(). */
   export type BufferAttr = "nofile" | "unlisted" | "readonly" | "nomodifiable";
   /** A swap file found when a file was opened, of a session that is gone (SwapExists, swapInfo). `time` is milliseconds since the epoch; `newer`: the file is newer than the swap file. */
@@ -1021,6 +1021,25 @@ declare module "temzdf" {
       /** The headings of the Markdown file a pane shows: level, text, anchor and source line (0-based) */
       outline(pane?: number): { level: number; text: string; anchor: string; line: number }[];
     };
+    webview: {
+      /** Open an http(s) `url` in a new web page shown in `pane` (the focused one) instead of what it shows, drawn by the Chromium-based browser `executable` (started with the first page, ended with the last). Returns the pane */
+      open(url: string, opts: { executable: string; pane?: number }): number;
+      /** A web page's zoom (the focused pane's; 1 is 100%) */
+      zoom(opts?: { pane?: number }): number;
+      /** Lay a web page out at zoom `factor` (1 is 100%), as the browser's own zoom does */
+      setZoom(factor: number, opts?: { pane?: number }): void;
+      /** Scroll a web page */
+      scroll(
+        how: "down" | "up" | "halfDown" | "halfUp" | "pageDown" | "pageUp" | "top" | "bottom",
+        opts?: { pane?: number },
+      ): void;
+      /** Back in a web page's history */
+      back(opts?: { pane?: number }): void;
+      /** Forward in a web page's history */
+      forward(opts?: { pane?: number }): void;
+      /** Copy a web page's selection into the copy history */
+      copy(opts?: { pane?: number }): void;
+    };
     /** For scripts' tests (temzdf/test drives the session with these; a script's function or dispatched task only, not `temzdf action`) */
     test: {
       /** Type `keys` (key notation) one at a time, each once the session settled after the one before (mapped functions done, no script running or waiting to run), then wait until it settled again; `flush` (default true) runs a prefix still waiting for a longer mapping as if its time ran out, `remap` false feeds the keys without mappings. Resolves with the error messages and the other messages shown meanwhile, the keys still pending and the mode */
@@ -1158,6 +1177,31 @@ const _default: Keyset;
 
 export {
 	_default as default,
+};
+
+}
+
+declare module "temzdf/pane/webview" {
+/** Settings (webview.options in a configuration). */
+export const options: {
+	/** The zoom steps `+` and `-` go through (1 is 100%): Chrome's by default. */
+	zoomLevels: number[];
+};
+/** The zoom step after (`dir` 1) or before (-1) `now` in `levels`. */
+export function nextZoom(levels: readonly number[], now: number, dir: 1 | -1): number;
+/** Web pages' keys and `:browser` (namespace builtin-pane-webview). */
+const webview: {
+	enable: () => void;
+	disable: () => void;
+	readonly enabled: boolean;
+	options: {
+		/** The zoom steps `+` and `-` go through (1 is 100%): Chrome's by default. */
+		zoomLevels: number[];
+	};
+};
+
+export {
+	webview as default,
 };
 
 }

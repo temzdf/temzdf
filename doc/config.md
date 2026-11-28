@@ -18,6 +18,7 @@ removing the hooks), `enabled` says which:
 | `temzdf/pane/pdf` | `builtin-pane-pdf` | PDF panes' keys, `/` to search |
 | `temzdf/pane/terminal` | `builtin-pane-terminal` | terminal panes' keys, their visual mode (`<C-b>[`), no status line on terminal panes |
 | `temzdf/pane/markdown` | `builtin-pane-markdown` | the Markdown viewer's keys: its graphics mode, links and the outline in its text mode |
+| `temzdf/pane/webview` | `builtin-pane-webview` | web pages (a prototype): `:browser URL` and the mode `webview` |
 | `temzdf/mode/normal` | `builtin-mode-normal` | the normal mode: panes, tab pages, floating panes, `<C-b>]` put, detach, kill |
 | `temzdf/mode/input` | `builtin-mode-input` | prompts' `input` mode (readline's keys, `<CR>`, `<Esc>`) |
 | `temzdf/buffers` | `builtin-buffers` | hooks: unsaved changes kept, files changed elsewhere read again |
@@ -1405,6 +1406,31 @@ only, `<CR>` follows the link at the cursor (elsewhere it moves down as
 Vim's), `<BS>` goes back, `<Tab>` the graphics mode and `gO` the outline:
 a floating list of the headings (`j`/`k`, `<CR>` goes there, `q`/`<Esc>`
 closes).
+
+## Web pages (prototype)
+
+`:browser URL` (`temzdf/pane/webview`) shows an `http://` or `https://`
+page in the focused pane, instead of what it shows, drawn by a headless
+Chromium-based browser found on `PATH` (`chromium`, `chromium-browser`,
+`google-chrome-stable`, `google-chrome`; none: an error), started with the
+first page and ended with the last (`doc/design/webview.md`; Unix only for
+now). A page is a buffer of the kind `webview` named by its title; hidden,
+it stops drawing; deleted, its tab in the browser closes.
+
+- The mouse goes to the page: the wheel scrolls it, clicks follow links,
+  dragging selects (releasing the button copies the selection into the
+  copy history). Links opening new windows do nothing yet; nothing can be
+  typed into the page yet.
+- The mode `webview`: `j`/`k` (`<Down>`/`<Up>`), `<C-d>`/`<C-u>` half
+  screens, `<C-f>`/`<C-b>` (`<PageDown>`/`<PageUp>`) screens, `gg`/`G`
+  the top/bottom, `+`/`=`, `-` and `0` zoom (laid out again, as the
+  browser's own zoom; steps from `webview.options.zoomLevels`, Chrome's by
+  default), `<C-o>`/`<C-i>` back/forward, `y` copies the selection.
+- Actions: `webview.open(url, { executable, pane? })`,
+  `webview.zoom({ pane? })`, `webview.setZoom(factor, { pane? })`,
+  `webview.scroll(how, { pane? })` (`"down"`, `"up"`, `"halfDown"`,
+  `"halfUp"`, `"pageDown"`, `"pageUp"`, `"top"`, `"bottom"`),
+  `webview.back`, `webview.forward`, `webview.copy` (each `{ pane? }`).
 
 ## Commands
 

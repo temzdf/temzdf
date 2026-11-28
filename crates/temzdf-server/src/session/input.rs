@@ -680,7 +680,11 @@ impl Session {
             return out;
         }
         let local = m.offset(content.x, content.y, cell);
+        if let Kind::Webview { buf } = e.kind {
+            return out.merge(self.webview_mouse(buf, &local.in_pixels(cell), now));
+        }
         match &mut e.kind {
+            Kind::Webview { .. } => out,
             Kind::Markdown { pane, doc } => {
                 let px = local.in_pixels(cell);
                 let page = self.md_docs.get(doc).and_then(|d| d.page(pane.page_key()));

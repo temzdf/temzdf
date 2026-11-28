@@ -30,6 +30,7 @@ Each crate lives in `crates/NAME` (`crates/termpix-core`, `crates/termpix-ui`,
 | `temzdf-texteditor` | `temzdf-scene` (and `ropey`) |
 | `temzdf-markdown` | `temzdf-texteditor` (and `comrak`, `syntect`) |
 | `temzdf-mdview` | `temzdf-scene`, `termpix-core`, `termpix-ui` (and Blitz, RaTeX) |
+| `temzdf-webview` | `termpix-core` (and the user's Chromium, as a child process) |
 | `temzdf-script` | `temzdf-protocol` (and `rquickjs`, `swc_ts_fast_strip`) |
 | `temzdf-script-guest` | `temzdf-script`, `temzdf-protocol` (on `wasm32-wasip1` only) |
 | `temzdf-script-runner` | `temzdf-protocol`, `temzdf-script` (and wasmtime; builds the guest) |
@@ -107,6 +108,10 @@ Each crate lives in `crates/NAME` (`crates/termpix-core`, `crates/termpix-ui`,
 - `temzdf-mdview`: the viewer's graphics mode: pages laid out and painted
   by Blitz in shared strips, panes scrolled, zoomed and searched over
   them, their status line; math by RaTeX. No terminal code.
+- `temzdf-webview`: web pages (a prototype, `doc/design/webview.md`): a
+  headless Chromium of the user's driven over the DevTools protocol through
+  a pipe, one target per page, its screencast frames decoded on the reading
+  thread. No terminal code.
 - (not in this repository) `libtexprintf`: TeX math as Unicode text for
   the Markdown viewer's text mode, wrapping libtexprintf (utftex's
   library, C, vendored unmodified and built with `cc`), from

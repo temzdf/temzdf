@@ -1,0 +1,100 @@
+# Webview panes (prototype)
+
+Web pages in panes: `:browser URL` shows a page, drawn by a headless
+Chromium as pixels, scrolled, selected, zoomed and clicked through. A
+prototype to see how it feels, on the branch `dev-webview`, built as step
+5 of `doc/design/session-server.md` ("web panes") begins; the research
+behind it is `doc/survey/webview-viewer.md`. Decided with the user on
+2026-11-29; **(user)** marks the user's decisions. What was left for later
+is in `todo.md` ("Deferred").
+
+## The engine
+
+- **Headless Chromium over the DevTools protocol (CDP)** **(user)**: the
+  only engine that runs the pages people use today (JavaScript building
+  them) and hands out pixels from a process of its own. Servo is too slow
+  in software yet, Blitz runs no JavaScript, system webviews give no pixels
+  back (the survey's comparison).
+- **The user's own Chromium-based browser** **(user)**: temzdf neither
+  bundles nor downloads one. The script side looks for it on `PATH`
+  (`chromium`, `chromium-browser`, `google-chrome-stable`, `google-chrome`,
+  through `temzdf/process`'s `exepath`) and hands the path to the server:
+  which browser is a policy, kept in the scripts. Choosing it in the
+  configuration is for later.
+- **A thin synchronous client of our own** **(user)**
+  (`crates/temzdf-webview`), not `chromiumoxide` (tokio only, 119 crates
+  with hyper and reqwest, 5 MB of generated protocol compiled every build)
+  nor `headless_chrome` (synchronous but WebSocket only and the whole
+  protocol generated at build time, events on its own threads): the subset
+  a pane needs is about fifteen methods and events, and the session server
+  has no async runtime.
+- **A pipe, not a port** **(user)**: Chromium started with
+  `--remote-debugging-pipe` reads commands on fd 3 and writes on fd 4
+  (JSON, each message ended by NUL). A debugging port listens on
+  127.0.0.1 without authentication, so any local user could take the
+  browser over (its cookies, `file://`); the pipe is the parent's alone,
+  and needs no WebSocket crate. Setting up fds 3 and 4 takes `pre_exec`
+  (unsafe, async-signal-safe calls only). **Unix only for now** **(user)**:
+  on Windows Chromium wants them as CRT descriptors 3 and 4, passed through
+  `STARTUPINFO.lpReserved2` (as libuv does for Puppeteer and Playwright),
+  which `std::process` cannot do; until that is written, opening a page
+  fails there with a message.
+- **One browser per session** **(user)**, started by the first page,
+  ended with the last: a page is a target (a tab) attached in flat mode,
+  its messages told apart by `sessionId`. A temporary profile
+  (`--user-data-dir` in a new 0700 directory, removed at the end) keeps
+  the user's own profile out; the sandbox stays on.
+
+## A page in a pane
+
+- `:browser URL` replaces what the focused pane shows **(user)**, a web
+  pane too (opening another URL in the same page is for later). Only
+  `http://` and `https://` **(user)**; anything else, or no URL, is an
+  error.
+- A page is a buffer of the kind `webview` **(user)**: replaced or closed,
+  its pane's page stays hidden (`:b` shows it again) with its screencast
+  stopped; deleting the buffer closes the target. Shown in two panes, both
+  show its frames, sized for the pane focused last. Its name is its title
+  (read from `document.title` after each load: headless Chromium's target
+  info keeps the host as the title), else its URL.
+- **Frames**: `Page.startScreencast` **(user)**, PNG (JPEG blurs text),
+  one frame in flight, acknowledged once shown, so Chromium waits when the
+  session cannot keep up; nothing comes while the page is still. The
+  viewport is the pane's size in device pixels. Frames are decoded on the
+  reading thread and shown whole, as one image: no diff yet **(user)**.
+  Diffing helps little when scrolling (the whole view moves); what would
+  help is shifting the last frame or rendering taller than the view, to be
+  measured first.
+- **Scrolling** **(user)**: the wheel goes to Chromium as it is (it picks
+  what scrolls); keys of the `webview` mode scroll by script
+  (`window.scrollBy`), no glide of our own.
+- **Selection** **(user)**: mouse presses, drags and releases go to
+  Chromium (click counts made by the pane, as `MouseEvent` has none), its
+  own selection kept; releasing the button, or `y`, copies the selection's
+  text (`getSelection()`) into the copy history.
+- **Zoom** **(user)**: the browser's own kind, laid out again:
+  `Emulation.setDeviceMetricsOverride` with a CSS viewport `1 / zoom` as
+  wide and a device scale factor of `zoom` (screen size to match, not
+  mobile, scrollbars hidden). CDP has no zoom command (Chrome's zoom steps
+  live in its UI, absent headless), so the steps are the scripts':
+  `webview.options.zoomLevels`, Blink's `kPresetBrowserZoomFactors` by
+  default; the server takes a factor. Per pane, kept across pages.
+- **Links** **(user)**: clicks and hovering go to Chromium; `<C-o>` and
+  `<C-i>` go back and forward in its history. Links opening new tabs or
+  windows do nothing for now (exposing that to the user's scripts is for
+  later). No typing into the page **(user)**.
+- Before the first frame the pane shows the URL and "loading…"; when the
+  browser exits it says so (`:browser` starts it again); a page that fails
+  to load shows Chromium's error page.
+
+## Tests
+
+- The client against a fake Chromium, every run: messages split on NUL
+  however reads cut them, replies matched to their commands, sessions,
+  screencast frames decoded and acknowledged, mouse events and zoom turned
+  into the protocol's parameters, titles and URLs followed, the stream's
+  end reported.
+- Against the real Chromium when one is on `PATH` (skipped, saying so,
+  otherwise; neither the dev shell nor CI has one: nixpkgs' is 1.7 GiB):
+  a page served by the test shows, scrolls, has its selection read, zooms
+  and follows a link (`crates/temzdf-webview/tests/chromium.rs`).

@@ -103,6 +103,7 @@ impl Session {
             let covers = self.covers(Some(id));
             let covers_px: Vec<Rect> = covers.iter().map(|r| self.pixels(r)).collect();
             let Some(e) = self.panes.get_mut(&id) else { continue };
+            let pane_content = e.content();
             let frame = match &mut e.kind {
                 Kind::Text { buf, view } => {
                     let t = self.texts.get(buf);
@@ -169,6 +170,7 @@ impl Session {
                     complete &= pane.viewer.is_complete();
                     frame
                 }
+                Kind::Webview { buf } => webview::frame(self.webviews.get(buf), pane_content, cell),
                 Kind::Term { buf, view } => match self.terms.get_mut(buf) {
                     Some(t) => {
                         let mut frame = view.frame(&mut t.term, &mut self.images);
@@ -189,15 +191,18 @@ impl Session {
             // line saying it cannot show.
             if content.h > 0 {
                 let kind = match &e.kind {
-                    Kind::Pdf { .. } | Kind::Markdown { .. } => RegionKind::Pdf,
+                    Kind::Pdf { .. } | Kind::Markdown { .. } | Kind::Webview { .. } => RegionKind::Pdf,
                     Kind::Term { .. } => RegionKind::Terminal,
                     Kind::Text { .. } => RegionKind::Input,
                 };
                 let images = kind == RegionKind::Pdf || !frame.layers.is_empty();
                 regions.push(Region { pane: id, rect: content, kind, images });
                 if kind == RegionKind::Pdf {
-                    let what =
-                        if matches!(e.kind, Kind::Markdown { .. }) { NO_GRAPHICS_MARKDOWN } else { NO_GRAPHICS_PDF };
+                    let what = match e.kind {
+                        Kind::Markdown { .. } => NO_GRAPHICS_MARKDOWN,
+                        Kind::Webview { .. } => NO_GRAPHICS_WEBVIEW,
+                        _ => NO_GRAPHICS_PDF,
+                    };
                     let line = statusline::centred(what, content);
                     fallback_text.extend(clip::text_pieces(line, &covers));
                 }
@@ -236,6 +241,7 @@ impl Session {
                 Kind::Markdown { pane, doc } => self.md_status(pane, *doc),
                 Kind::Text { buf, view } => Self::text_status(self.texts.get(buf), view, self.history.current()),
                 Kind::Term { .. } => termpix_ui::StatusBar::default(),
+                Kind::Webview { buf } => webview::status(self.webviews.get(buf)),
             };
             let grid = statusline::grid(&bar, e.rect, *id == self.focus());
             text.extend(clip::text_pieces(grid, &self.covers(Some(*id))));

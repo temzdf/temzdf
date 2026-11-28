@@ -96,6 +96,20 @@ server on one `Session`). Next and open:
 
 ## Deferred
 
+- Webview panes (`doc/design/webview.md`, a prototype on `dev-webview`),
+  left for later by the user's decision (2026-11-29): choosing the browser
+  in the configuration (`o.browser`) and looking in macOS's application
+  folders; Windows (Chromium's pipe wants CRT descriptors 3 and 4, passed
+  through `STARTUPINFO.lpReserved2` with a `CreateProcessW` of our own);
+  opening another URL in the same page; links opening new tabs or windows
+  (perhaps a handler the user's scripts decide with: a new pane, the same
+  page, nothing); typing into the page (input fields); sending only what
+  changed and smoother scrolling (shifting the last frame, or rendering
+  taller than the view; measure first); pinch and `Ctrl`+wheel zoom;
+  schemes other than http(s) (`file://`); the page's URL and zoom in the
+  status line; a GUI client's scale factor as the device scale factor;
+  titles a page sets after it loaded (read after each load and navigation
+  only).
 - Working directories (`doc/design/working-directories.md`), not made
   yet by the user's decision (2026-11-28): `:cd -` (each scope's previous
   directory); an event when one changes (as Vim's `DirChanged`; it would

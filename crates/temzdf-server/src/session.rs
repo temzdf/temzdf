@@ -56,6 +56,7 @@ mod tests;
 mod text;
 #[cfg(test)]
 mod vim_tests;
+mod webview;
 mod workspaces;
 
 use frame::Keys;
@@ -97,6 +98,8 @@ pub enum SessionEvent {
     MarkdownStrip(temzdf_mdview::Strip),
     /// A `storage.local` action was done (on the storage thread).
     Storage(storage::StorageDone),
+    /// A message from the web pages' browser (on its reading thread).
+    Webview(temzdf_webview::Incoming),
 }
 
 /// Where a session's events go (returns false once nobody listens).
@@ -146,6 +149,7 @@ impl Outcome {
 const Z_PROGRAMS_MIN: i32 = -1_073_741_698;
 /// What a PDF pane says to frontends without images.
 const NO_GRAPHICS_PDF: &str = "PDF viewer disabled (no kitty graphics protocol support)";
+const NO_GRAPHICS_WEBVIEW: &str = "web pages disabled (no kitty graphics protocol support)";
 const NO_GRAPHICS_MARKDOWN: &str =
     "Markdown graphics mode disabled (no kitty graphics protocol support): markdown.setMode(\"text\")";
 /// The session's own cells: borders, frames, the tab line.
@@ -202,6 +206,7 @@ mod kind_name {
     pub(super) const TERMINAL: &str = "terminal";
     pub(super) const EDIT: &str = "edit";
     pub(super) const MARKDOWN: &str = "markdown";
+    pub(super) const WEBVIEW: &str = "webview";
 }
 
 /// A terminal's name while its program has set no title.
@@ -224,6 +229,10 @@ enum Kind {
     Markdown {
         pane: Box<temzdf_mdview::MdPane>,
         doc: markdown::MdId,
+    },
+    /// A web page (`webview.rs`): its frames, drawn by the browser.
+    Webview {
+        buf: BufferId,
     },
 }
 
@@ -266,28 +275,28 @@ impl PaneEntry {
     fn pdf(&mut self) -> Option<&mut PdfPane> {
         match &mut self.kind {
             Kind::Pdf { pane, .. } => Some(pane),
-            Kind::Term { .. } | Kind::Text { .. } | Kind::Markdown { .. } => None,
+            Kind::Term { .. } | Kind::Text { .. } | Kind::Markdown { .. } | Kind::Webview { .. } => None,
         }
     }
 
     fn doc(&self) -> Option<DocId> {
         match &self.kind {
             Kind::Pdf { doc, .. } => Some(*doc),
-            Kind::Term { .. } | Kind::Text { .. } | Kind::Markdown { .. } => None,
+            Kind::Term { .. } | Kind::Text { .. } | Kind::Markdown { .. } | Kind::Webview { .. } => None,
         }
     }
 
     fn term(&self) -> Option<BufferId> {
         match &self.kind {
             Kind::Term { buf, .. } => Some(*buf),
-            Kind::Pdf { .. } | Kind::Text { .. } | Kind::Markdown { .. } => None,
+            Kind::Pdf { .. } | Kind::Text { .. } | Kind::Markdown { .. } | Kind::Webview { .. } => None,
         }
     }
 
     fn buffer(&self) -> BufferId {
         match &self.kind {
             Kind::Pdf { doc, .. } | Kind::Markdown { doc, .. } => *doc,
-            Kind::Term { buf, .. } | Kind::Text { buf, .. } => *buf,
+            Kind::Term { buf, .. } | Kind::Text { buf, .. } | Kind::Webview { buf } => *buf,
         }
     }
 
@@ -307,6 +316,7 @@ impl Kind {
             Kind::Term { .. } => kind_name::TERMINAL,
             Kind::Text { .. } => kind_name::EDIT,
             Kind::Markdown { .. } => kind_name::MARKDOWN,
+            Kind::Webview { .. } => kind_name::WEBVIEW,
         }
     }
 }
@@ -334,6 +344,10 @@ pub struct Session {
     md_history: HashMap<PaneId, Vec<(PathBuf, usize)>>,
     /// The threads painting Markdown viewers' strips (once one needs them).
     md_pool: Option<temzdf_scene::tiles::WorkPool<temzdf_mdview::StripJob>>,
+    /// Web pages, by buffer (`webview.rs`), and the browser drawing them
+    /// (started by the first, ended with the last).
+    webviews: HashMap<BufferId, webview::WebviewEntry>,
+    browser: Option<temzdf_webview::Browser>,
     /// Where swap files go (o.swapfile; tests set their own).
     swap_dir: Option<PathBuf>,
     /// The scripts' storage (`storage.*`).
@@ -443,6 +457,8 @@ impl Session {
             md_docs: HashMap::new(),
             md_history: HashMap::new(),
             md_pool: None,
+            webviews: HashMap::new(),
+            browser: None,
             // (Unit tests set theirs: none in the user's state directory.)
             swap_dir: if cfg!(test) { None } else { swap::swap_dir() },
             // (Unit tests set theirs too.)
@@ -776,6 +792,9 @@ impl Session {
         if self.texts.contains_key(&buf) {
             return Ok(Kind::Text { buf, view: Box::new(self.text_view_for(buf, pane)) });
         }
+        if self.webviews.contains_key(&buf) {
+            return Ok(Kind::Webview { buf });
+        }
         let geometry = content_geometry(content_rect(self.area(), true), self.geometry.cell, None);
         let Some(entry) = self.docs.get_mut(&buf) else { return Err(format!("no buffer {buf}")) };
         let host = entry.host.as_mut().ok_or("the document is not open")?;
@@ -810,6 +829,7 @@ impl Session {
             Kind::Pdf { doc, .. } => (*doc, kind_name::PDF),
             Kind::Markdown { doc, .. } => (*doc, kind_name::MARKDOWN),
             Kind::Term { buf, .. } => (*buf, kind_name::TERMINAL),
+            Kind::Webview { buf } => (*buf, kind_name::WEBVIEW),
             Kind::Text { buf, .. } => match self.texts.get(buf).and_then(|t| t.markdown) {
                 Some(md) => (md, kind_name::MARKDOWN),
                 None => (*buf, kind_name::EDIT),
@@ -833,6 +853,9 @@ impl Session {
         }
         if let Some(d) = self.md_docs.get(&buf) {
             return Some((kind_name::MARKDOWN, d.name.clone()));
+        }
+        if let Some(w) = self.webviews.get(&buf) {
+            return Some((kind_name::WEBVIEW, w.name()));
         }
         self.docs.get(&buf).map(|d| (kind_name::PDF, d.name.clone()))
     }
@@ -950,6 +973,7 @@ impl Session {
                 }
                 self.md_collect(doc);
             }
+            Kind::Webview { buf } => self.webview_hidden(buf),
         }
     }
 
@@ -991,6 +1015,7 @@ impl Session {
             || self.docs.contains_key(&buf)
             || self.texts.get(&buf).is_some_and(|t| t.markdown.is_none())
             || self.md_docs.contains_key(&buf)
+            || self.webviews.contains_key(&buf)
     }
 
     /// Delete a buffer: end its program or close its document, and close the
@@ -1017,7 +1042,9 @@ impl Session {
             self.md_remove(buf);
             return;
         }
-        if let Some(d) = self.docs.remove(&buf) {
+        if self.webviews.contains_key(&buf) {
+            self.webview_remove(buf);
+        } else if let Some(d) = self.docs.remove(&buf) {
             if let Some(host) = d.host {
                 host.doc.borrow_mut().release(&mut self.images);
             }
@@ -1043,6 +1070,7 @@ impl Session {
             .filter(|(_, d)| d.host.is_some())
             .map(|(id, _)| *id)
             .chain(self.md_docs.keys().copied())
+            .chain(self.webviews.keys().copied())
             .chain(self.terms.keys().copied())
             .chain(
                 self.texts
@@ -1076,6 +1104,7 @@ impl Session {
     pub fn buffer_count(&self) -> usize {
         self.docs.values().filter(|d| d.host.is_some()).count()
             + self.md_docs.len()
+            + self.webviews.len()
             + self.terms.len()
             + self.texts.values().filter(|t| !t.has("unlisted")).count()
     }
@@ -1206,11 +1235,12 @@ impl Session {
                     }
                 }
                 Kind::Term { view, .. } => view.geometry = content_geometry(content, cell, Some(view.geometry)),
-                Kind::Text { .. } | Kind::Markdown { .. } => {}
+                Kind::Text { .. } | Kind::Markdown { .. } | Kind::Webview { .. } => {}
             }
         }
         self.fit_text_view(id);
         self.md_fit_graphics(id);
+        self.webview_fit(id);
     }
 
     /// Show or hide pane `id`'s status line (`None`: the other way round);
@@ -1304,6 +1334,7 @@ impl Session {
             SessionEvent::MarkdownImage(md, url, got) => self.md_image_fetched(md, url, got),
             SessionEvent::MarkdownStrip(s) => self.md_strip_painted(s),
             SessionEvent::Storage(done) => self.storage_done(done),
+            SessionEvent::Webview(m) => self.webview_incoming(m),
             SessionEvent::Doc(id, DocEvent::Opened(result)) => {
                 let Some(entry) = self.docs.get_mut(&id) else { return Outcome::None };
                 let Some(opening) = entry.opening.take() else { return Outcome::None };
@@ -1407,7 +1438,7 @@ impl Session {
                     p.anchor_by_text = anchor;
                 }
                 Kind::Markdown { pane, .. } => pane.set_scroll_config(scroll),
-                Kind::Term { .. } | Kind::Text { .. } => {}
+                Kind::Term { .. } | Kind::Text { .. } | Kind::Webview { .. } => {}
             }
         }
         for h in self.docs.values_mut().filter_map(|d| d.host.as_mut()) {
@@ -1480,9 +1511,15 @@ impl Session {
         let what = match (buf.or(md_text), self.panes.get(&from).map(|e| &e.kind)) {
             (Some(b), _) => floats::FloatWhat::Buffer(b),
             // The same document or input again.
-            (None, Some(Kind::Pdf { doc: b, .. } | Kind::Text { buf: b, .. } | Kind::Markdown { doc: b, .. })) => {
-                floats::FloatWhat::Buffer(*b)
-            }
+            (
+                None,
+                Some(
+                    Kind::Pdf { doc: b, .. }
+                    | Kind::Text { buf: b, .. }
+                    | Kind::Markdown { doc: b, .. }
+                    | Kind::Webview { buf: b },
+                ),
+            ) => floats::FloatWhat::Buffer(*b),
             // A new shell where the focused one is.
             (None, Some(Kind::Term { buf, .. })) => {
                 let cwd = self.terms.get(buf).and_then(|t| t.term.pwd()).filter(|d| d.is_dir());
@@ -1513,7 +1550,7 @@ impl Session {
                 top_skip: view.view.top_skip,
                 left: view.view.left,
             },
-            Kind::Term { .. } => return None,
+            Kind::Term { .. } | Kind::Webview { .. } => return None,
         })
     }
 
@@ -1658,7 +1695,7 @@ impl Session {
             && self.md_docs.values().all(|d| d.strips.is_idle())
             && self.panes.values().all(|e| match &e.kind {
                 Kind::Pdf { pane, .. } => !pane.search.is_active() || pane.search.is_complete(),
-                Kind::Term { .. } | Kind::Text { .. } | Kind::Markdown { .. } => true,
+                Kind::Term { .. } | Kind::Text { .. } | Kind::Markdown { .. } | Kind::Webview { .. } => true,
             })
     }
 
@@ -1666,7 +1703,7 @@ impl Session {
         self.panes.values().any(|e| match &e.kind {
             Kind::Pdf { pane, .. } => pane.is_animating(),
             Kind::Markdown { pane, .. } => pane.is_animating(),
-            Kind::Term { .. } | Kind::Text { .. } => false,
+            Kind::Term { .. } | Kind::Text { .. } | Kind::Webview { .. } => false,
         })
     }
 
@@ -1685,7 +1722,7 @@ impl Session {
                     let page = self.md_docs.get(doc).and_then(|d| d.page(pane.page_key()));
                     changed |= pane.tick(page, now);
                 }
-                Kind::Term { .. } | Kind::Text { .. } => {}
+                Kind::Term { .. } | Kind::Text { .. } | Kind::Webview { .. } => {}
             }
         }
         let here = self.here_panes();
@@ -1738,7 +1775,7 @@ impl Session {
     pub fn next_deadline(&self) -> Option<Instant> {
         let panes = self.panes.values().filter_map(|e| match &e.kind {
             Kind::Pdf { pane, .. } => pane.next_deadline(),
-            Kind::Term { .. } | Kind::Text { .. } | Kind::Markdown { .. } => None,
+            Kind::Term { .. } | Kind::Text { .. } | Kind::Markdown { .. } | Kind::Webview { .. } => None,
         });
         let docs = self.docs.values().filter_map(|d| d.host.as_ref()?.next_deadline());
         let terms = self.terms.values().flat_map(|t| [t.term.autoscroll_deadline(), t.term.sync_deadline()]).flatten();
@@ -1795,6 +1832,7 @@ fn builtin_modes() -> Modes<Target> {
         ("terminal", Fallback::Passthrough, false),
         ("pdf", Fallback::Drop, true),
         ("markdown", Fallback::Drop, true),
+        ("webview", Fallback::Drop, true),
         ("input", Fallback::Passthrough, false),
         ("edit", Fallback::Passthrough, false),
         ("visual", Fallback::Drop, true),
