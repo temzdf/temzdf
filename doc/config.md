@@ -179,6 +179,10 @@ keymap.add("vim/normal", "<Space>d", () =>
 );
 ```
 
+Storage: `temzdf/storage` keeps keys and values for scripts, in the
+server's memory or on disk, shaped as browsers' extension `storage` API
+("Storage" below).
+
 A value the API may leave out (no count typed, no focused pane, an unset
 option) is `undefined`, never `null`; `x == null` checks for either.
 
@@ -188,6 +192,50 @@ What the API is passed is checked when it is called: a wrong value throws a
 keys they have: a misspelled one (`{ nowiat: true }`) throws
 (`keymap.add(x): options: Unrecognized key: "nowiat"`) instead of being
 dropped.
+
+## Storage
+
+`temzdf/storage` is a key-value store for any module, shaped as browsers'
+extension `storage` API (`doc/design/storage.md`). It has two areas:
+
+- `storage.session`: the server's memory. It outlives configuration
+  reloads and script host restarts and goes when the session ends.
+- `storage.local`: a file per namespace,
+  `$XDG_STATE_HOME/temzdf/storage/NAMESPACE.json` (else
+  `~/.local/state/temzdf/storage/`; pretty JSON, readable by you
+  alone). Every running session shares it: `get` reads the file, and a
+  write changes only the keys it names, so sessions writing other keys
+  keep each other's (for one key the last write wins). With `--clean` it
+  is kept in memory as `storage.session` is.
+
+`area.namespace(name)` gives a namespace's `StorageArea` (names: ASCII
+letters, digits, `-`, `_`, `.`; any module may read any namespace).
+Its methods return Promises:
+
+- `get(keys?)`: one key, a list of keys, an object of keys and their
+  defaults, or nothing for all; an object back, without the keys not
+  there.
+- `set(items)`: sets those keys, the others kept. Values are what JSON
+  holds (strings, finite numbers, booleans, null, arrays, plain objects);
+  anything else (`undefined`, a function, a `Date`, a `Map`) rejects it,
+  as does a namespace growing beyond 10 MiB.
+- `remove(keys)` (one key or a list), `clear()` (that namespace only).
+
+A file that is not a JSON object is moved to `NAMESPACE.json.broken`
+(`.broken.1`, ...) and the namespace starts empty; a message says so.
+
+```ts
+import { keymap } from "temzdf";
+import storage from "temzdf/storage";
+const counts = storage.local.namespace("my-counter");
+keymap.add("vim/normal", "<Space>c", () => {
+  // The Promise settles later: no need to wait for it here.
+  void (async () => {
+    const { n } = await counts.get({ n: 0 });
+    await counts.set({ n: (n as number) + 1 });
+  })();
+});
+```
 
 ## Modes and keys
 

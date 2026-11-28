@@ -556,6 +556,17 @@ declare module "temzdf" {
       /** How many hooks scripts have on `event` (on()), to see that a module took its own away */
       hooks(event?: keyof Events): number;
     };
+    /** The scripts' key-value storage, under temzdf/storage (doc/design/storage.md): an area ("session": the server's memory, across configuration reloads; "local": a file per namespace under the state directory, shared by every session) and a namespace (letters, digits, `-`, `_`, `.`). Values go as JSON text; "local" answers with a Promise (in memory with --clean: at once) */
+    storage: {
+      /** The items of `keys` (JSON: a key, a list of keys, an object of keys and their defaults, or null for all), as a JSON object's text; the keys not there are left out */
+      get(opts: { area: "local" | "session"; namespace: string; keys?: string }): string | Promise<string>;
+      /** Set the items (a JSON object's text), the other keys kept; refused when the namespace would hold more than 10 MiB */
+      set(opts: { area: "local" | "session"; namespace: string; items: string }): void | Promise<void>;
+      /** Remove `keys` (JSON: a key or a list of keys) */
+      remove(opts: { area: "local" | "session"; namespace: string; keys: string }): void | Promise<void>;
+      /** Remove every key of the namespace */
+      clear(opts: { area: "local" | "session"; namespace: string }): void | Promise<void>;
+    };
   }
 
   /** What test.keys and test.settle resolve with. */

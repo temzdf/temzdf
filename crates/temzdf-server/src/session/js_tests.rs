@@ -41,7 +41,8 @@ fn run_tests(name: &str, text: &str, tests: &str) -> Run {
     std::fs::write(&file, text).unwrap();
     let (tx, rx) = mpsc::channel();
     let sink: EventSink = channel_sink(tx, |e| e);
-    let settings = Settings { serve_forward: false, script: Some(ScriptSettings { config: Some(config) }) };
+    let settings =
+        Settings { serve_forward: false, script: Some(ScriptSettings { config: Some(config), clean: false }) };
     // Each step returns at once; one that does not (CI saw this loop hang
     // past its deadline) is named before the process aborts.
     let watchdog = crate::watchdog::Watchdog::new(format!("run_tests({name})"), STEPS, Duration::from_secs(45));

@@ -40,7 +40,7 @@ use temzdf_pdfcore::pdf;
 use termpix_core::geom::CellSize;
 use termpix_core::input::Modifiers;
 
-const GEOMETRY: Geometry = Geometry { cols: 90, rows: 30, cell: CellSize { width: 10, height: 20 } };
+pub(super) const GEOMETRY: Geometry = Geometry { cols: 90, rows: 30, cell: CellSize { width: 10, height: 20 } };
 
 #[test]
 fn font_size_changes_guifont_and_goes_back_to_the_configured_one() {

@@ -75,7 +75,7 @@ pub(super) fn host_session(
 ) -> Result<(Session, Receiver<SessionEvent>), String> {
     let (tx, rx) = mpsc::channel();
     let sink: EventSink = channel_sink(tx, |e| e);
-    let settings = Settings { serve_forward: false, script: Some(ScriptSettings { config }) };
+    let settings = Settings { serve_forward: false, script: Some(ScriptSettings { config, clean: false }) };
     let mut s = Session::new("host".into(), GEOMETRY, Hints::default(), settings, sink);
     s.shell = Some(super::tests::test_shell());
     s.start(spec, None).map_err(|e| format!("{e:#}"))?;
@@ -772,4 +772,28 @@ keymap.add("vim/normal", "<F5>", () => action.setVar("pane", "n", `${n.once} ${n
     // The one aborted where no command worked (c's went at once) took
     // itself off as the event came.
     assert_eq!(s.script.hook_count("ModeChanged"), before - 1);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "the script host (WebAssembly), the file system")]
+fn storage_session_outlives_a_reload_and_local_goes_to_its_file() {
+    let dir = TempDir::new("storage");
+    let (mut s, rx) = config_session(&dir.0, "text\n", None).unwrap();
+    s.storage.state = Some(dir.0.join("state"));
+    let set = r#"(async () => {
+        const { default: storage } = await import("temzdf/storage");
+        await storage.session.namespace("t").set({ a: [1, null] });
+        await storage.local.namespace("t").set({ b: "local" });
+        return null;
+    })()"#;
+    assert_eq!(eval(&mut s, &rx, set), Ok(Some("null".into())));
+    let file = std::fs::read_to_string(dir.0.join("state/storage/t.json")).unwrap();
+    assert_eq!(file, "{\n  \"b\": \"local\"\n}\n");
+    s.run_command("reload-config", &[], Instant::now()).unwrap();
+    settle(&mut s, &rx, true, None);
+    let get = r#"(async () => {
+        const { default: storage } = await import("temzdf/storage");
+        return [await storage.session.namespace("t").get(), await storage.local.namespace("t").get()];
+    })()"#;
+    assert_eq!(eval(&mut s, &rx, get), Ok(Some(r#"[{"a":[1,null]},{"b":"local"}]"#.into())));
 }

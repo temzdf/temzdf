@@ -38,7 +38,7 @@ pub fn script_settings(clean: bool, explicit: Option<&Path>) -> Result<Option<Sc
         (false, Some(p)) => Some(std::path::absolute(p)?),
         (false, None) => script_path()?,
     };
-    Ok(Some(ScriptSettings { config }))
+    Ok(Some(ScriptSettings { config, clean }))
 }
 
 /// Session settings.

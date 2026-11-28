@@ -310,10 +310,14 @@ pub fn render_frame(pdf_path: &Path, out: &Path, opts: &FrameOptions) -> Result<
     let sink = crate::app::sink(&tx, |e| e);
     // The shipped default configuration maps the keys (no user
     // configuration), with --config's script if given.
-    let script = match &opts.config {
+    let mut script = match &opts.config {
         Some(config) => crate::config::script_settings(false, Some(config))?,
         None => crate::config::script_settings(true, None)?,
     };
+    // A frame rendered keeps nothing: the scripts' storage.local in memory.
+    if let Some(s) = &mut script {
+        s.clean = true;
+    }
     let settings = crate::config::settings(false, script);
     // A Layered terminal over inline transfers, like the mock terminal.
     let mut session = Session::new(name, opts.geometry, Hints::default(), settings, sink);

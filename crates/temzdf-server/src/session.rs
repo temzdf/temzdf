@@ -47,6 +47,7 @@ mod pdf;
 mod registers;
 mod script;
 mod statusline;
+mod storage;
 mod swap;
 mod tabs;
 mod test_actions;
@@ -93,6 +94,8 @@ pub enum SessionEvent {
     MarkdownImage(u32, String, std::result::Result<Vec<u8>, String>),
     /// A strip of a Markdown viewer's page was painted.
     MarkdownStrip(temzdf_mdview::Strip),
+    /// A `storage.local` action was done (on the storage thread).
+    Storage(storage::StorageDone),
 }
 
 /// Where a session's events go (returns false once nobody listens).
@@ -329,6 +332,8 @@ pub struct Session {
     md_pool: Option<temzdf_scene::tiles::WorkPool<temzdf_mdview::StripJob>>,
     /// Where swap files go (o.swapfile; tests set their own).
     swap_dir: Option<PathBuf>,
+    /// The scripts' storage (`storage.*`).
+    storage: storage::Storage,
     /// Highlight groups for text panes (scripts define them).
     highlights: temzdf_texteditor::Stamped<temzdf_texteditor::Highlights>,
     /// Buffer, pane and tab page variables (`getVar`, `setVar`).
@@ -419,6 +424,7 @@ pub struct Session {
 
 impl Session {
     pub fn new(name: String, geometry: Geometry, hints: Hints, settings: Settings, events: EventSink) -> Self {
+        let clean = settings.script.as_ref().is_some_and(|s| s.clean);
         let modes = builtin_modes();
         Self {
             name,
@@ -437,6 +443,8 @@ impl Session {
             md_pool: None,
             // (Unit tests set theirs: none in the user's state directory.)
             swap_dir: if cfg!(test) { None } else { swap::swap_dir() },
+            // (Unit tests set theirs too.)
+            storage: storage::Storage::new(clean, if cfg!(test) { None } else { temzdf_protocol::state_dir() }),
             highlights: Default::default(),
             patterns: Default::default(),
             vars: HashMap::new(),
@@ -1231,6 +1239,7 @@ impl Session {
             SessionEvent::Markdown(md) => self.md_file_changed(md),
             SessionEvent::MarkdownImage(md, url, got) => self.md_image_fetched(md, url, got),
             SessionEvent::MarkdownStrip(s) => self.md_strip_painted(s),
+            SessionEvent::Storage(done) => self.storage_done(done),
             SessionEvent::Doc(id, DocEvent::Opened(result)) => {
                 let Some(entry) = self.docs.get_mut(&id) else { return Outcome::None };
                 let Some(opening) = entry.opening.take() else { return Outcome::None };

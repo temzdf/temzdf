@@ -32,6 +32,9 @@ use crate::action::PaneSpec;
 pub struct ScriptSettings {
     /// The user's configuration (`None` with `--clean`: the shipped defaults only).
     pub config: Option<PathBuf>,
+    /// Started with `--clean`: `storage.local` is kept in memory, the
+    /// disk neither read nor written (doc/design/storage.md).
+    pub clean: bool,
 }
 
 /// How long startup (and a reload) waits for the configuration.
