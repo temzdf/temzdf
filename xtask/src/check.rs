@@ -606,10 +606,12 @@ impl<'a> Gate<'a> {
     /// test in a process of its own and, as they mostly wait, more of them
     /// at once than there are CPUs (`.config/nextest.toml` holds back the
     /// ones that keep a CPU busy); the doc tests, which nextest does not
-    /// run, after them with cargo test.
+    /// run, after them with cargo test. Not on Windows: no quicker there
+    /// (4 CPUs: 59 s against 61) and a ConPTY test failed on it ("The
+    /// gate" in doc/dev/testing.md).
     fn tests(&mut self, tools: &Tools, args: &[OsString]) -> Result<(u64, &'static str)> {
         self.header("tests");
-        let nextest = args.is_empty() && has_nextest(tools);
+        let nextest = args.is_empty() && !cfg!(windows) && has_nextest(tools);
         let mut logs = vec!["test"];
         let ok = if nextest {
             logs.push("test-doc");
@@ -632,7 +634,7 @@ impl<'a> Gate<'a> {
             .iter()
             .map(|l| count_passed(&String::from_utf8_lossy(&fs::read(self.log(l)).unwrap_or_default())))
             .sum();
-        let note = if args.is_empty() && !nextest { ", on cargo test: no cargo-nextest" } else { "" };
+        let note = if args.is_empty() && !nextest && !cfg!(windows) { ", on cargo test: no cargo-nextest" } else { "" };
         Ok((passed, note))
     }
 

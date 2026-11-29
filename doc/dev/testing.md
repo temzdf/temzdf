@@ -110,10 +110,10 @@ skipped (`--all` or cargo test arguments run them). `--stream` prints each
 step's output as it comes under a `==> STEP` header, or in a log group of
 its own under GitHub Actions (`GITHUB_ACTIONS=true`), as CI runs it.
 
-The Rust tests run on cargo-nextest (the dev shell has it; CI installs it
-on Windows) when it is installed and no cargo test arguments pick tests,
-else on cargo test (the OK line then says `on cargo test: no
-cargo-nextest`). nextest runs each test in a process of its own, every
+The Rust tests run on cargo-nextest (the dev shell has it) when it is
+installed and no cargo test arguments pick tests, else on cargo test (the
+OK line then says `on cargo test: no cargo-nextest`); on Windows always
+on cargo test (below). nextest runs each test in a process of its own, every
 test program's at once, and the gate gives it 16 at a time (or one per
 CPU, when more): the tests mostly wait for a screen, a child or a reply,
 so CPUs are not what limits them (2026-11-29: 43 s with cargo test, 16 s
@@ -128,6 +128,17 @@ deadline; the loops are what they test, so do not put sleeps in them;
 add a new test of the kind there) and starts the slowest tests first.
 Plain `cargo nextest run` uses the same file. A test program without the
 test harness answers `--list` as libtest does (`crates/temzdf-gui/tests/gpu.rs`).
+
+Windows stays on cargo test (decided with the user, 2026-11-29): in the
+VM (4 CPUs) `cargo xtask test` took 59 s on nextest 0.9.149 and 61 s on
+cargo test, and on nextest `temzdf-term`'s
+`tests::conpty::closing_the_pane_ends_its_console_programs_only` failed
+in two runs of three ("the background ping still runs": the `start /b`
+ping on the closed pane's console had not ended 12 s after the pane
+was dropped; it passes on cargo test every time). Not looked into:
+whether the load (16 tests at once on 4 CPUs) or how nextest starts each
+test (a process of its own, in a job object) keeps the console's close
+event from ending it. Try that before moving Windows to nextest.
 
 Runs of the gate in one checkout wait for each other: `cargo xtask check`
 and `cargo xtask test` hold an exclusive lock on `target/check/lock` (the

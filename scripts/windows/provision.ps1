@@ -150,18 +150,5 @@ Step 'esbuild'
 npm i -g --no-audit --no-fund 'esbuild@0.27.2'
 if ($LASTEXITCODE -ne 0) { throw "npm i -g esbuild: $LASTEXITCODE" }
 
-# The gate's test runner (it falls back to cargo test without it); the
-# CI installs the same with taiki-e/install-action. Its own release build
-# (statically linked) into UCRT64's bin, which the gate's shell has on PATH.
-Step 'cargo-nextest'
-# Through a file: PowerShell 5.1's pipe between programs is text.
-$nextestTar = Join-Path $env:TEMP 'cargo-nextest.tar.gz'
-curl.exe -sSfL -o $nextestTar 'https://get.nexte.st/0.9.149/windows-tar'
-if ($LASTEXITCODE -ne 0) { throw "download cargo-nextest: $LASTEXITCODE" }
-tar.exe -xzf $nextestTar -C $ucrt64
-if ($LASTEXITCODE -ne 0) { throw "unpack cargo-nextest: $LASTEXITCODE" }
-Remove-Item -Force $nextestTar
-if (-not (Test-Path (Join-Path $ucrt64 'cargo-nextest.exe'))) { throw 'no cargo-nextest.exe after unpacking' }
-
 Step 'done'
 exit 0
