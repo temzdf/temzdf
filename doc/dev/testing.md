@@ -660,6 +660,7 @@ scripts/windows-vm.sh cp-in FILE guest.bin   # cp-out GUEST HOST
 scripts/windows-vm.sh screenshot             # target/windows-vm/*.png
 scripts/windows-vm.sh reset                  # a fresh overlay; stop: delete it
 scripts/windows-vm.sh check [--fresh] [REV]  # the gate on REV in the guest
+scripts/windows-vm.sh test                   # the tests, cross-built here
 scripts/windows-vm.sh cursor hidden          # a transparent pointer; default: back
 ```
 
@@ -732,6 +733,34 @@ vitro, ssh or QMP used directly pass. `status` shows the holder.
   `WINDOWS_CRATES` and `WINDOWS_ONLY_CRATES`); the crates outside them do
   not build or pass there yet (why: the comment on those lists in
   `xtask/src/check.rs`, and `todo.md`).
+- `test` runs the same tests (the gate's on Windows, and the scripts')
+  without building in the guest. `cargo xtask windows-tests`
+  (`xtask/src/windows_tests.rs`) cross-builds them here, in the dev shell
+  `.#windows-cross` (`scripts/windows-cross.sh`; MinGW-w64 from nixpkgs,
+  with the settings of `nix build .#windows`), into
+  `target/windows-cross`, and copies the test programs, `temzdf.exe` and
+  `temzdf-testhelper.exe` without their debug information (6.7 GB with
+  it, 2.9 GB with line tables only, 1.8 GB stripped; a panic still says
+  where) to `target/windows-vm/tests` with their list. The working tree
+  as it is (`git ls-files -co --exclude-standard`: uncommitted changes
+  too) and the programs go to the guest's `C:\tc` (emptied first, apart
+  from `check`'s `C:\t`), where `scripts/windows/run-tests.ps1` runs them
+  as cargo test would: each program in its package's directory, one after
+  another, then `temzdf test` on the scripts' tests; the output is
+  `target/windows-vm/test.log`. Programs built on another machine find
+  the repository, temzdf and the helper through `TEMZDF_TEST_ROOT`,
+  `TEMZDF_TEST_BIN` and `TEMZDF_TESTHELPER` (else what cargo told them at
+  build time); a test that reads a file of the repository goes through
+  them, not `env!("CARGO_MANIFEST_DIR")`. (`temzdf-mdview` turns on
+  rust-embed's `debug-embed`: a debug build read KaTeX's fonts from the
+  build machine's cargo registry.) Times (2026-11-29, 930 passing; the
+  host's builds incremental): in a fresh VM `check --fresh` took 1121 s
+  and `test` 254 s; `test` again with nothing changed 215 s (packing and
+  copying 1.8 GB, and running), with a crate changed 357 s. In a VM that
+  has built everything, `check` over an unchanged tree is quicker (74 s,
+  above): `test` is for a new VM, or for not building in the guest at
+  all. It does not try MSYS2's native build (its GCC, its libraries):
+  `check` and CI do.
 - A VM `start` starts gets Defender exclusions for the build
   (`C:\t`, `C:\msys64`, `.cargo`, Temp; cargo, rustc, the linkers and
   compilers) and no search indexer: during a build Defender had used

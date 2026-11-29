@@ -70,6 +70,17 @@
 #                    running); --fresh starts a new VM and builds from
 #                    nothing. The output goes to target/windows-vm/check.log,
 #                    exits with its status; the VM is left running
+#   test             the gate's tests (and the scripts') without building
+#                    in the guest: `cargo xtask windows-tests` cross-builds
+#                    them here (scripts/windows-cross.sh), the working
+#                    tree as it is (`git ls-files -co --exclude-standard`,
+#                    uncommitted changes too) and the programs go to the
+#                    guest's C:\tc (emptied first), and
+#                    scripts/windows/run-tests.ps1 runs them there as cargo
+#                    test would. Quicker than check, above all in a fresh
+#                    VM; it does not try MSYS2's native build (check and CI
+#                    do). The output goes to target/windows-vm/test.log,
+#                    exits 1 when a test failed
 #
 # Environment: TEMZDF_WINDOWS_VM (the VM's name, default temzdf-windows),
 # TEMZDF_WINDOWS_GOLDEN (the golden image, default the newest
@@ -291,6 +302,30 @@ case $cmd in
       \"LIBCLANG_PATH=\$env:LIBCLANG_PATH\"; \"WASI_SDK=\$env:WASI_SDK\"; \
       Get-TimeZone | Select-Object -ExpandProperty Id; Get-Date -Format o" 2>&1 | tee "$out/provision-versions.txt"
     vitro promote "$vm"
+    ;;
+  test)
+    (($# == 0)) || usage
+    mkdir -p "$out"
+    # Cross-built in the dev shell windows-cross (this one, if any, left).
+    env -u IN_NIX_SHELL scripts/windows-cross.sh cargo xtask windows-tests "$out/tests"
+    git ls-files -z -co --exclude-standard | tar --null -T - -cf "$out/tree.tar"
+    tar -C "$out" -cf "$out/tests.tar" tests
+    start
+    vitro cp "$out/tree.tar" "$vm:tree.tar"
+    vitro cp "$out/tests.tar" "$vm:tests.tar"
+    echo "windows-vm.sh: running the cross-built tests in the guest's C:/tc" | tee "$out/test.log"
+    set +e
+    run "if (Test-Path C:/tc) { Remove-Item -Recurse -Force C:/tc }; \
+      New-Item -ItemType Directory C:/tc/target > \$null; \
+      tar -xf \$HOME/tree.tar -C C:/tc; if (\$LASTEXITCODE -ne 0) { exit \$LASTEXITCODE }; \
+      tar -xf \$HOME/tests.tar -C C:/tc/target; if (\$LASTEXITCODE -ne 0) { exit \$LASTEXITCODE }; \
+      & C:/tc/scripts/windows/run-tests.ps1 -Root C:/tc -Tests C:/tc/target/tests" 2>&1 | tee -a "$out/test.log"
+    status=${PIPESTATUS[0]}
+    set -e
+    passed=$(grep -oE '(test result: [a-zA-Z]+\. |tests: )[0-9]+' "$out/test.log" | awk '{ n += $NF + 0 } END { print n + 0 }' || true)
+    grep -E '^(FAILED:|  .*: exit )|\.\.\. FAILED|panicked at|^not ok ' "$out/test.log" | head -40 || true
+    echo "windows-vm.sh test: exit $status${passed:+, $passed passed}"
+    exit "$status"
     ;;
   check)
     fresh=
