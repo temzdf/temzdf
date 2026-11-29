@@ -743,24 +743,31 @@ vitro, ssh or QMP used directly pass. `status` shows the holder.
   it, 2.9 GB with line tables only, 1.8 GB stripped; a panic still says
   where) to `target/windows-vm/tests` with their list. The working tree
   as it is (`git ls-files -co --exclude-standard`: uncommitted changes
-  too) and the programs go to the guest's `C:\tc` (emptied first, apart
-  from `check`'s `C:\t`), where `scripts/windows/run-tests.ps1` runs them
-  as cargo test would: each program in its package's directory, one after
-  another, then `temzdf test` on the scripts' tests; the output is
-  `target/windows-vm/test.log`. Programs built on another machine find
-  the repository, temzdf and the helper through `TEMZDF_TEST_ROOT`,
-  `TEMZDF_TEST_BIN` and `TEMZDF_TESTHELPER` (else what cargo told them at
-  build time); a test that reads a file of the repository goes through
-  them, not `env!("CARGO_MANIFEST_DIR")`. (`temzdf-mdview` turns on
-  rust-embed's `debug-embed`: a debug build read KaTeX's fonts from the
-  build machine's cargo registry.) Times (2026-11-29, 930 passing; the
-  host's builds incremental): in a fresh VM `check --fresh` took 1121 s
-  and `test` 254 s; `test` again with nothing changed 215 s (packing and
-  copying 1.8 GB, and running), with a crate changed 357 s. In a VM that
-  has built everything, `check` over an unchanged tree is quicker (74 s,
-  above): `test` is for a new VM, or for not building in the guest at
-  all. It does not try MSYS2's native build (its GCC, its libraries):
-  `check` and CI do.
+  too) to the guest's `C:\tc` (emptied first, apart from `check`'s `C:\t`)
+  and, of the programs, only those the guest does not have already (by
+  their SHA-256, `C:\tc\target\tests\bin.sha256`): Defender makes the
+  first start of a program it has not seen take 1 to 10 s, whatever its
+  size (its cloud lookup, it seems; all of them 98 s, 0.6 s again), and
+  writing a program again with the same bytes counts as new. There
+  `scripts/windows/run-tests.ps1` runs them as cargo test would: each
+  program in its package's directory, one after another, then `temzdf
+  test` on the scripts' tests; the output is `target/windows-vm/test.log`.
+  Programs built on another machine find the repository, temzdf and the
+  helper through `TEMZDF_TEST_ROOT`, `TEMZDF_TEST_BIN` and
+  `TEMZDF_TESTHELPER` (else what cargo told them at build time); a test
+  that reads a file of the repository goes through them, not
+  `env!("CARGO_MANIFEST_DIR")`. (`temzdf-mdview` turns on rust-embed's
+  `debug-embed`: a debug build read KaTeX's fonts from the build
+  machine's cargo registry.) Times (2026-11-29, 930 passing; the host's
+  builds incremental): in a fresh VM `check --fresh` took 1121 s and
+  `test` 254 s; `test` again with nothing changed 89 s (of which the
+  host's build 10 s, packing, copying and unpacking a few, running 70),
+  with `temzdf-server` changed 121 s (2 programs sent). Sending them all
+  again each time, it had been 215 s and 357 s. In a VM that has built
+  everything, `check` over an unchanged tree is quicker (74 s, above):
+  `test` is for a new VM, or for not building in the guest at all. It
+  does not try MSYS2's native build (its GCC, its libraries): `check` and
+  CI do.
 - A VM `start` starts gets Defender exclusions for the build
   (`C:\t`, `C:\msys64`, `.cargo`, Temp; cargo, rustc, the linkers and
   compilers) and no search indexer: during a build Defender had used

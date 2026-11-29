@@ -74,8 +74,9 @@
 #                    in the guest: `cargo xtask windows-tests` cross-builds
 #                    them here (scripts/windows-cross.sh), the working
 #                    tree as it is (`git ls-files -co --exclude-standard`,
-#                    uncommitted changes too) and the programs go to the
-#                    guest's C:\tc (emptied first), and
+#                    uncommitted changes too) goes to the guest's C:\tc
+#                    (emptied first), and of the programs only those it
+#                    has not got already (by their SHA-256), and
 #                    scripts/windows/run-tests.ps1 runs them there as cargo
 #                    test would. Quicker than check, above all in a fresh
 #                    VM; it does not try MSYS2's native build (check and CI
@@ -308,17 +309,31 @@ case $cmd in
     mkdir -p "$out"
     # Cross-built in the dev shell windows-cross (this one, if any, left).
     env -u IN_NIX_SHELL scripts/windows-cross.sh cargo xtask windows-tests "$out/tests"
+    (cd "$out/tests/bin" && sha256sum -- *) | sort > "$out/tests/bin.sha256"
     git ls-files -z -co --exclude-standard | tar --null -T - -cf "$out/tree.tar"
-    tar -C "$out" -cf "$out/tests.tar" tests
     start
+    # Only the programs the guest does not have already: the first start of
+    # a program Defender has not seen takes it 1 to 10 s (its cloud lookup,
+    # whatever the size; all of them 98 s, 0.6 s again), and so does that
+    # of one written again with the same bytes (2026-11-29). The guest's
+    # C:/tc/target/tests/bin.sha256 says what it has.
+    run "\$f = 'C:/tc/target/tests/bin.sha256'; if (Test-Path \$f) { Get-Content \$f | \
+      Where-Object { Test-Path (Join-Path C:/tc/target/tests/bin (\$_ -split '  ', 2)[1]) } }" |
+      tr -d '\r' | sort > "$out/guest-bin.sha256" || : > "$out/guest-bin.sha256"
+    mapfile -t send < <(comm -23 "$out/tests/bin.sha256" "$out/guest-bin.sha256" | awk '{ print "tests/bin/" $2 }')
+    echo "windows-vm.sh: sending ${#send[@]} of $(wc -l < "$out/tests/bin.sha256") programs"
+    # The list last: a copy that fails halfway leaves the guest's old one.
+    tar -C "$out" -cf "$out/tests.tar" tests/tests.txt tests/js-tests.txt "${send[@]}" tests/bin.sha256
     vitro cp "$out/tree.tar" "$vm:tree.tar"
     vitro cp "$out/tests.tar" "$vm:tests.tar"
     echo "windows-vm.sh: running the cross-built tests in the guest's C:/tc" | tee "$out/test.log"
     set +e
-    run "if (Test-Path C:/tc) { Remove-Item -Recurse -Force C:/tc }; \
-      New-Item -ItemType Directory C:/tc/target > \$null; \
+    run "New-Item -ItemType Directory -Force C:/tc/target/tests/bin > \$null; \
+      Get-ChildItem C:/tc -Exclude target | Remove-Item -Recurse -Force; \
       tar -xf \$HOME/tree.tar -C C:/tc; if (\$LASTEXITCODE -ne 0) { exit \$LASTEXITCODE }; \
       tar -xf \$HOME/tests.tar -C C:/tc/target; if (\$LASTEXITCODE -ne 0) { exit \$LASTEXITCODE }; \
+      \$keep = Get-Content C:/tc/target/tests/bin.sha256 | ForEach-Object { (\$_ -split '  ', 2)[1] }; \
+      Get-ChildItem C:/tc/target/tests/bin | Where-Object { \$keep -notcontains \$_.Name } | Remove-Item -Force; \
       & C:/tc/scripts/windows/run-tests.ps1 -Root C:/tc -Tests C:/tc/target/tests" 2>&1 | tee -a "$out/test.log"
     status=${PIPESTATUS[0]}
     set -e
