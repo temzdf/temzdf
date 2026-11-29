@@ -315,11 +315,13 @@ mode keys that time out go to the pane.
   then the last registered first, so the configuration's come before the
   shipped defaults; the first whose condition holds runs. A disabled
   longer mapping does not make a key wait.
-- **`namespace`**: mapping the same mode, keys and namespace again
-  replaces that mapping; without a namespace mappings are added. The
-  shipped modules have a namespace each (the table above):
-  `keymap.remove(mode, lhs, { namespace: "builtin-pane-pdf" })` removes
-  one, `keymap.remove(mode, lhs)` every mapping of the keys.
+- **`namespace`**: what `keymap.remove`, `keymap.clear` and
+  `keymap.get` pick mappings by. Mappings are always added, in a
+  namespace too: one namespace may map a key several times, with
+  different conditions. The shipped modules have a namespace each (the
+  table above): `keymap.remove(mode, lhs, { namespace: "builtin-pane-pdf" })`
+  removes that namespace's mappings of the keys (all of them),
+  `keymap.remove(mode, lhs)` every mapping of the keys.
 - `keymap.clear({ mode, namespace })` removes every mapping of the mode and
   the namespace (as Vim's `:mapclear`); each one left out means all of
   them: `keymap.clear({ namespace: "builtin-pane-pdf" })` removes a shipped

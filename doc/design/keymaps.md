@@ -169,7 +169,12 @@ configurations are written with the same system.
    `doc/config.md`). (Later, 2026-10-28:
    `map` and `unmap` became `keymap.add` and `keymap.remove`, and
    `keymap.clear({ mode, namespace })` removes every mapping of a mode, a
-   namespace or both, as Vim's `:mapclear`.)
+   namespace or both, as Vim's `:mapclear`. Later still, 2026-11-29, the
+   user's decision: mapping again in a namespace adds too, so that one
+   namespace can map a key under several conditions; removing stays as
+   it was (a namespace's mappings of the keys, all of them). Nothing
+   doubles: a keyset's `enable()` does nothing the second time, and
+   reloading starts from the built-in modes.)
 4. **Listing**: `getMappings({ mode, namespace })` (now `keymap.get({ mode,
    namespace, lhs })`, which can also pick the keys), for help and key hints. Used
    to copy one mode's mappings into another it gives a snapshot, not a live

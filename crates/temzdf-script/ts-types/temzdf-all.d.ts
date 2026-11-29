@@ -127,7 +127,7 @@ declare module "temzdf" {
     desc?: string;
     /** The mapping exists only while this holds (else the key is looked up as if it were not there). */
     when?: Condition;
-    /** Mapping the same keys with the same namespace again replaces it; without one, mappings are added. */
+    /** Mappings are always added, in a namespace too (they may differ in `when`); the namespace is what remove, clear and get pick by. */
     namespace?: string;
     /** Several mappings of one key are tried by priority (higher first), then the last registered first. */
     priority?: number;

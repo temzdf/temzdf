@@ -41,8 +41,8 @@ pub struct Mapping<T> {
     pub when: Option<Cond>,
     pub nowait: bool,
     pub desc: Option<String>,
-    /// Mapping the same keys with the same namespace again replaces it;
-    /// without one, mappings are added.
+    /// What `unmap`, `clear` and `mappings` pick by; mapping the same keys
+    /// in it again adds another mapping, as without one.
     pub namespace: Option<String>,
     /// Higher first; equal: the last registered first.
     pub priority: i32,
@@ -116,15 +116,12 @@ impl<T: Clone> Modes<T> {
         v
     }
 
-    /// Add `m` for `keys` in `mode`; with a namespace it replaces the
-    /// mapping of the same keys and namespace.
+    /// Add `m` for `keys` in `mode`, beside the mappings already there
+    /// (of its namespace too: they may differ in `when`).
     pub fn map(&mut self, mode: &str, keys: Vec<Stroke>, mut m: Mapping<T>) {
         m.order = self.next;
         self.next += 1;
         let list = self.define(mode).maps.entry(keys).or_default();
-        if m.namespace.is_some() {
-            list.retain(|o| o.namespace != m.namespace);
-        }
         list.push(m);
         list.sort_by_key(|o| (std::cmp::Reverse(o.priority), std::cmp::Reverse(o.order)));
     }
@@ -728,16 +725,21 @@ mod tests {
         add(&mut m, "n", "x", "third");
         assert_eq!(run(&m, "n", &[("x", 0)], 10), ["urgent"], "a higher priority first");
         assert_eq!(m.mappings("n", None).len(), 4, "without a namespace mappings are added");
-        // A namespace replaces its own mapping only.
-        let ns = |t, n: &str| Mapping { namespace: Some(n.into()), ..Mapping::new(t) };
-        m.map("n", k("y"), ns("a", "default"));
-        m.map("n", k("y"), ns("b", "user"));
-        m.map("n", k("y"), ns("c", "default"));
+        // In a namespace too mappings are added: they may differ in `when`.
+        let ns = |t, n: &str, when| Mapping { namespace: Some(n.into()), when, ..Mapping::new(t) };
+        m.map("n", k("y"), ns("a", "default", None));
+        m.map("n", k("y"), ns("b", "user", None));
+        m.map("n", k("y"), ns("c", "default", Some(1)));
+        m.map("n", k("y"), ns("d", "default", Some(2)));
         let ys: Vec<&str> =
             m.mappings("n", None).iter().filter(|(k2, _)| *k2 == k("y")).map(|(_, m)| m.target).collect();
-        assert_eq!(ys, ["c", "b"]);
-        assert_eq!(m.mappings("n", Some("user")).len(), 1);
-        // unmap: a namespace's, or all of the key's.
+        assert_eq!(ys, ["d", "c", "b", "a"]);
+        assert_eq!(m.mappings("n", Some("default")).len(), 3);
+        let y = |conds: &[(Cond, bool)]| run_in(&m, &Layers::of("n", false), conds, &[("y", 0)], 10);
+        assert_eq!(y(&[(1, true), (2, true)]).last().unwrap(), "d", "the last registered whose condition holds");
+        assert_eq!(y(&[(1, true)]).last().unwrap(), "c");
+        assert_eq!(y(&[]).last().unwrap(), "b");
+        // unmap: a namespace's (all of them), or all of the key's.
         m.unmap("n", &k("y"), Some("default"));
         assert_eq!(run(&m, "n", &[("y", 0)], 10), ["b"]);
         m.unmap("n", &k("x"), None);
