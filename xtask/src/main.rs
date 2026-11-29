@@ -5,6 +5,7 @@
 mod check;
 mod fonts;
 mod mutate;
+mod windows_tests;
 
 use std::path::PathBuf;
 
@@ -64,6 +65,12 @@ tasks:
       source (all with --force). Tests build them on first use
       (temzdf_pdfcore::pdf::fixture); scripts/build-fixtures.sh runs this
       inside the Nix dev shell.
+  windows-tests OUT
+      Cross-build the tests of the Windows gate (in the dev shell
+      windows-cross: scripts/windows-cross.sh) into target/windows-cross
+      and copy them, temzdf.exe and temzdf-testhelper.exe to OUT/bin with
+      their list (OUT/tests.txt, OUT/js-tests.txt), for
+      scripts/windows-vm.sh test to run in the VM.
   fetch-fonts [--manifest PATH]
       Download the fonts temzdf-gui embeds (crates/temzdf-gui/fonts.toml)
       into target/fonts/, checking their sha256 and what they are (family
@@ -98,6 +105,7 @@ fn run() -> Result<i32> {
         "test" => return check::test(&check::Options::parse(args, true)),
         "mutate" => return mutate::mutate(args.map(|a| a.to_string_lossy().into_owned())),
         "fixtures" => return fixtures(args.map(|a| a.to_string_lossy().into_owned())),
+        "windows-tests" => return windows_tests::run(args.map(|a| a.to_string_lossy().into_owned())),
         _ => {}
     }
     let mut args = args.map(|a| a.to_string_lossy().into_owned());
@@ -142,7 +150,7 @@ fn fixtures(args: impl Iterator<Item = String>) -> Result<i32> {
 }
 
 /// The workspace root: this crate's parent directory.
-fn root() -> PathBuf {
+pub(crate) fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).parent().expect("xtask is inside the workspace").to_path_buf()
 }
 

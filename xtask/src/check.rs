@@ -27,14 +27,14 @@ use crate::{root, target_dir};
 /// The shipped scripts' npm packages (`npm ci` there).
 const NODE_MODULES: &str = "crates/temzdf-script/runtime/node_modules";
 /// The shipped scripts, beside their tests (`*.test.ts`).
-const RUNTIME: &str = "crates/temzdf-script/runtime";
+pub(crate) const RUNTIME: &str = "crates/temzdf-script/runtime";
 /// The crates that build and test on Windows so far, and the gate runs
 /// there (`windows-latest` in CI): these and WINDOWS_ONLY_CRATES. On Unix
 /// these are also checked for `x86_64-pc-windows-gnu` ("windows" step;
 /// Windows builds with MSYS2's UCRT64), where the standard library for it
 /// is installed. temzdf-gui's GPU and font tests skip on Windows (no
 /// `TEMZDF_TEST_FONTS`, no built-in fonts).
-const WINDOWS_CRATES: &[&str] = &[
+pub(crate) const WINDOWS_CRATES: &[&str] = &[
     "temzdf-client",
     "temzdf-fixtures",
     "temzdf-gui",
@@ -63,7 +63,7 @@ const WINDOWS_CRATES: &[&str] = &[
 /// lists, and why (`todo.md`, "The Windows port"): temzdf-pdfcore's tests
 /// need the fixtures, built with TeX; temzdf-script-guest is empty off
 /// wasm. (termpix's `Tty`, the real terminal, is Unix only so far.)
-const WINDOWS_ONLY_CRATES: &[&str] = &[
+pub(crate) const WINDOWS_ONLY_CRATES: &[&str] = &[
     "temzdf",
     "temzdf-pdfview",
     "temzdf-script",
@@ -74,7 +74,7 @@ const WINDOWS_ONLY_CRATES: &[&str] = &[
     "xtask",
 ];
 /// The target of the cross-check ("windows" step).
-const WINDOWS_TARGET: &str = "x86_64-pc-windows-gnu";
+pub(crate) const WINDOWS_TARGET: &str = "x86_64-pc-windows-gnu";
 /// The generated declarations, committed.
 const DECLARATIONS: &str = "crates/temzdf-script/ts-types/temzdf-all.d.ts";
 
@@ -345,7 +345,7 @@ impl Tools {
 /// see them as changed since a build from a shell (ring's build script
 /// reruns on `CARGO_PKG_*`, `env!("CARGO_MANIFEST_DIR")` is tracked), and
 /// rebuild crates each time one or the other ran.
-fn command(program: impl AsRef<OsStr>) -> Command {
+pub(crate) fn command(program: impl AsRef<OsStr>) -> Command {
     let mut cmd = Command::new(program);
     for (name, _) in std::env::vars_os() {
         let Some(name) = name.to_str() else { continue };
@@ -803,7 +803,7 @@ fn is_test_failure_line(l: &str) -> bool {
 }
 
 /// The `*.test.ts` files under DIR (not in node_modules), sorted.
-fn js_test_files(dir: &Path) -> Vec<PathBuf> {
+pub(crate) fn js_test_files(dir: &Path) -> Vec<PathBuf> {
     let mut files = Vec::new();
     for p in sorted_entries(dir) {
         if p.is_dir() {
@@ -823,7 +823,7 @@ fn temzdf_executable(messages: &str) -> Option<PathBuf> {
 }
 
 /// The executable of the binary NAME in cargo's JSON messages.
-fn bin_executable(messages: &str, name: &str) -> Option<PathBuf> {
+pub(crate) fn bin_executable(messages: &str, name: &str) -> Option<PathBuf> {
     messages.lines().find_map(|l| {
         let v: serde_json::Value = serde_json::from_str(l).ok()?;
         let target = v.get("target")?;
