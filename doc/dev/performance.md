@@ -311,3 +311,41 @@ frames cached too:
   check` (script tests and the simulated terminal's) passes;
   `text_panes_are_drawn_again_only_when_what_they_show_changed` checks
   that each part of the key draws the pane again.
+
+## Web pages: a hover
+
+From the pointer crossing a link (`a:hover` changing its background) to
+the frame on screen, release builds, Chromium 158 headless, 2026-11-29.
+
+The browser's part (the move sent to the first screencast frame back,
+decoded, `crates/temzdf-webview` against the real browser), ms over 8
+crossings:
+
+| Viewport (device px) | PNG frames | JPEG frames |
+|---|---|---|
+| 1800x1200 | 15 to 72 (median about 30) | 17 to 39 |
+| 2560x1600 | 35 to 141 (another run: 36 to 68) | 29 to 59 |
+| 3840x2160 | 50 to 98 | 49 to 75 |
+
+- JPEG is no faster: encoding is not what costs, Chromium producing the
+  frame is (it grows with the viewport). Dropping `--disable-gpu`, or
+  asking for GPU rasterisation, changed nothing here (no GPU reachable
+  on this host; worth trying where one is).
+- Decoding a PNG frame is 2 to 4 ms in release, 100 to 230 ms in debug
+  builds (1600x1000 to 2560x1600).
+
+The rest, `tests/e2e/webview-perf.ts` (ten crossings each way, one frame
+of the whole page each) with `TEMZDF_TIMING=1` and `scripts/timing.sh`,
+Xvfb, ms:
+
+| Client | Frame | send median | recv median | upload / present median | ack median / max |
+|---|---:|---:|---:|---:|---:|
+| GUI 900x600 | 2.1 MB | 1.5 | 0.3 | 1.5 | 6.7 / 16.8 |
+| GUI 1800x1200 at scale 2 | 8.3 MB | 4.9 | 0.7 | 3.5 | 16.7 / 19.9 |
+| Ghostty 900x600 (`temzdf` client) | 2.0 MB | 2.0 | 0.3 | 3.2 | 6.8 / 11.1 |
+
+In the session, a move to the browser's frame was 16 to 50 ms (GUI at
+scale 2). So the browser's part is most of it; sending only what changed
+would take the second part (7 to 17 ms here, more for larger windows),
+not the first. Ghostty's own drawing after it took the frame (over
+shared memory) is not in these numbers.
