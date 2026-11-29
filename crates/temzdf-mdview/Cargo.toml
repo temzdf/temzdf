@@ -23,6 +23,12 @@ ratex-svg = { version = "0.1.15", features = ["embed-fonts"] }
 ratex-parser = "0.1.15"
 ratex-layout = "0.1.15"
 ratex-types = "0.1.15"
+# Not used directly: ratex-katex-fonts embeds KaTeX's fonts with it, and a
+# debug build would read them at run time from where the crate was built
+# (cargo's registry on the build machine) instead; embedded, a debug build
+# cross-built for Windows finds them in the VM too (scripts/windows-vm.sh
+# test), as a release build does.
+rust-embed = { version = "8.13.0", features = ["debug-embed"] }
 temzdf-scene.workspace = true
 termpix-core.workspace = true
 termpix-ui.workspace = true

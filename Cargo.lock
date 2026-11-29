@@ -5788,6 +5788,7 @@ dependencies = [
  "ratex-parser",
  "ratex-svg",
  "ratex-types",
+ "rust-embed",
  "temzdf-markdown",
  "temzdf-scene",
  "termpix-core",
