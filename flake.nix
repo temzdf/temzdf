@@ -151,6 +151,37 @@
               "rustfmt"
             ];
           };
+          # Windows (x86_64-pc-windows-gnu), cross-built on Linux: for the
+          # package `windows` and the dev shell `windows-cross` (the tests
+          # scripts/windows-vm.sh test runs in the VM). MinGW-w64 with the
+          # UCRT, as MSYS2's UCRT64 on Windows (doc/survey/windows-port.md).
+          mingw = pkgs.pkgsCross.ucrt64;
+          windowsTarget = "x86_64-pc-windows-gnu";
+          windowsCrossTools = [
+            # x86_64-w64-mingw32-gcc: the linker, and the C compiler of
+            # mupdf-sys, libtexprintf, SyncTeX and the rest.
+            mingw.stdenv.cc
+            # .cargo/config.toml links with lld (the static libghostty-vt).
+            pkgs.buildPackages.lld
+            # libghostty-vt-sys builds libghostty-vt for the target.
+            pkgs.buildPackages.zig_0_15
+          ];
+          # bindgen (mupdf-sys) parses the headers for the target: MinGW's.
+          windowsBindgenArgs = "-isystem ${mingw.windows.mingw_w64_headers}/include";
+          windowsCrossEnv = {
+            # libghostty-vt from the Ghostty commit of nix/libghostty-vt.nix
+            # (the one libghostty-vt-sys was generated from), with its Zig
+            # packages from the store: libghostty-vt-sys runs
+            # `zig build -Dtarget=x86_64-windows-gnu` without network.
+            GHOSTTY_SOURCE_DIR = "${pkgs.libghostty-vt.src}";
+            GHOSTTY_ZIG_SYSTEM_DIR = "${pkgs.libghostty-vt.deps}";
+            # The cc crate would take stdenv's CC (the build machine's).
+            CC_x86_64_pc_windows_gnu = "${mingw.stdenv.cc.targetPrefix}cc";
+            CXX_x86_64_pc_windows_gnu = "${mingw.stdenv.cc.targetPrefix}c++";
+            AR_x86_64_pc_windows_gnu = "${mingw.stdenv.cc.targetPrefix}ar";
+            CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER = "${mingw.stdenv.cc.targetPrefix}cc";
+            CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS = "-C link-arg=-fuse-ld=lld -C link-arg=-no-pie -L native=${mingw.windows.pthreads}/lib";
+          };
           guiLibs = with pkgs; [
             vulkan-loader
             libxkbcommon
@@ -189,6 +220,9 @@
                   # editor tools, toolchain docs or end-to-end tools, so that
                   # less is downloaded.
                   forCi ? false,
+                  # The Windows cross-compiler and its settings
+                  # (windowsCrossEnv): scripts/windows-cross.sh.
+                  windowsCross ? false,
                 }:
                 pkgs.mkShell (
                   {
@@ -281,7 +315,8 @@
                           (kdePackages.fcitx5-with-addons.override { addons = [ fcitx5-mozc ]; })
                         ]
                       )
-                      ++ lib.optionals (isDarwin && !skipTart) [ pkgs.tart ];
+                      ++ lib.optionals (isDarwin && !skipTart) [ pkgs.tart ]
+                      ++ lib.optionals windowsCross windowsCrossTools;
 
                     nativeBuildInputs = with pkgs; [
                       pkg-config
@@ -309,6 +344,14 @@
                   }
                   // wasmEnv
                   // scriptEnv true
+                  // lib.optionalAttrs windowsCross (
+                    windowsCrossEnv
+                    // {
+                      # bindgen's own arguments for the target: MinGW's
+                      # headers (the package adds bindgenHook's too).
+                      BINDGEN_EXTRA_CLANG_ARGS_x86_64_pc_windows_gnu = windowsBindgenArgs;
+                    }
+                  )
                   // lib.optionalAttrs isLinux {
                     # winit and wgpu open these with dlopen. The real GPU's Vulkan
                     # driver comes from the system (/run/opengl-driver on NixOS).
@@ -347,6 +390,11 @@
             }
             // lib.optionalAttrs isDarwin {
               no-vm = buildDevShell { skipTart = true; };
+            }
+            // lib.optionalAttrs isLinux {
+              # The Windows tests, cross-built (scripts/windows-cross.sh,
+              # scripts/windows-vm.sh test).
+              windows-cross = buildDevShell { windowsCross = true; };
             };
           packages =
             let
@@ -483,13 +531,10 @@
                 }
               );
 
-              # Windows (x86_64-pc-windows-gnu), cross-built on Linux:
+              # Windows, cross-built on Linux (windowsCrossEnv above):
               # `nix build .#windows` gives temzdf.exe and temzdf-gui.exe,
-              # which need no DLLs beyond Windows' own. MinGW-w64 with the
-              # UCRT, as MSYS2's UCRT64 on Windows (doc/survey/windows-port.md).
-              # The script host's guest is the same .wasm as above.
-              mingw = pkgs.pkgsCross.ucrt64;
-              windowsTarget = "x86_64-pc-windows-gnu";
+              # which need no DLLs beyond Windows' own. The script host's
+              # guest is the same .wasm as above.
               craneLibWindows = (crane.mkLib pkgs).overrideToolchain (
                 pkgs.rust-bin.stable.latest.minimal.override {
                   targets = wasmTargets ++ [ windowsTarget ];
@@ -498,38 +543,20 @@
               windowsCommon = common // {
                 pname = "temzdf-windows";
                 cargoExtraArgs = "${packageArgs} --target ${windowsTarget}";
-                nativeBuildInputs = common.nativeBuildInputs ++ [
-                  # x86_64-w64-mingw32-gcc: the linker, and the C compiler of
-                  # mupdf-sys, libtexprintf, SyncTeX and the rest.
-                  mingw.stdenv.cc
-                  # .cargo/config.toml links with lld (the static libghostty-vt).
-                  pkgs.buildPackages.lld
-                  # libghostty-vt-sys builds libghostty-vt for the target.
-                  pkgs.buildPackages.zig_0_15
-                ];
+                nativeBuildInputs = common.nativeBuildInputs ++ windowsCrossTools;
                 # Nothing of the build machine's (fontconfig, the Linux
                 # libghostty-vt) for a Windows build.
                 buildInputs = [ ];
                 preBuild = common.preBuild + ''
-                  # bindgen (mupdf-sys) parses the headers for the target:
                   # MinGW's headers on top of what bindgenHook passes.
-                  export BINDGEN_EXTRA_CLANG_ARGS_x86_64_pc_windows_gnu="$BINDGEN_EXTRA_CLANG_ARGS -isystem ${mingw.windows.mingw_w64_headers}/include"
+                  export BINDGEN_EXTRA_CLANG_ARGS_x86_64_pc_windows_gnu="$BINDGEN_EXTRA_CLANG_ARGS ${windowsBindgenArgs}"
                 '';
-                env = common.env // {
-                  TEMZDF_SCRIPT_GUEST_WASM = "${guest}/temzdf_script_guest.wasm";
-                  # libghostty-vt from the Ghostty commit of nix/libghostty-vt.nix
-                  # (the one libghostty-vt-sys was generated from), with its Zig
-                  # packages from the store: libghostty-vt-sys runs
-                  # `zig build -Dtarget=x86_64-windows-gnu` without network.
-                  GHOSTTY_SOURCE_DIR = "${pkgs.libghostty-vt.src}";
-                  GHOSTTY_ZIG_SYSTEM_DIR = "${pkgs.libghostty-vt.deps}";
-                  # The cc crate would take stdenv's CC (the build machine's).
-                  CC_x86_64_pc_windows_gnu = "${mingw.stdenv.cc.targetPrefix}cc";
-                  CXX_x86_64_pc_windows_gnu = "${mingw.stdenv.cc.targetPrefix}c++";
-                  AR_x86_64_pc_windows_gnu = "${mingw.stdenv.cc.targetPrefix}ar";
-                  CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER = "${mingw.stdenv.cc.targetPrefix}cc";
-                  CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS = "-C link-arg=-fuse-ld=lld -C link-arg=-no-pie -L native=${mingw.windows.pthreads}/lib";
-                };
+                env =
+                  common.env
+                  // windowsCrossEnv
+                  // {
+                    TEMZDF_SCRIPT_GUEST_WASM = "${guest}/temzdf_script_guest.wasm";
+                  };
               };
               windowsDeps = craneLibWindows.buildDepsOnly windowsCommon;
               windows = craneLibWindows.buildPackage (
