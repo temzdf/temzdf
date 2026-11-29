@@ -473,8 +473,16 @@ mod tests {
         assert!(!asked("https://example.com/other.png"));
     }
 
+    /// The repository's root: `TEMZDF_TEST_ROOT` where the tests run on
+    /// another machine than they were built on (scripts/windows-vm.sh test),
+    /// else where they were built.
+    fn repo_root() -> std::path::PathBuf {
+        std::env::var_os("TEMZDF_TEST_ROOT")
+            .map_or_else(|| std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."), std::path::PathBuf::from)
+    }
+
     fn fixture() -> (Document, std::path::PathBuf) {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures").canonicalize().unwrap();
+        let dir = repo_root().join("tests/fixtures").canonicalize().unwrap();
         let src = std::fs::read_to_string(dir.join("sample.md")).unwrap();
         (Document::parse(&src), dir)
     }

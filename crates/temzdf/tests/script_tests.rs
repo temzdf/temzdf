@@ -3,7 +3,12 @@
 
 use std::process::Command;
 
-const BIN: &str = env!("CARGO_BIN_EXE_temzdf");
+/// temzdf: `TEMZDF_TEST_BIN` where the tests run on another machine than
+/// they were built on (scripts/windows-vm.sh test), else cargo's build.
+fn bin() -> &'static str {
+    static BIN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    BIN.get_or_init(|| std::env::var("TEMZDF_TEST_BIN").unwrap_or_else(|_| env!("CARGO_BIN_EXE_temzdf").to_owned()))
+}
 
 /// Run `temzdf test ARGS FILES` on `files` (name, source) written into a
 /// temporary directory: its exit code and stdout.
@@ -12,7 +17,7 @@ fn run(args: &[&str], files: &[(&str, &str)]) -> (Option<i32>, String) {
     for (name, text) in files {
         std::fs::write(dir.path().join(name), text).unwrap();
     }
-    let out = Command::new(BIN)
+    let out = Command::new(bin())
         .arg("test")
         .args(args)
         .args(files.iter().map(|(name, _)| name))

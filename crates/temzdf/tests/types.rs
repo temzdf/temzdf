@@ -4,15 +4,23 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const BIN: &str = env!("CARGO_BIN_EXE_temzdf");
+/// temzdf: `TEMZDF_TEST_BIN` where the tests run on another machine than
+/// they were built on (scripts/windows-vm.sh test), else cargo's build.
+fn bin() -> &'static str {
+    static BIN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    BIN.get_or_init(|| std::env::var("TEMZDF_TEST_BIN").unwrap_or_else(|_| env!("CARGO_BIN_EXE_temzdf").to_owned()))
+}
 
 fn have_tsc() -> bool {
     Command::new("tsc").arg("--version").output().is_ok_and(|o| o.status.success())
 }
 
-/// The repository's root.
-fn root() -> &'static Path {
-    Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+/// The repository's root: `TEMZDF_TEST_ROOT` where the tests run on
+/// another machine than they were built on (scripts/windows-vm.sh test),
+/// else where they were built.
+fn root() -> PathBuf {
+    std::env::var_os("TEMZDF_TEST_ROOT")
+        .map_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."), PathBuf::from)
 }
 
 /// What `temzdf print-types` prints, committed (scripts/ts-types.ts).
@@ -60,7 +68,7 @@ fn check(files: &[(&str, &str)]) -> Result<(), String> {
 
 #[test]
 fn print_types_prints_the_committed_declarations() {
-    let d = Command::new(BIN).arg("print-types").output().unwrap();
+    let d = Command::new(bin()).arg("print-types").output().unwrap();
     assert!(d.status.success());
     assert!(d.stdout == std::fs::read(declarations()).unwrap(), "print-types differs from temzdf-all.d.ts");
 }

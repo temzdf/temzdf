@@ -10,7 +10,12 @@ use std::process::Command;
 
 use tuitest::{Options, Screen, TempDir, Term};
 
-const BIN: &str = env!("CARGO_BIN_EXE_temzdf");
+/// temzdf: `TEMZDF_TEST_BIN` where the tests run on another machine than
+/// they were built on (scripts/windows-vm.sh test), else cargo's build.
+fn bin() -> &'static str {
+    static BIN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    BIN.get_or_init(|| std::env::var("TEMZDF_TEST_BIN").unwrap_or_else(|_| env!("CARGO_BIN_EXE_temzdf").to_owned()))
+}
 
 /// How clients take frames' pixels from the session (`TEMZDF_PIXELS`).
 #[derive(Clone, Copy, Debug)]
@@ -50,7 +55,7 @@ both_pixel_paths!(
 struct Env {
     dir: TempDir,
     pixels: PixelPath,
-    /// The temzdf binary [`Env::command`] runs (`BIN`; the `shots` take
+    /// The temzdf binary [`Env::command`] runs (`bin()`; the `shots` take
     /// another one's).
     bin: String,
 }
@@ -66,7 +71,7 @@ impl Env {
         for d in ["run", "config", "state", "log", "tmp"] {
             std::fs::create_dir_all(dir.path().join(d)).unwrap();
         }
-        Self { dir, pixels, bin: BIN.into() }
+        Self { dir, pixels, bin: bin().into() }
     }
 
     fn path(&self, sub: &str) -> PathBuf {
@@ -259,7 +264,7 @@ fn prompt(s: &Screen) -> bool {
 #[test]
 fn a_shell_session_runs_commands_and_ends_when_the_shell_exits() {
     let env = Env::new("shell");
-    let mut t = Term::spawn(&[BIN, "-s", "t"], &env.options());
+    let mut t = Term::spawn(&[bin(), "-s", "t"], &env.options());
     t.wait_for("the prompt", prompt);
     t.type_text("echo hi-$((6*7))\n");
     t.wait_text("hi-42");
@@ -277,7 +282,7 @@ fn ctrl_keys_reach_programs_in_both_keyboard_modes() {
     // after turning the kitty keyboard protocol on (as fish 4 and neovim do).
     let script = "stty raw -echo; printf 'legacy\\r\\n'; head -c 1 | od -An -c; printf '\\033[>1u'; \
                   printf 'kitty\\r\\n'; head -c 8 | od -An -c; sleep 30";
-    let mut t = Term::spawn(&[BIN, "-s", "k"], &env.with_shell_script("keys.sh", script));
+    let mut t = Term::spawn(&[bin(), "-s", "k"], &env.with_shell_script("keys.sh", script));
     t.wait_text("legacy");
     t.key("C-h");
     t.wait_text("kitty");
@@ -299,7 +304,7 @@ fn the_cursor_stays_at_the_prompt_while_a_program_rewrites_the_line_above() {
     let trace = env.path("trace.bin");
     let mut opts = env.with_shell_script("progress.sh", script);
     opts.env.push(("TERMPIX_TRACE".into(), trace.display().to_string()));
-    let mut t = Term::spawn(&[BIN, "-s", "c"], &opts);
+    let mut t = Term::spawn(&[bin(), "-s", "c"], &opts);
     t.wait_text("line 1: 9");
     // Everything temzdf wrote to the terminal, through a terminal that notes
     // where the cursor showed whenever it may have drawn the screen.
@@ -319,7 +324,7 @@ fn the_cursor_stays_at_the_prompt_while_a_program_rewrites_the_line_above() {
 #[test]
 fn eval_runs_code_in_the_session_and_prints_as_node_does() {
     let env = Env::new("eval");
-    let mut t = Term::spawn(&[BIN, "-s", "e"], &env.options());
+    let mut t = Term::spawn(&[bin(), "-s", "e"], &env.options());
     t.wait_for("the prompt", prompt);
     // A file: TypeScript, imports (relative, "temzdf", a shipped module),
     // top-level await, and its last value with -p.
@@ -382,9 +387,9 @@ n
 #[test]
 fn eval_runs_in_the_session_s_names() {
     let env = Env::new("eval-s");
-    let mut e = Term::spawn(&[BIN, "-s", "e"], &env.options());
+    let mut e = Term::spawn(&[bin(), "-s", "e"], &env.options());
     e.wait_for("the prompt", prompt);
-    let mut f = Term::spawn(&[BIN, "-s", "f"], &env.options());
+    let mut f = Term::spawn(&[bin(), "-s", "f"], &env.options());
     f.wait_for("the prompt", prompt);
     assert_eq!(env.query("e", "temzdf.action.sessionName()"), "\"e\"");
     assert_eq!(env.query("f", "temzdf.action.sessionName()"), "\"f\"");
@@ -396,7 +401,7 @@ fn eval_runs_in_the_session_s_names() {
 #[test]
 fn detaching_and_attaching_again_keeps_the_shell() {
     let env = Env::new("detach");
-    let mut t = Term::spawn(&[BIN, "-s", "d"], &env.options());
+    let mut t = Term::spawn(&[bin(), "-s", "d"], &env.options());
     t.wait_for("the prompt", prompt);
     t.type_text("echo marker-1\n");
     t.wait_text("marker-1");
@@ -411,7 +416,7 @@ fn detaching_and_attaching_again_keeps_the_shell() {
     let ls = env.run(&["ls", "-v"]);
     assert!(ls.contains(&format!("log: {}", env.path("log/d.log").display())), "{ls}");
 
-    let mut t = Term::spawn(&[BIN, "attach", "d"], &env.options());
+    let mut t = Term::spawn(&[bin(), "attach", "d"], &env.options());
     t.wait_text("marker-1");
     env.run(&["kill-session", "d"]);
     t.wait_text("[session d was killed]");
@@ -420,7 +425,7 @@ fn detaching_and_attaching_again_keeps_the_shell() {
 
 fn splitting_a_terminal_and_opening_a_pdf_beside_it(pixels: PixelPath) {
     let env = Env::with_pixels("split", pixels);
-    let mut t = Term::spawn(&[BIN, "-s", "p"], &env.options());
+    let mut t = Term::spawn(&[bin(), "-s", "p"], &env.options());
     t.wait_for("the prompt", prompt);
     t.type_text("echo left-pane\n");
     t.wait_text("left-pane");
@@ -453,7 +458,7 @@ fn splitting_a_terminal_and_opening_a_pdf_beside_it(pixels: PixelPath) {
 #[test]
 fn the_shell_follows_the_window_size() {
     let env = Env::new("resize");
-    let mut t = Term::spawn(&[BIN, "-s", "r"], &env.options());
+    let mut t = Term::spawn(&[bin(), "-s", "r"], &env.options());
     t.wait_for("the prompt", prompt);
     // A row less than the window: the window's status line.
     t.type_text("stty size\n");
@@ -473,7 +478,7 @@ fn typed_keys_echo_at_once_with_composited_frames() {
     opts.env.push(("TERMPIX_BACKEND".into(), "composited".into()));
     opts.env.push(("TERMPIX_MEDIUM".into(), "direct".into()));
     opts.env.push(("SSH_CONNECTION".into(), "192.0.2.1 50000 192.0.2.2 22".into()));
-    let mut t = Term::spawn(&[BIN, "-s", "e"], &opts);
+    let mut t = Term::spawn(&[bin(), "-s", "e"], &opts);
     t.wait_for("the prompt", prompt);
     let mut typed = String::from("$ ");
     let mut times = Vec::new();
@@ -530,7 +535,7 @@ fn right_pane_echo_times(t: &mut Term, n: usize) -> Vec<std::time::Duration> {
 fn measure_echo_while_another_pane_floods() {
     for flood in [false, true] {
         let env = Env::new(if flood { "flood" } else { "idle" });
-        let mut t = Term::spawn(&[BIN, "-s", "f"], &env.options());
+        let mut t = Term::spawn(&[bin(), "-s", "f"], &env.options());
         t.wait_for("the prompt", prompt);
         if flood {
             t.type_text("yes\n");
@@ -569,7 +574,7 @@ fn measure_output_throughput() {
         s.lines().iter().find_map(|l| l.trim().strip_prefix("real ").and_then(|v| v.trim().parse::<f64>().ok()))
     };
     let env = Env::new("throughput");
-    let mut t = Term::spawn(&[BIN, "-s", "o"], &env.options());
+    let mut t = Term::spawn(&[bin(), "-s", "o"], &env.options());
     t.wait_for("the prompt", prompt);
     t.type_text(&format!("{command}\n"));
     let in_pane = seconds(&t.wait_for("the time", |s| seconds(s).is_some())).unwrap();
@@ -594,7 +599,7 @@ fn typed_keys_echo_at_once_while_a_pdf_scrolls(pixels: PixelPath) {
     opts.env.push(("TERMPIX_BACKEND".into(), "composited".into()));
     opts.env.push(("TERMPIX_MEDIUM".into(), "direct".into()));
     opts.env.push(("SSH_CONNECTION".into(), "192.0.2.1 50000 192.0.2.2 22".into()));
-    let mut t = Term::spawn(&[BIN, "-s", "e"], &opts);
+    let mut t = Term::spawn(&[bin(), "-s", "e"], &opts);
     t.wait_for("the prompt", prompt);
     env.run(&["action", "-s", "e", "new-pane", &fixture("sample.pdf").display().to_string()]);
     // One composited image covers the screen: see the split in the shell.
@@ -641,7 +646,7 @@ fn typed_keys_echo_at_once_while_a_pdf_scrolls(pixels: PixelPath) {
 fn a_pdf_shows_its_pages() {
     let env = Env::new("pdf");
     let pdf = fixture("sample.pdf");
-    let mut t = Term::spawn(&[BIN, "standalone", "pdf", &pdf.display().to_string()], &env.options());
+    let mut t = Term::spawn(&[bin(), "standalone", "pdf", &pdf.display().to_string()], &env.options());
     let s = t.wait_for("pages", |s| !s.images.is_empty());
     assert!(s.images.iter().all(|p| p.col >= 0 && p.row >= 0), "{:?}", s.images);
     t.key("q");
@@ -653,7 +658,7 @@ fn a_pdf_shows_its_pages() {
 fn pdf_shot(name: &str) -> (Screen, termpix::raster::RgbaImage) {
     let env = Env::new(name);
     let pdf = fixture("sample.pdf");
-    let mut t = Term::spawn(&[BIN, "standalone", "pdf", &pdf.display().to_string()], &env.options());
+    let mut t = Term::spawn(&[bin(), "standalone", "pdf", &pdf.display().to_string()], &env.options());
     let s = env.wait_complete(&mut t, 0, |s| !s.images.is_empty() && s.title.contains("1 / 3"));
     let img = s.save_render(name);
     (s, img)
@@ -666,7 +671,7 @@ fn markdown_shot(name: &str) -> (Screen, termpix::raster::RgbaImage) {
     let file = env.path("doc.md");
     std::fs::write(&file, "# Title\n\nSome *text* and $\\alpha^2$.\n\n- one\n- two\n\n```\ncode\n```\n").unwrap();
     env.config("config.ts", &markdown_config(&file));
-    let mut t = Term::spawn(&[BIN, "-s", "mr", file.to_str().unwrap()], &env.options());
+    let mut t = Term::spawn(&[bin(), "-s", "mr", file.to_str().unwrap()], &env.options());
     t.wait_text("# Title");
     t.key("F5");
     t.wait_text("═════");
@@ -725,7 +730,7 @@ fn a_markdown_text_screen_renders_to_pixels() {
     )
     .unwrap();
     env.config("config.ts", &markdown_config(&file));
-    let mut t = Term::spawn(&[BIN, "-s", "mx", file.to_str().unwrap()], &env.options());
+    let mut t = Term::spawn(&[bin(), "-s", "mx", file.to_str().unwrap()], &env.options());
     t.wait_text("# Title");
     let s =
         env.complete_after(&mut t, |t| t.key("F5"), |s| s.lines()[1].starts_with("═════") && s.contains("A quote."));
@@ -766,7 +771,7 @@ fn inside_tmux() {
         return;
     }
     let env = Env::new("tmux");
-    let mut t = Term::inside_tmux(&["env", &format!("SHELL={}", "/bin/sh"), BIN, "-s", "x"], &env.options());
+    let mut t = Term::inside_tmux(&["env", &format!("SHELL={}", "/bin/sh"), bin(), "-s", "x"], &env.options());
     t.wait_for("the prompt", prompt);
     t.type_text("echo in-$((2*3))\n");
     t.wait_text("in-6");
@@ -794,7 +799,7 @@ keymap.add("normal", "t", (): void => {
 });
 "#,
     );
-    let mut t = Term::spawn(&[BIN, "-s", "m"], &env.options());
+    let mut t = Term::spawn(&[bin(), "-s", "m"], &env.options());
     t.wait_for("the prompt", prompt);
     t.keys(&["C-b", "t"]);
     t.wait_for("the mapping's command in the new pane", |s| {
@@ -827,7 +832,7 @@ keymap.add("normal", "t", () => {
 });
 "#,
     );
-    let mut t = Term::spawn(&[BIN, "-s", "f"], &env.options());
+    let mut t = Term::spawn(&[bin(), "-s", "f"], &env.options());
     t.wait_for("the prompt", prompt);
     t.keys(&["C-b", "t"]);
     let s = t.wait_for("the list", |s| s.row_from(5, 4).starts_with("xx-gamma"));
@@ -862,7 +867,7 @@ on("PaneClosePre", (id) => {
 on("PaneClosed", (id) => console.log(`closed ${id}`));
 "#,
     );
-    let mut t = Term::spawn(&[BIN, "-s", "h"], &env.options());
+    let mut t = Term::spawn(&[bin(), "-s", "h"], &env.options());
     t.wait_for("the prompt", prompt);
     env.wait_log("h", "ready", |l| l.contains("[log]: ready"));
     t.keys(&["C-b", "%"]);
@@ -889,7 +894,7 @@ fn ctrl_c_interrupts_a_runaway_mapping() {
         "config.js",
         "import { keymap } from \"temzdf\";\nkeymap.add(\"normal\", \"l\", () => { for (;;) {} });\n",
     );
-    let mut t = Term::spawn(&[BIN, "-s", "i"], &env.options());
+    let mut t = Term::spawn(&[bin(), "-s", "i"], &env.options());
     t.wait_for("the prompt", prompt);
     t.keys(&["C-b", "l"]);
     std::thread::sleep(std::time::Duration::from_millis(300));
@@ -916,7 +921,7 @@ fn a_broken_configuration_still_starts_the_session() {
     ] {
         let env = Env::new(label);
         env.config(file, text);
-        let mut t = Term::spawn(&[BIN, "-s", "b"], &env.options());
+        let mut t = Term::spawn(&[bin(), "-s", "b"], &env.options());
         t.wait_for("the prompt", prompt);
         let log = env.wait_log("b", "the error", |l| l.contains("configuration:"));
         assert!(log.contains(expect), "{log}");
@@ -938,7 +943,7 @@ dispatch(async (ctx) => {
 });
 "#,
     );
-    let mut t = Term::spawn(&[BIN, "-s", "d"], &env.options());
+    let mut t = Term::spawn(&[bin(), "-s", "d"], &env.options());
     env.wait_log("d", "the refusal", |l| l.contains("refused: no context"));
     t.wait_text("from-task");
 }
@@ -950,7 +955,7 @@ fn reload_config_registers_again_and_the_session_survives_the_host() {
         "config.js",
         "import { action, keymap } from \"temzdf\";\nconsole.log(\"loaded\");\nkeymap.add(\"normal\", \"e\", () => action.sendText(\"echo mapped\\n\"));\n",
     );
-    let mut t = Term::spawn(&[BIN, "-s", "r"], &env.options());
+    let mut t = Term::spawn(&[bin(), "-s", "r"], &env.options());
     t.wait_for("the prompt", prompt);
     env.run(&["action", "-s", "r", "reload-config"]);
     env.wait_log("r", "the second load", |l| l.matches("[log]: loaded").count() == 2);
@@ -979,7 +984,7 @@ fn a_click_on_another_pane_only_focuses_it() {
     // The right pane's program tracks the mouse and shows what it gets.
     let script = "printf '\\033[?1000h\\033[?1006h'; stty raw -echo; printf 'tracking\\r\\n'; \
                   head -c 12 | od -An -c; sleep 30";
-    let mut t = Term::spawn(&[BIN, "-s", "c"], &env.options());
+    let mut t = Term::spawn(&[bin(), "-s", "c"], &env.options());
     t.wait_for("the prompt", prompt);
     let words = vec![
         "action".to_owned(),
@@ -1009,7 +1014,7 @@ fn keys_fed_from_the_command_line_run_at_once() {
     // `temzdf action feedkeys` (tmux's send-keys): the keys are matched
     // and reach the program without waiting for a key typed after them.
     let env = Env::new("cli-feedkeys");
-    let mut t = Term::spawn(&[BIN, "-s", "fk"], &env.options());
+    let mut t = Term::spawn(&[bin(), "-s", "fk"], &env.options());
     t.wait_for("the prompt", prompt);
     env.run(&["action", "-s", "fk", "feedkeys", "echo fed-$((40+2))<CR>"]);
     t.wait_text("fed-42");
@@ -1048,7 +1053,7 @@ console.log(`options ${o.scrollstep} ${JSON.stringify(o.linkopener)} ${o.reloada
 try { (o as any).nope = 1; } catch (e) { console.log(`option refused: ${(e as Error).message}`); }
 "#,
     );
-    let mut t = Term::spawn(&[BIN, "-s", "md"], &env.options());
+    let mut t = Term::spawn(&[bin(), "-s", "md"], &env.options());
     t.wait_for("the prompt", prompt);
     env.wait_log("md", "the refusal", |l| l.contains("refused:") && l.contains("reserved"));
     env.wait_log("md", "a mapping to data", |l| l.contains("data refused: keymap.add(<C-x>d): expected a function"));
@@ -1095,7 +1100,7 @@ fn errors_float_until_the_next_key() {
         "config.js",
         "import { action, keymap } from \"temzdf\";\nkeymap.add(\"terminal\", \"<C-x>\", () => action.moveFocus(\"sideways\"));\n",
     );
-    let mut t = Term::spawn(&[BIN, "-s", "n"], &env.options());
+    let mut t = Term::spawn(&[bin(), "-s", "n"], &env.options());
     t.wait_for("the prompt", prompt);
     t.key("C-x");
     let s = t.wait_text("sideways");
@@ -1109,7 +1114,7 @@ fn errors_float_until_the_next_key() {
 #[test]
 fn a_closed_shell_stays_hidden_and_shows_again() {
     let env = Env::new("buffers");
-    let mut t = Term::spawn(&[BIN, "-s", "b"], &env.options());
+    let mut t = Term::spawn(&[bin(), "-s", "b"], &env.options());
     t.wait_for("the prompt", prompt);
     t.type_text("echo marker-left\n");
     t.wait_text("marker-left");
@@ -1133,7 +1138,7 @@ fn a_closed_shell_stays_hidden_and_shows_again() {
 #[test]
 fn dragging_in_a_shell_copies_to_the_outer_terminal() {
     let env = Env::new("select");
-    let mut t = Term::spawn(&[BIN, "-s", "c"], &env.options());
+    let mut t = Term::spawn(&[bin(), "-s", "c"], &env.options());
     t.wait_for("the prompt", prompt);
     t.type_text("clear; echo copy-me please\n");
     let s = t.wait_for("the output", |s| s.lines().iter().any(|l| l == "copy-me please"));
@@ -1169,7 +1174,7 @@ fn copies(t: &mut Term, n: usize) -> Vec<String> {
 #[test]
 fn the_visual_mode_copies_a_shells_output_by_keys() {
     let env = Env::new("visual");
-    let mut t = Term::spawn(&[BIN, "-s", "v"], &env.options());
+    let mut t = Term::spawn(&[bin(), "-s", "v"], &env.options());
     t.wait_for("the prompt", prompt);
     t.type_text("clear; seq 1 100; echo alpha beta\n");
     t.wait_for("the output", |s| s.lines().iter().any(|l| l == "alpha beta"));
@@ -1233,7 +1238,7 @@ fn copies_reach_other_panes_and_the_command_line() {
     // paste` prints it, `temzdf copy` adds to it, <C-b>] puts the newest
     // into the focused pane.
     let env = Env::new("copies");
-    let mut t = Term::spawn(&[BIN, "-s", "cp"], &env.options());
+    let mut t = Term::spawn(&[bin(), "-s", "cp"], &env.options());
     t.wait_for("the prompt", prompt);
     t.type_text("clear; echo alpha beta\n");
     t.wait_for("the output", |s| s.lines().iter().any(|l| l == "alpha beta"));
@@ -1257,7 +1262,7 @@ fn copies_reach_other_panes_and_the_command_line() {
 #[test]
 fn borders_drag_and_the_shipped_keys_resize_panes() {
     let env = Env::new("resize");
-    let mut t = Term::spawn(&[BIN, "-s", "r"], &env.options());
+    let mut t = Term::spawn(&[bin(), "-s", "r"], &env.options());
     t.wait_for("the prompt", prompt);
     // 100 columns: 49 + border + 50.
     t.keys(&["C-b", "%"]);
@@ -1288,7 +1293,7 @@ fn borders_drag_and_the_shipped_keys_resize_panes() {
 #[test]
 fn images_from_a_program_show_inside_its_pane() {
     let env = Env::new("graphics");
-    let mut t = Term::spawn(&[BIN, "-s", "g"], &env.options());
+    let mut t = Term::spawn(&[bin(), "-s", "g"], &env.options());
     t.wait_for("the prompt", prompt);
     // The right half (100 columns: 49 + border + 50).
     t.keys(&["C-b", "%"]);
@@ -1322,7 +1327,7 @@ fn shows_through(s: &Screen) -> Option<(u16, u16)> {
 
 fn a_floating_shell_covers_a_shell_and_a_pdf(pixels: PixelPath) {
     let env = Env::with_pixels("floats", pixels);
-    let mut t = Term::spawn(&[BIN, "-s", "f"], &env.options());
+    let mut t = Term::spawn(&[bin(), "-s", "f"], &env.options());
     t.wait_for("the prompt", prompt);
     // Zeros all over the left half.
     t.type_text("clear; for i in $(seq 28); do printf '%049d\\n' 0; done\n");
@@ -1356,7 +1361,7 @@ fn a_floating_shell_inside_tmux() {
         return;
     }
     let env = Env::new("floats-tmux");
-    let mut t = Term::inside_tmux(&["env", "SHELL=/bin/sh", BIN, "-s", "ft"], &env.options());
+    let mut t = Term::inside_tmux(&["env", "SHELL=/bin/sh", bin(), "-s", "ft"], &env.options());
     t.wait_for("the prompt", prompt);
     t.type_text("clear; for i in $(seq 28); do printf '%098d\\n' 0; done\n");
     t.wait_for("zeros", |s| s.lines().iter().filter(|l| l.starts_with("0000")).count() >= 25);
@@ -1374,7 +1379,7 @@ fn a_floating_shell_inside_tmux() {
 #[test]
 fn a_float_moves_by_its_title_edge_and_a_click_raises_it() {
     let env = Env::new("float-drag");
-    let mut t = Term::spawn(&[BIN, "-s", "fd"], &env.options());
+    let mut t = Term::spawn(&[bin(), "-s", "fd"], &env.options());
     t.wait_for("the prompt", prompt);
     env.run(&["action", "-s", "fd", "open-float"]);
     t.wait_for("a prompt in the float", float_prompt);
@@ -1401,7 +1406,7 @@ fn a_float_moves_by_its_title_edge_and_a_click_raises_it() {
 #[test]
 fn a_program_that_stops_reading_does_not_stop_the_session() {
     let env = Env::new("stuck");
-    let mut t = Term::spawn(&[BIN, "-s", "st"], &env.options());
+    let mut t = Term::spawn(&[bin(), "-s", "st"], &env.options());
     t.wait_for("the prompt", prompt);
     // Raw mode, never reading: its input buffer fills after a few KB.
     t.type_text("stty raw -echo; echo stuck; sleep 100\n");
@@ -1424,7 +1429,7 @@ fn sessions_that_cannot_start_fail_the_command() {
     // A file that is no PDF: the server says why, and the client fails.
     let bad = env.path("bad.pdf");
     std::fs::write(&bad, "not a PDF %%EOF").unwrap();
-    let mut t = Term::spawn(&[BIN, "-s", "b", &bad.display().to_string()], &env.options());
+    let mut t = Term::spawn(&[bin(), "-s", "b", &bad.display().to_string()], &env.options());
     // It fails at once: as the attached client, or from the server's log
     // when it went before the client attached.
     t.wait_for("the reason", |s| s.contains("[session b:") || s.contains("the session server exited"));
@@ -1434,24 +1439,24 @@ fn sessions_that_cannot_start_fail_the_command() {
 #[test]
 fn inside_a_session_temzdf_means_that_session() {
     let env = Env::new("inside");
-    let mut t = Term::spawn(&[BIN, "-s", "in"], &env.options());
+    let mut t = Term::spawn(&[bin(), "-s", "in"], &env.options());
     t.wait_for("the prompt", prompt);
     // Attaching to the session from its own pane is refused.
-    t.type_text(&format!("{BIN} attach in; echo status=$?\n"));
+    t.type_text(&format!("{bin} attach in; echo status=$?\n", bin = bin()));
     t.wait_text("status=1");
     assert!(t.screen().contains("inside itself"), "{}", t.screen().text());
     // Actions without -s go to the session the pane is in.
-    t.type_text(&format!("clear; {BIN} action message hello-$((4*5))\n"));
+    t.type_text(&format!("clear; {bin} action message hello-$((4*5))\n", bin = bin()));
     t.wait_text("hello-20");
 }
 
 #[test]
 fn a_session_shown_in_another_does_not_show_that_one() {
     let env = Env::new("nested");
-    let mut t = Term::spawn(&[BIN, "-s", "outer"], &env.options());
+    let mut t = Term::spawn(&[bin(), "-s", "outer"], &env.options());
     t.wait_for("the prompt", prompt);
     // A session nested in outer's pane, by design.
-    t.type_text(&format!("{BIN} -s inner\n"));
+    t.type_text(&format!("{bin} -s inner\n", bin = bin()));
     t.wait_for("inner's prompt", |s| prompt(s) && !s.contains("-s inner"));
     // Keys reach it once its client took the terminal: until a command runs.
     for _ in 0..30 {
@@ -1462,7 +1467,7 @@ fn a_session_shown_in_another_does_not_show_that_one() {
     }
     t.type_text("clear\n");
     // From inner's pane, outer (which shows inner) is refused.
-    t.type_text(&format!("{BIN} attach outer; echo status=$?\n"));
+    t.type_text(&format!("{bin} attach outer; echo status=$?\n", bin = bin()));
     t.wait_text("status=1");
     assert!(t.screen().contains("which \"outer\" shows"), "{}", t.screen().text());
 }
@@ -1474,7 +1479,7 @@ fn unhandled_promise_rejections_are_logged() {
         "config.js",
         "setTimeout(() => { Promise.reject(new Error(\"boom-in-a-timer\")); }, 0);\nasync function f() { throw \"plain-reason\"; }\nf();\n",
     );
-    let mut t = Term::spawn(&[BIN, "-s", "rj"], &env.options());
+    let mut t = Term::spawn(&[bin(), "-s", "rj"], &env.options());
     t.wait_for("the prompt", prompt);
     let log = env.wait_log("rj", "the rejections", |l| l.contains("boom-in-a-timer") && l.contains("plain-reason"));
     assert!(log.contains("unhandled promise rejection"), "{log}");
@@ -1483,9 +1488,9 @@ fn unhandled_promise_rejections_are_logged() {
 #[test]
 fn action_detach_detaches_the_operating_client_only() {
     let env = Env::new("detach-one");
-    let mut first = Term::spawn(&[BIN, "-s", "d1"], &env.options());
+    let mut first = Term::spawn(&[bin(), "-s", "d1"], &env.options());
     first.wait_for("the prompt", prompt);
-    let mut second = Term::spawn(&[BIN, "attach", "d1"], &env.options());
+    let mut second = Term::spawn(&[bin(), "attach", "d1"], &env.options());
     second.wait_for("the prompt", prompt);
     second.type_text("echo second-typed\n");
     second.wait_text("second-typed");
@@ -1545,7 +1550,7 @@ fn tabs_switch_by_keys_and_clicks_and_floats_on_all_tabs_follow(pixels: PixelPat
         "config.js",
         "import { action, keymap } from \"temzdf\";\nkeymap.add(\"normal\", \"F\", () => action.openFloat(null, { tabpage: -1 }));\n",
     );
-    let mut t = Term::spawn(&[BIN, "-s", "tb"], &env.options());
+    let mut t = Term::spawn(&[bin(), "-s", "tb"], &env.options());
     t.wait_for("the prompt", prompt);
     t.type_text("echo first-$((1+1))\n");
     t.wait_text("first-2");
@@ -1583,7 +1588,7 @@ fn tabs_inside_tmux() {
         return;
     }
     let env = Env::new("tabs-tmux");
-    let mut t = Term::inside_tmux(&["env", "SHELL=/bin/sh", BIN, "-s", "tt"], &env.options());
+    let mut t = Term::inside_tmux(&["env", "SHELL=/bin/sh", bin(), "-s", "tt"], &env.options());
     t.wait_for("the prompt", prompt);
     t.type_text("echo first-$((1+1))\n");
     t.wait_text("first-2");
@@ -1597,7 +1602,7 @@ fn tabs_inside_tmux() {
 #[test]
 fn the_terminals_focus_reaches_a_program_in_a_session() {
     let env = Env::new("focus");
-    let mut t = Term::spawn(&[BIN, "-s", "fo"], &env.options());
+    let mut t = Term::spawn(&[bin(), "-s", "fo"], &env.options());
     t.wait_for("the prompt", prompt);
     t.type_text(
         "printf '\\033[?1004h'; stty raw -echo; printf ready; dd bs=1 count=6 2>/dev/null | od -An -c | tr -s ' '\n",
@@ -1612,7 +1617,7 @@ fn the_terminals_focus_reaches_a_program_in_a_session() {
 fn hovering_over_another_client_keeps_the_session_size() {
     use temzdf_protocol::{ClientMsg, ServerMsg};
     let env = Env::new("hover");
-    let mut t = Term::spawn(&[BIN, "-s", "hv"], &env.options());
+    let mut t = Term::spawn(&[bin(), "-s", "hv"], &env.options());
     t.wait_for("the prompt", prompt);
     // A second client, as a GUI would attach, narrower than the terminal: the
     // latest client, so the session takes its size.
@@ -1663,7 +1668,7 @@ fn clients_of_one_session_take_pixels_each_their_own_way() {
     use temzdf_scene::ImageUpdate;
     let env = Env::new("pixel-paths");
     let pdf = fixture("sample.pdf");
-    let mut t = Term::spawn(&[BIN, "-s", "px", &pdf.display().to_string()], &env.options());
+    let mut t = Term::spawn(&[bin(), "-s", "px", &pdf.display().to_string()], &env.options());
     t.wait_for("the page", |s| !s.images.is_empty());
     let sock = env.path("run/temzdf/sessions/px.sock");
     let geometry =
@@ -1716,7 +1721,7 @@ fn an_attaching_client_is_told_how_to_look() {
         "config.js",
         "import { o } from \"temzdf\";\no.background = \"#102030\";\no.guifont = [{ font: \"Mono\", size: 11 }];\n",
     );
-    let mut t = Term::spawn(&[BIN, "-s", "ap"], &env.options());
+    let mut t = Term::spawn(&[bin(), "-s", "ap"], &env.options());
     t.wait_for("the prompt", prompt);
     // A second client, as a GUI would attach.
     let sock = env.path("run/temzdf/sessions/ap.sock");
@@ -1753,7 +1758,7 @@ fn a_file_named_like_an_option_gets_a_session() {
     let env = Env::new("dash");
     std::fs::copy(fixture("sample.pdf"), env.path("-draft.pdf")).unwrap();
     let opts = Options { cwd: Some(env.path("")), ..env.options() };
-    let mut t = Term::spawn(&[BIN, "-s", "./-draft.pdf"], &opts);
+    let mut t = Term::spawn(&[bin(), "-s", "./-draft.pdf"], &opts);
     t.wait_for("pages", |s| !s.images.is_empty());
     assert_eq!(session_names(&env), ["draft"]);
 }
@@ -1762,7 +1767,8 @@ fn a_file_named_like_an_option_gets_a_session() {
 fn a_log_directory_that_is_not_utf8_is_refused_at_once() {
     let env = Env::new("logdir");
     // Options take UTF-8 only: the shell makes the name.
-    let script = format!("TEMZDF_LOG_DIR=\"{}/l$(printf '\\377')\" exec {BIN} -s u", env.path("log").display());
+    let script =
+        format!("TEMZDF_LOG_DIR=\"{}/l$(printf '\\377')\" exec {bin} -s u", env.path("log").display(), bin = bin());
     let start = std::time::Instant::now();
     let mut t = Term::spawn(&["sh", "-c", &script], &env.options());
     let s = t.wait_for("the error", |s| s.lines().iter().any(|l| l.contains("UTF-8")));
@@ -1776,7 +1782,7 @@ fn a_session_name_that_is_also_a_file_name() {
     let env = Env::new("namefile");
     std::fs::write(env.path("build"), "#!/bin/sh\n").unwrap();
     let opts = Options { cwd: Some(env.path("")), ..env.options() };
-    let mut t = Term::spawn(&[BIN, "-s", "build"], &opts);
+    let mut t = Term::spawn(&[bin(), "-s", "build"], &opts);
     t.wait_for("the prompt", prompt);
     assert_eq!(session_names(&env), ["build"]);
 }
@@ -1784,14 +1790,14 @@ fn a_session_name_that_is_also_a_file_name() {
 #[test]
 fn temzdf_alone_starts_a_session_named_for_it() {
     let env = Env::new("unnamed");
-    let mut shell = Term::spawn(&[BIN], &env.options());
+    let mut shell = Term::spawn(&[bin()], &env.options());
     shell.wait_for("the prompt", prompt);
     let pdf = fixture("sample.pdf");
-    let mut viewer = Term::spawn(&[BIN, &pdf.display().to_string()], &env.options());
+    let mut viewer = Term::spawn(&[bin(), &pdf.display().to_string()], &env.options());
     viewer.wait_for("pages", |s| !s.images.is_empty());
     assert_eq!(session_names(&env), ["alfa", "bravo"]);
     // From a session's pane: one more session, nested.
-    shell.type_text(&format!("{BIN}\n"));
+    shell.type_text(&format!("{bin}\n", bin = bin()));
     let deadline = std::time::Instant::now() + tuitest::TIMEOUT;
     while session_names(&env).len() < 3 {
         assert!(std::time::Instant::now() < deadline, "no nested session: {}", shell.screen().text());
@@ -1801,7 +1807,7 @@ fn temzdf_alone_starts_a_session_named_for_it() {
     shell.type_text("echo nested-$((3*3))\n");
     shell.wait_text("nested-9");
     // `ls` marks the session it runs in; from outside, none.
-    shell.type_text(&format!("clear; {BIN} ls\n"));
+    shell.type_text(&format!("clear; {bin} ls\n", bin = bin()));
     let s = shell.wait_text("(current)");
     let marked: Vec<String> = s.lines().into_iter().filter(|l| l.contains("(current)")).collect();
     assert!(marked.len() == 1 && marked[0].starts_with("charlie "), "{marked:?}");
@@ -1815,7 +1821,7 @@ fn forward_search_goes_to_the_session_showing_the_pdf_or_starts_one() {
     // Line 44 is on the last page.
     let on_page_3 = |s: &Screen| s.title.contains("3 / 3");
     // Nothing shows it: a new session does, at the place.
-    let mut t = Term::spawn(&[BIN, "--forward", "44:sample.tex", &pdf], &env.options());
+    let mut t = Term::spawn(&[bin(), "--forward", "44:sample.tex", &pdf], &env.options());
     let s = t.wait_for("page 3", on_page_3);
     assert!(!s.images.is_empty());
     assert_eq!(session_names(&env), ["alfa"]);
@@ -1832,7 +1838,7 @@ fn forward_search_goes_to_the_session_showing_the_pdf_or_starts_one() {
 fn an_action_searches_the_focused_pdf() {
     let env = Env::new("search-for");
     let pdf = fixture("sample.pdf").display().to_string();
-    let mut t = Term::spawn(&[BIN, "-s", "sf", &pdf], &env.options());
+    let mut t = Term::spawn(&[bin(), "-s", "sf", &pdf], &env.options());
     t.wait_for("page 1", |s| s.title.contains("1 / 3"));
     // Its only hit is on page 2: the view goes there.
     env.run(&["action", "-s", "sf", "search-for", "Back to Section"]);
@@ -1843,7 +1849,7 @@ fn an_action_searches_the_focused_pdf() {
 fn slash_searches_through_an_input_line_below_the_pdf() {
     let env = Env::new("search-input");
     let pdf = fixture("sample.pdf").display().to_string();
-    let mut t = Term::spawn(&[BIN, "-s", "si", &pdf], &env.options());
+    let mut t = Term::spawn(&[bin(), "-s", "si", &pdf], &env.options());
     t.wait_for("page 1", |s| s.title.contains("1 / 3"));
     // The input line is above the window's status line (30 rows: the PDF
     // pane, its status line, the border, the input, the window's status
@@ -1882,7 +1888,7 @@ fn no_graphics(env: &Env) -> tuitest::Options {
 fn a_terminal_without_graphics_shows_pdf_panes_as_a_line_and_says_why() {
     let env = Env::new("no-graphics");
     let pdf = fixture("sample.pdf").display().to_string();
-    let mut t = Term::spawn(&[BIN, "-s", "ng", &pdf], &no_graphics(&env));
+    let mut t = Term::spawn(&[bin(), "-s", "ng", &pdf], &no_graphics(&env));
     let s = t.wait_for("the PDF pane's line", |s| {
         s.text().contains("PDF viewer disabled (no kitty graphics protocol support)")
     });
@@ -1893,7 +1899,7 @@ fn a_terminal_without_graphics_shows_pdf_panes_as_a_line_and_says_why() {
     t.key("j");
     t.wait_for("the message gone", |s| !s.text().contains("TERMPIX_GRAPHICS=off"));
     // Another client, with graphics, sees the pages.
-    let mut other = Term::spawn(&[BIN, "attach", "ng"], &env.options());
+    let mut other = Term::spawn(&[bin(), "attach", "ng"], &env.options());
     let s = other.wait_for("the pages", |s| !s.images.is_empty());
     assert!(!s.text().contains("PDF viewer disabled"), "only for terminals without images");
     other.key("C-b");
@@ -1905,7 +1911,7 @@ fn a_terminal_without_graphics_shows_pdf_panes_as_a_line_and_says_why() {
 #[test]
 fn a_program_s_images_without_graphics_are_said() {
     let env = Env::new("no-graphics-img");
-    let mut t = Term::spawn(&["env", "SHELL=/bin/sh", BIN, "-s", "ni"], &no_graphics(&env));
+    let mut t = Term::spawn(&["env", "SHELL=/bin/sh", bin(), "-s", "ni"], &no_graphics(&env));
     t.wait_for("the prompt", prompt);
     t.key("Enter");
     t.wait_for("the message gone", |s| !s.text().contains("TERMPIX_GRAPHICS=off"));
@@ -1922,7 +1928,7 @@ fn a_program_s_images_without_graphics_are_said() {
 fn the_standalone_viewer_runs_without_graphics() {
     let env = Env::new("no-graphics-standalone");
     let pdf = fixture("sample.pdf").display().to_string();
-    let mut t = Term::spawn(&[BIN, "standalone", "pdf", &pdf], &no_graphics(&env));
+    let mut t = Term::spawn(&[bin(), "standalone", "pdf", &pdf], &no_graphics(&env));
     let s = t.wait_for("the line", |s| s.text().contains("PDF viewer disabled"));
     assert!(s.images.is_empty());
     t.key("q");
@@ -1951,7 +1957,7 @@ fn ls_fonts_shows_the_configured_fonts_or_a_sessions() {
     assert_eq!(run(&["ls-fonts", "--text", "a"]), format!("{configured}--text|a|"));
     assert_eq!(run(&["ls-fonts", "--font", "X:9"]), "ls-fonts|--font|X:9|", "given");
     // A session's, as changed there.
-    let mut t = Term::spawn(&[BIN, "-s", "lf"], &env.options());
+    let mut t = Term::spawn(&[bin(), "-s", "lf"], &env.options());
     t.wait_for("the prompt", prompt);
     env.run(&["action", "-s", "lf", "font-size", "20"]);
     assert_eq!(run(&["ls-fonts", "-s", "lf"]), "ls-fonts|--font|No Such Font:20|--font|Other|--font-wide|Wide|");
@@ -1962,7 +1968,7 @@ fn ls_fonts_shows_the_configured_fonts_or_a_sessions() {
 /// has run: polled for, not slept.
 fn removed_socket_is_rebound(name: &str, whole_dir: bool) {
     let env = Env::new(name);
-    let mut t = Term::spawn(&[BIN, "-s", name], &env.options());
+    let mut t = Term::spawn(&[bin(), "-s", name], &env.options());
     t.wait_for("the prompt", prompt);
     let dir = env.path("run/temzdf/sessions");
     if whole_dir {
@@ -1997,8 +2003,8 @@ fn sessions_started_at_once_get_names_of_their_own() {
     std::fs::copy(fixture("sample.pdf"), &a).unwrap();
     std::fs::copy(fixture("sample.pdf"), &b).unwrap();
     // Started together: both see no session yet and want "alfa".
-    let mut ta = Term::spawn(&[BIN, &a.display().to_string()], &env.options());
-    let mut tb = Term::spawn(&[BIN, &b.display().to_string()], &env.options());
+    let mut ta = Term::spawn(&[bin(), &a.display().to_string()], &env.options());
+    let mut tb = Term::spawn(&[bin(), &b.display().to_string()], &env.options());
     // Both pumped at once: waiting on a alone leaves b's capability probe
     // unanswered, and on a loaded machine past its timeout.
     let [sa, sb]: [Screen; 2] =
@@ -2038,7 +2044,7 @@ fn sessions_of_another_version_keep_their_names() {
     let env = Env::new("otherver");
     other_version_session(&env, "alfa");
     assert!(env.run(&["ls"]).contains("alfa  (another temzdf version"));
-    let mut t = Term::spawn(&[BIN], &env.options());
+    let mut t = Term::spawn(&[bin()], &env.options());
     t.wait_for("the prompt", prompt);
     assert_eq!(session_names(&env), ["bravo", "alfa"], "bravo listed first, then the other version");
     // kill-all-sessions fails on alfa but still ends bravo.
@@ -2073,7 +2079,7 @@ fn closing_a_tab_page_runs_the_close_hooks_of_its_panes() {
         "config.js",
         "import { on } from \"temzdf\";\non(\"PaneClosePre\", (id) => console.log(`closing ${id}`));\n",
     );
-    let mut t = Term::spawn(&[BIN, "-s", "tc"], &env.options());
+    let mut t = Term::spawn(&[bin(), "-s", "tc"], &env.options());
     t.wait_for("the prompt", prompt);
     env.run(&["action", "-s", "tc", "new-tab", "--", "sleep", "30"]);
     env.run(&["action", "-s", "tc", "split", "right"]);
@@ -2117,7 +2123,7 @@ fn text_panes_edit_as_vim_without_a_configuration() {
     let env = Env::new("text-default");
     let file = env.path("d.txt");
     std::fs::write(&file, "one\n").unwrap();
-    let mut t = Term::spawn(&[BIN, "-s", "td", file.to_str().unwrap()], &env.options());
+    let mut t = Term::spawn(&[bin(), "-s", "td", file.to_str().unwrap()], &env.options());
     t.wait_text("one");
     t.wait_text("vim/normal");
 }
@@ -2142,7 +2148,7 @@ fn a_crashed_sessions_swap_file_is_asked_about_and_recovers() {
     env.config("config.ts", &format!("{NOTEPAD}import {{ o }} from \"temzdf\";\no.updatetime = 100;\n"));
     let file = env.path("s.txt");
     std::fs::write(&file, "base\n").unwrap();
-    let mut t = Term::spawn(&[BIN, "-s", "s1", file.to_str().unwrap()], &env.options());
+    let mut t = Term::spawn(&[bin(), "-s", "s1", file.to_str().unwrap()], &env.options());
     t.wait_text("base");
     t.type_text("lost ");
     t.wait_text("lost base");
@@ -2166,7 +2172,7 @@ fn a_crashed_sessions_swap_file_is_asked_about_and_recovers() {
     t.pump(std::time::Duration::from_millis(300));
     assert!(swap.exists());
     // Opened again: Neovim's ATTENTION, and R recovers.
-    let mut t = Term::spawn(&[BIN, "-s", "s2", file.to_str().unwrap()], &env.options());
+    let mut t = Term::spawn(&[bin(), "-s", "s2", file.to_str().unwrap()], &env.options());
     t.wait_text("E325: ATTENTION");
     t.wait_text("(R)ecover");
     t.type_text("r");
@@ -2184,9 +2190,9 @@ fn a_running_sessions_swap_file_is_passed_over() {
     env.config("config.ts", NOTEPAD);
     let file = env.path("r.txt");
     std::fs::write(&file, "shared\n").unwrap();
-    let mut a = Term::spawn(&[BIN, "-s", "ra", file.to_str().unwrap()], &env.options());
+    let mut a = Term::spawn(&[bin(), "-s", "ra", file.to_str().unwrap()], &env.options());
     a.wait_text("shared");
-    let mut b = Term::spawn(&[BIN, "-s", "rb", file.to_str().unwrap()], &env.options());
+    let mut b = Term::spawn(&[bin(), "-s", "rb", file.to_str().unwrap()], &env.options());
     b.wait_text("Ignoring the swap file of session ra");
     let s = b.wait_text("shared");
     assert!(!s.text().contains("E325"), "not asked");
@@ -2223,7 +2229,7 @@ keymap.add("edit", "<F7>", () => action.killSession());
     );
     let file = env.path("u.txt");
     std::fs::write(&file, "base\n").unwrap();
-    let args = [BIN, "-s", "u", file.to_str().unwrap()];
+    let args = [bin(), "-s", "u", file.to_str().unwrap()];
     let mut t = Term::spawn(&args, &env.options());
     t.wait_text("base");
     t.type_text("new ");
@@ -2272,7 +2278,7 @@ fn an_inline_image_is_placed_in_its_cells_or_its_alt_text_shown() {
     env.config("config.ts", &image_config(&png(&env), deco));
     let file = env.path("i.txt");
     std::fs::write(&file, "abc\n").unwrap();
-    let mut t = Term::spawn(&[BIN, "-s", "ti", file.to_str().unwrap()], &env.options());
+    let mut t = Term::spawn(&[bin(), "-s", "ti", file.to_str().unwrap()], &env.options());
     t.wait_text("abc");
     t.key("F5");
     let s = t.wait_for("the image", |s| s.images.iter().any(|p| p.width == 40));
@@ -2286,7 +2292,7 @@ fn an_inline_image_is_placed_in_its_cells_or_its_alt_text_shown() {
     std::fs::write(&file, "abc\n").unwrap();
     let mut opts = env.options();
     opts.env.push(("TERMPIX_GRAPHICS".into(), "off".into()));
-    let mut t = Term::spawn(&[BIN, "-s", "to", file.to_str().unwrap()], &opts);
+    let mut t = Term::spawn(&[bin(), "-s", "to", file.to_str().unwrap()], &opts);
     t.wait_text("abc");
     t.key("F5");
     t.wait_for("the alt text", |s| s.lines()[0].starts_with("apic bc"));
@@ -2304,7 +2310,7 @@ fn a_concealed_range_shows_its_image_off_the_cursor_line() {
     env.config("config.ts", &image_config(&png, deco));
     let file = env.path("c.txt");
     std::fs::write(&file, "<-a\nx\\picy\n").unwrap();
-    let mut t = Term::spawn(&[BIN, "-s", "tc", file.to_str().unwrap()], &env.options());
+    let mut t = Term::spawn(&[bin(), "-s", "tc", file.to_str().unwrap()], &env.options());
     t.wait_text("picy");
     t.key("F5");
     // The cursor on the first line: that one as it is, the second
@@ -2338,7 +2344,7 @@ fn virtual_lines_show_text_and_an_image_between_the_lines() {
         if !graphics {
             opts.env.push(("TERMPIX_GRAPHICS".into(), "off".into()));
         }
-        let mut t = Term::spawn(&[BIN, "-s", "tv", file.to_str().unwrap()], &opts);
+        let mut t = Term::spawn(&[bin(), "-s", "tv", file.to_str().unwrap()], &opts);
         t.wait_text("cd");
         t.key("F5");
         let s = t.wait_for("the lines", |s| s.lines()[4].starts_with("cd"));
@@ -2372,7 +2378,7 @@ fn the_markdown_viewer_copies_follows_links_and_lists_its_headings() {
     std::fs::write(&file, "# Title\n\nSome *text* and $\\alpha^2$.\n\nSee [far](#far).\n\n## Far\n\nThe end.\n")
         .unwrap();
     env.config("config.ts", &markdown_config(&file));
-    let mut t = Term::spawn(&[BIN, "-s", "mt", file.to_str().unwrap()], &env.options());
+    let mut t = Term::spawn(&[bin(), "-s", "mt", file.to_str().unwrap()], &env.options());
     t.wait_text("# Title");
     t.key("F5");
     let s = t.wait_for("the viewer", |s| s.lines()[1].starts_with("═════"));
@@ -2406,7 +2412,7 @@ fn the_markdown_viewers_graphics_mode_is_pixels_or_says_why_not() {
         if !graphics {
             opts.env.push(("TERMPIX_GRAPHICS".into(), "off".into()));
         }
-        let mut t = Term::spawn(&[BIN, "-s", "mg", file.to_str().unwrap()], &opts);
+        let mut t = Term::spawn(&[bin(), "-s", "mg", file.to_str().unwrap()], &opts);
         t.wait_text("# Title");
         t.key("F5");
         t.wait_text("═════");
@@ -2432,7 +2438,7 @@ fn a_drag_in_the_markdown_graphics_mode_copies_its_text() {
     let para: Vec<String> = (0..40).map(|i| format!("word{i}")).collect();
     std::fs::write(&file, format!("{}\n\n", para.join(" ")).repeat(8)).unwrap();
     env.config("config.ts", &markdown_config(&file));
-    let mut t = Term::spawn(&[BIN, "-s", "ms", file.to_str().unwrap()], &env.options());
+    let mut t = Term::spawn(&[bin(), "-s", "ms", file.to_str().unwrap()], &env.options());
     t.wait_text("word0 word1");
     t.key("F5");
     t.wait_text("word0 word1");
@@ -2451,7 +2457,7 @@ fn a_text_file_is_edited_without_modes_and_written() {
     env.config("config.ts", NOTEPAD);
     let file = env.path("notes.txt");
     std::fs::write(&file, "hello world\nsecond\n").unwrap();
-    let mut t = Term::spawn(&[BIN, "-s", "e", file.to_str().unwrap()], &env.options());
+    let mut t = Term::spawn(&[bin(), "-s", "e", file.to_str().unwrap()], &env.options());
     t.wait_text("hello world");
     // Typing goes in at the cursor; the status line shows the change.
     t.type_text("abc ");
@@ -2502,7 +2508,7 @@ keymap.add("edit", "<C-f>", () => action.switchMode("find"));
     );
     let file = env.path("f.txt");
     std::fs::write(&file, "abcdef\n").unwrap();
-    let mut t = Term::spawn(&[BIN, "-s", "f", file.to_str().unwrap()], &env.options());
+    let mut t = Term::spawn(&[bin(), "-s", "f", file.to_str().unwrap()], &env.options());
     t.wait_text("abcdef");
     t.keys(&["C-f", "d"]);
     env.wait_log("f", "the fallback", |l| l.contains("found d at 3"));
@@ -2516,7 +2522,7 @@ fn a_file_that_does_not_exist_opens_as_a_new_text_file() {
     let env = Env::new("text-new");
     env.config("config.ts", NOTEPAD);
     let file = env.path("new.txt");
-    let mut t = Term::spawn(&[BIN, "-s", "n", file.to_str().unwrap()], &env.options());
+    let mut t = Term::spawn(&[bin(), "-s", "n", file.to_str().unwrap()], &env.options());
     t.wait_text("new.txt");
     t.type_text("first line");
     t.keys(&["C-s"]);
@@ -2532,7 +2538,7 @@ fn unsaved_changes_stop_the_session_ending_until_forced() {
     let env = Env::new("text-unsaved");
     let file = env.path("draft.txt");
     std::fs::write(&file, "x\n").unwrap();
-    let mut t = Term::spawn(&[BIN, "-s", "u", file.to_str().unwrap()], &env.options());
+    let mut t = Term::spawn(&[bin(), "-s", "u", file.to_str().unwrap()], &env.options());
     t.wait_text("draft.txt");
     t.type_text("more ");
     t.wait_text("draft.txt [+]");
@@ -2568,7 +2574,7 @@ keymap.add("normal", "c", () => {
 });
 "#,
     );
-    let mut t = Term::spawn(&[BIN, "-s", "h"], &env.options());
+    let mut t = Term::spawn(&[bin(), "-s", "h"], &env.options());
     t.wait_for("the prompt", prompt);
     t.keys(&["C-b", "c"]);
     env.wait_log("h", "the refusal", |l| l.contains("closePane: kept by a hook"));
@@ -2606,7 +2612,7 @@ keymap.add("edit", "<C-t>", () => {
     );
     let file = env.path("e.txt");
     std::fs::write(&file, "ab").unwrap();
-    let mut t = Term::spawn(&[BIN, "-s", "ev", file.to_str().unwrap()], &env.options());
+    let mut t = Term::spawn(&[bin(), "-s", "ev", file.to_str().unwrap()], &env.options());
     t.wait_text("ab");
     t.type_text("x");
     t.wait_text("xab");
@@ -2648,7 +2654,7 @@ fn a_text_file_changed_elsewhere_is_read_again_unless_it_has_changes() {
     env.config("config.ts", NOTEPAD);
     let file = env.path("d.txt");
     std::fs::write(&file, "one\ntwo\n").unwrap();
-    let mut t = Term::spawn(&[BIN, "-s", "dk", file.to_str().unwrap()], &env.options());
+    let mut t = Term::spawn(&[bin(), "-s", "dk", file.to_str().unwrap()], &env.options());
     t.wait_text("two");
     // No unsaved changes: read again by itself (the shipped defaults).
     std::fs::write(&file, "one\nTWO\n").unwrap();
@@ -2679,7 +2685,7 @@ fn a_text_file_saved_elsewhere_by_renaming_is_read_again() {
     let env = Env::new("text-rename");
     let file = env.path("r.txt");
     std::fs::write(&file, "first\n").unwrap();
-    let mut t = Term::spawn(&[BIN, "-s", "rn", file.to_str().unwrap()], &env.options());
+    let mut t = Term::spawn(&[bin(), "-s", "rn", file.to_str().unwrap()], &env.options());
     t.wait_text("first");
     for text in ["second", "third"] {
         let tmp = env.path("r.txt.tmp");
@@ -2695,7 +2701,7 @@ fn the_vim_mode_edits_and_writes_a_file() {
     env.config("config.ts", "import vim from \"temzdf/edit/vim\";\nvim.enable();\n");
     let file = env.path("v.txt");
     std::fs::write(&file, "one\ntwo\nthree\n").unwrap();
-    let mut t = Term::spawn(&[BIN, "-s", "vi", file.to_str().unwrap()], &env.options());
+    let mut t = Term::spawn(&[bin(), "-s", "vi", file.to_str().unwrap()], &env.options());
     t.wait_text("three");
     t.wait_text("vim/normal");
     // Normal-mode keys do not type; i does, Esc goes back.
@@ -2719,7 +2725,7 @@ fn the_vim_mode_runs_macros_and_splits_panes() {
     env.config("config.ts", "import vim from \"temzdf/edit/vim\";\nvim.enable();\n");
     let file = env.path("m.txt");
     std::fs::write(&file, "a1\na2\na3\n").unwrap();
-    let mut t = Term::spawn(&[BIN, "-s", "vm", file.to_str().unwrap()], &env.options());
+    let mut t = Term::spawn(&[bin(), "-s", "vm", file.to_str().unwrap()], &env.options());
     t.wait_text("a3");
     t.wait_text("vim/normal");
     // A macro, run until j fails at the last line.
@@ -2751,7 +2757,7 @@ fn ex_commands_complete_in_the_command_line() {
     let env = Env::new("cmdline-completion");
     let file = env.path("c.txt");
     std::fs::write(&file, "one\ntwo\n").unwrap();
-    let mut t = Term::spawn(&[BIN, "-s", "cc", file.to_str().unwrap()], &env.options());
+    let mut t = Term::spawn(&[bin(), "-s", "cc", file.to_str().unwrap()], &env.options());
     t.wait_text("vim/normal");
     t.type_text(":tabn");
     t.wait_for("the command line", |s| s.lines().iter().any(|l| l.starts_with(":tabn")));
@@ -2794,7 +2800,7 @@ fn cmdline_completion_popup_stays_in_every_frame_while_typing() {
     let env = Env::new("cmdline-completion-frames");
     let file = env.path("c.txt");
     std::fs::write(&file, "one\ntwo\n").unwrap();
-    let mut t = Term::spawn(&[BIN, "-s", "cf", file.to_str().unwrap()], &env.options());
+    let mut t = Term::spawn(&[bin(), "-s", "cf", file.to_str().unwrap()], &env.options());
     t.wait_text("vim/normal");
     t.keys(&["C-b", ":"]);
     t.key("Tab");
@@ -2852,7 +2858,7 @@ fn a_fuzzy_finder_shows_its_prompt_above_its_list_in_a_frame() {
     let env = Env::new("ff-finder");
     let file = env.path("f.txt");
     std::fs::write(&file, "apple pie\nbanana bread\ncherry tart\napricot jam\n").unwrap();
-    let mut t = Term::spawn(&[BIN, "-s", "ff", file.to_str().unwrap()], &env.options());
+    let mut t = Term::spawn(&[bin(), "-s", "ff", file.to_str().unwrap()], &env.options());
     t.wait_text("vim/normal");
     t.type_text(":FF lines\n");
     t.type_text("ap");
@@ -2884,7 +2890,7 @@ fn a_pdfs_selection_goes_into_the_copy_history() {
     // terminal's copy (doc/design/registers.md).
     let env = Env::new("pdf-copy");
     let pdf = fixture("sample.pdf").display().to_string();
-    let mut t = Term::spawn(&[BIN, "-s", "pc", &pdf], &env.options());
+    let mut t = Term::spawn(&[bin(), "-s", "pc", &pdf], &env.options());
     t.wait_for("page 1", |s| s.title.contains("1 / 3"));
     // From the start of the title (sample.tex: "temzdf sample document").
     t.drag((35, 10), (60, 11));
@@ -2914,7 +2920,7 @@ mod shots {
 
     /// The binary under test.
     fn bin() -> String {
-        std::env::var("TEMZDF_SHOTS_BIN").unwrap_or_else(|_| BIN.into())
+        std::env::var("TEMZDF_SHOTS_BIN").unwrap_or_else(|_| super::bin().to_owned())
     }
 
     /// An environment running [`bin`], its programs started in its directory.
@@ -3096,7 +3102,7 @@ fn the_prompt_history_is_kept_on_disk_for_the_next_session() {
     use std::os::unix::fs::PermissionsExt;
     let env = Env::new("history-disk");
     env.config("config.js", "import { command } from \"temzdf/command\";\ncommand.add(\"Noop\", () => {});\n");
-    let mut t = Term::spawn(&[BIN, "-s", "h1"], &env.options());
+    let mut t = Term::spawn(&[bin(), "-s", "h1"], &env.options());
     t.wait_for("the prompt", prompt);
     t.keys(&["C-b", ":"]);
     t.type_text("Noop one\n");
@@ -3107,7 +3113,7 @@ fn the_prompt_history_is_kept_on_disk_for_the_next_session() {
     env.run(&["kill-session", "h1"]);
     drop(t);
     // The next session has it on <Up>.
-    let mut t = Term::spawn(&[BIN, "-s", "h2"], &env.options());
+    let mut t = Term::spawn(&[bin(), "-s", "h2"], &env.options());
     t.wait_for("the prompt", prompt);
     t.keys(&["C-b", ":"]);
     t.key("Up");
@@ -3119,7 +3125,7 @@ fn the_prompt_history_is_kept_on_disk_for_the_next_session() {
 #[test]
 fn clean_keeps_the_prompt_history_off_the_disk() {
     let env = Env::new("history-clean");
-    let mut t = Term::spawn(&[BIN, "--clean", "-s", "c"], &env.options());
+    let mut t = Term::spawn(&[bin(), "--clean", "-s", "c"], &env.options());
     t.wait_for("the prompt", prompt);
     t.keys(&["C-b", ":"]);
     // No such command: an error, but the line is kept all the same.

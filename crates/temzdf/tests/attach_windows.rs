@@ -11,7 +11,12 @@ use std::process::Command;
 
 use tuitest::{Options, Screen, TempDir, Term};
 
-const BIN: &str = env!("CARGO_BIN_EXE_temzdf");
+/// temzdf: `TEMZDF_TEST_BIN` where the tests run on another machine than
+/// they were built on (scripts/windows-vm.sh test), else cargo's build.
+fn bin() -> &'static str {
+    static BIN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    BIN.get_or_init(|| std::env::var("TEMZDF_TEST_BIN").unwrap_or_else(|_| env!("CARGO_BIN_EXE_temzdf").to_owned()))
+}
 
 /// A test's private environment (as in `tui.rs`).
 struct Env {
@@ -48,7 +53,7 @@ impl Env {
     }
 
     fn command(&self) -> Command {
-        let mut cmd = Command::new(BIN);
+        let mut cmd = Command::new(bin());
         cmd.envs(self.vars()).env_remove("TEMZDF_SESSION_NAME");
         cmd
     }
@@ -117,7 +122,7 @@ fn a_pdf_session_without_images_takes_keys_and_resizes() {
     let env = Env::new("win-attach");
     let pdf = env.path("one.pdf");
     one_page_pdf(&pdf);
-    let mut t = Term::spawn(&[BIN, "-s", "w", pdf.to_str().unwrap()], &env.options());
+    let mut t = Term::spawn(&[bin(), "-s", "w", pdf.to_str().unwrap()], &env.options());
     // The message saying why there are no images, on the screen.
     let s = t.wait_for("the message and the PDF pane's line", |s| {
         no_images(s) && s.text().contains("PDF viewer disabled (no kitty graphics protocol support)")
@@ -144,7 +149,7 @@ fn a_pdf_session_without_images_takes_keys_and_resizes() {
     t.wait_text("[detached from session w]");
     assert_eq!(t.wait_exit(), 0);
     assert_eq!(env.run(&["ls"]), "w  (detached)\n");
-    let mut t = Term::spawn(&[BIN, "attach", "w"], &env.options());
+    let mut t = Term::spawn(&[bin(), "attach", "w"], &env.options());
     t.wait_for("the message about images", no_images);
     // Ctrl+C is a key (no signal): the session takes it and goes on.
     t.key("C-c");
@@ -161,7 +166,7 @@ fn ctrl_break_detaches_and_puts_the_console_back() {
     let env = Env::new("win-break");
     let pdf = env.path("one.pdf");
     one_page_pdf(&pdf);
-    let mut t = Term::spawn(&[BIN, "-s", "b", pdf.to_str().unwrap()], &env.options());
+    let mut t = Term::spawn(&[bin(), "-s", "b", pdf.to_str().unwrap()], &env.options());
     t.wait_for("the message about images", no_images);
     // Ctrl+Break as Windows Terminal sends it to ConPTY (win32-input-mode:
     // VK_CANCEL, its scan code, no character, down, left Ctrl), which

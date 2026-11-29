@@ -8,7 +8,12 @@ use std::process::Command;
 
 use tuitest::TempDir;
 
-const BIN: &str = env!("CARGO_BIN_EXE_temzdf");
+/// temzdf: `TEMZDF_TEST_BIN` where the tests run on another machine than
+/// they were built on (scripts/windows-vm.sh test), else cargo's build.
+fn bin() -> &'static str {
+    static BIN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    BIN.get_or_init(|| std::env::var("TEMZDF_TEST_BIN").unwrap_or_else(|_| env!("CARGO_BIN_EXE_temzdf").to_owned()))
+}
 
 /// Render the fixture after `input` (`--keys` or `--events` with a file
 /// holding the timeline); returns the PNG's bytes.
@@ -27,7 +32,7 @@ fn render_pdf(dir: &Path, fixture: &str, name: &str, flag: &str, input: &str) ->
     } else {
         input.to_owned()
     };
-    let status = Command::new(BIN)
+    let status = Command::new(bin())
         .args(["standalone", "pdf"])
         .arg(&pdf)
         .args(["--render-frame", &out.display().to_string(), "--size", "90x30", &format!("{flag}={arg}")])
@@ -100,7 +105,7 @@ fn bad_timelines_are_refused_with_the_line() {
     let dir = TempDir::new("render-bad");
     let file = dir.path().join("bad.txt");
     std::fs::write(&file, "0 move 1 2\n10 wiggle 3 4\n").unwrap();
-    let out = Command::new(BIN)
+    let out = Command::new(bin())
         .args(["standalone", "pdf"])
         .arg(temzdf_pdfcore::pdf::fixture("sample.pdf"))
         .args(["--render-frame", &dir.path().join("x.png").display().to_string()])

@@ -23,7 +23,7 @@ pub fn build(root: &Path, force: bool) -> io::Result<Vec<PathBuf>> {
     let lock = File::create(out.join(".lock"))?;
     lock.lock()?;
     // This file stands for how they are built (as the script itself did).
-    let recipe = mtime(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/lib.rs"));
+    let recipe = mtime(root.join("crates/temzdf-fixtures/src/lib.rs"));
     let mut sources: Vec<PathBuf> =
         fs::read_dir(root.join("tests/fixtures"))?.map(|e| e.map(|e| e.path())).collect::<io::Result<_>>()?;
     sources.retain(|p| p.extension().is_some_and(|e| e == "tex"));

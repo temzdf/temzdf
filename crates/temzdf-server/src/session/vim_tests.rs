@@ -48,8 +48,12 @@ struct Case {
     clipboard: Option<String>,
 }
 
+/// The cases (of `TEMZDF_TEST_ROOT` where the tests run on another machine
+/// than they were built on, scripts/windows-vm.sh test).
 fn cases_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../temzdf-script/runtime/vim/test")
+    std::env::var_os("TEMZDF_TEST_ROOT")
+        .map_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."), PathBuf::from)
+        .join("crates/temzdf-script/runtime/vim/test")
 }
 
 fn parse(file: &str, src: &str) -> Vec<Case> {

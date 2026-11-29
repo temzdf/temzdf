@@ -370,9 +370,13 @@ fn fill(img: &mut RgbaImage, x: u32, y: u32, w: u32, h: u32, color: [u8; 4]) {
     }
 }
 
-/// Where failure dumps and renderings go: `target/tuitest/`.
+/// Where failure dumps and renderings go: `target/tuitest/` (of
+/// `TEMZDF_TEST_ROOT` where the tests run on another machine than they were
+/// built on, scripts/windows-vm.sh test).
 pub fn out_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tuitest")
+    std::env::var_os("TEMZDF_TEST_ROOT")
+        .map_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."), PathBuf::from)
+        .join("target/tuitest")
 }
 
 /// An image as the terminal stores it, as RGBA. `None` for formats the

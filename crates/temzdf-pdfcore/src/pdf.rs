@@ -345,7 +345,11 @@ pub fn render(list: &DisplayList, bounds: PageBounds, scale: f32, area: PixelRec
 /// `temzdf_fixtures::build` on first use and never committed.
 #[cfg(any(test, feature = "test-support"))]
 pub fn fixture(name: &str) -> std::path::PathBuf {
-    let root = std::fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")).expect("repository root");
+    // TEMZDF_TEST_ROOT where the tests run on another machine than they
+    // were built on (scripts/windows-vm.sh test).
+    let root = std::env::var_os("TEMZDF_TEST_ROOT")
+        .map_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."), std::path::PathBuf::from);
+    let root = std::fs::canonicalize(root).expect("repository root");
     if name.ends_with(".tex") {
         return root.join("tests/fixtures").join(name);
     }
