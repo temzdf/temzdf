@@ -79,6 +79,12 @@ jobs:
         run: nix develop .#ci --command npm ci --prefix crates/temzdf-script/runtime --no-audit --no-fund
       # Each step's output as it comes, in a log group of its own.
       - run: nix develop .#ci --command cargo xtask check --stream
+        env:
+          # One test at a time per CPU, as cargo test ran them: with
+          # xtask's 16 on the runner's 4 CPUs, tests that wait on time
+          # (an interrupt's answer, a key's echo) missed their deadlines
+          # (2026-11-29), though not on 4 CPUs of a desktop.
+          NEXTEST_TEST_THREADS: num-cpus
       - name: Upload logs of check and tuitest on failure
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

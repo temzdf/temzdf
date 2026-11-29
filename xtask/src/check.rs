@@ -656,11 +656,15 @@ impl<'a> Gate<'a> {
             fs::write(&path, &out.stderr).with_context(|| format!("cannot write {}", path.display()))?;
             return Ok(false);
         };
-        let threads = std::thread::available_parallelism().map_or(1, usize::from).max(NEXTEST_THREADS);
         let mut cmd = tools.cargo();
         cmd.args(["nextest", "run"]);
         select_packages(&mut cmd);
-        cmd.args(["--no-fail-fast", "--color", "never", "--test-threads", &threads.to_string()]);
+        cmd.args(["--no-fail-fast", "--color", "never"]);
+        // NEXTEST_TEST_THREADS, when set, says how many instead (CI's).
+        if std::env::var_os("NEXTEST_TEST_THREADS").is_none() {
+            let threads = std::thread::available_parallelism().map_or(1, usize::from).max(NEXTEST_THREADS);
+            cmd.args(["--test-threads", &threads.to_string()]);
+        }
         cmd.env("TEMZDF_TESTHELPER", helper);
         test_fonts(&mut cmd);
         self.run(&mut cmd, "test")
@@ -784,8 +788,10 @@ fn test_fonts(cmd: &mut Command) {
 }
 
 /// Tests at once on cargo-nextest, at least (or one per CPU, when more):
-/// the tests mostly wait, so even CI's 4 CPUs take this many (116 s with
-/// cargo test's 4 at a time, 56 s with 16 on nextest, 2026-11-29).
+/// the tests mostly wait, so even a desktop's 4 CPUs take this many (116 s
+/// with cargo test's 4 at a time, 56 s with 16 on nextest, 2026-11-29).
+/// Not CI's runner, slower: there the tests that wait on time missed their
+/// deadlines, and it sets `NEXTEST_TEST_THREADS` (`.github/workflows/ci.yml`).
 const NEXTEST_THREADS: usize = 16;
 
 /// Whether `cargo nextest` runs.

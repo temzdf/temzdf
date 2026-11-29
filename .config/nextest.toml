@@ -2,7 +2,7 @@
 # tests on it when it is installed; "Rust tests" in doc/dev/testing.md).
 # The tests mostly wait (for a screen, a child, a reply), so the gate runs
 # more of them at once than there are CPUs (`--test-threads`, set by
-# xtask).
+# xtask unless NEXTEST_TEST_THREADS is, as CI sets it).
 
 [test-groups]
 # Tests whose script runs an endless loop (or fills memory) until the

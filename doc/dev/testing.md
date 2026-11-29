@@ -117,7 +117,11 @@ on cargo test (below). nextest runs each test in a process of its own, every
 test program's at once, and the gate gives it 16 at a time (or one per
 CPU, when more): the tests mostly wait for a screen, a child or a reply,
 so CPUs are not what limits them (2026-11-29: 43 s with cargo test, 16 s
-on nextest on 28 CPUs; 116 s and 56 s held to 4 CPUs as in CI). The gate
+on nextest on 28 CPUs; 116 s and 56 s held to 4 CPUs).
+`NEXTEST_TEST_THREADS` says how many instead: CI's check-with-nix sets
+`num-cpus`, since on its runner (4 slower CPUs) 16 at once made tests
+that wait on time miss their deadlines (an interrupt's answer, a typed
+key's echo), which 4 CPUs of a desktop did not in three runs. The gate
 builds `temzdf-testhelper` first and names it in `TEMZDF_TESTHELPER`
 (else each test's process would run `cargo build` for it), and runs the
 doc tests, which nextest does not, with `cargo test --doc` after.
