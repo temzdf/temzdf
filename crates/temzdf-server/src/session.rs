@@ -701,7 +701,11 @@ impl Session {
             self.docs.get_mut(&buf).expect("found").waiting.push(spot);
             return Ok(None);
         }
-        if !self.terms.contains_key(&buf) && !self.texts.contains_key(&buf) && !self.docs.contains_key(&buf) {
+        if !self.terms.contains_key(&buf)
+            && !self.texts.contains_key(&buf)
+            && !self.docs.contains_key(&buf)
+            && !self.webviews.contains_key(&buf)
+        {
             return Err(format!("no buffer {buf}"));
         }
         let focus = self.takes_focus(&spot);

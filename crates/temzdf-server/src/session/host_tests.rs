@@ -934,8 +934,27 @@ fn browser_opens_a_web_page_in_the_pane_and_it_scrolls_zooms_and_follows_links()
     wait(&mut s, "first page again", &|s| {
         s.buffer_info(s.pane_buffer(pane).unwrap()).is_some_and(|(_, n)| n == "First")
     });
-    // Its buffer deleted: the browser ends with the last page.
+    // :split shows the page in both panes.
     let buf = s.pane_buffer(pane).unwrap();
+    let before = s.panes.len();
+    let errs = type_keys(&mut s, &rx, "<C-b>:split<CR>", None).unwrap();
+    assert!(errs.is_empty(), "{errs:?}");
+    settle(&mut s, &rx, true, None);
+    assert_eq!(s.panes.len(), before + 1);
+    let showing = s.panes_showing(buf);
+    assert_eq!(showing.len(), 2, "{showing:?}");
+    let key = s.webviews[&buf].image_key().unwrap();
+    let frame = s.frame();
+    for p in &showing {
+        let (c, cell) = (s.panes[p].content(), s.geometry.cell);
+        let (x, y) = (c.x * cell.width as i32, c.y * cell.height as i32);
+        assert!(
+            frame.layers.iter().any(|l| l.image == key && l.dst.x == x && l.dst.y == y),
+            "the page shows in pane {p}: {:?}",
+            frame.layers
+        );
+    }
+    // Its buffer deleted: both panes close, the browser ends with the last page.
     s.run_command("delete-buffer", &[ScriptValue::Num(f64::from(buf))], Instant::now()).unwrap();
     settle(&mut s, &rx, true, None);
     assert!(s.browser.is_none() && s.webviews.is_empty());
