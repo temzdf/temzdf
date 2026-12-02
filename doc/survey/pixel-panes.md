@@ -34,8 +34,8 @@ RPC with plugins, without pixels, is
 - The terminal client draws the pixels with the kitty graphics protocol;
   the GUI client uploads them to the GPU (`Renderer::set_image` in
   `crates/temzdf-gui/`) and draws with wgpu.
-- An out-of-process pixel pane exists already on the `dev-webview`
-  branch: a headless Chromium driven over CDP sends its frames as PNG
+- An out-of-process pixel pane exists already (the webview panes, built
+  on the `dev-webview` branch, on `dev` since 2026-12-02): a headless Chromium driven over CDP sends its frames as PNG
   (`Page.startScreencast`), one frame in flight, acknowledged once shown.
   That is case (a) with CPU pixels and an encoded image on the way.
 

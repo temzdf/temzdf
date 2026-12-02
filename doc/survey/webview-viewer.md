@@ -12,8 +12,8 @@ SSH.
 This changes the Markdown conclusion: Blitz has no JS, so it is at most a
 no-JS fast path.
 
-Status: a prototype was built from this on 2026-11-29 (the branch
-`dev-webview`, `doc/design/webview.md`: headless Chromium over CDP, the
+Status: a prototype was built from this on 2026-11-29 (on the branch
+`dev-webview`, merged into `dev` on 2026-12-02; `doc/design/webview.md`: headless Chromium over CDP, the
 user's own browser, a pipe). Figures are marked **[M]** measured,
 **[C]** cited, **[E]** estimated. Versions and dates were collected by a
 research agent on that date.

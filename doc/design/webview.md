@@ -2,9 +2,10 @@
 
 Web pages in panes: `:browser URL` shows a page, drawn by a headless
 Chromium as pixels, scrolled, selected, zoomed and clicked through. A
-prototype to see how it feels, on the branch `dev-webview`, built as step
-5 of `doc/design/session-server.md` ("web panes") begins; the research
-behind it is `doc/survey/webview-viewer.md`. Decided with the user on
+prototype to see how it feels (built on the branch `dev-webview`, merged
+into `dev` on 2026-12-02), built as step 5 of
+`doc/design/session-server.md` ("web panes") begins; the research behind
+it is `doc/survey/webview-viewer.md`. Decided with the user on
 2026-11-29; **(user)** marks the user's decisions. What was left for later
 is in `todo.md` ("Deferred").
 

@@ -96,7 +96,7 @@ server on one `Session`). Next and open:
 
 ## Deferred
 
-- Webview panes (`doc/design/webview.md`, a prototype on `dev-webview`),
+- Webview panes (`doc/design/webview.md`, a prototype, on `dev` since 2026-12-02),
   left for later by the user's decision (2026-11-29): choosing the browser
   in the configuration (`o.browser`) and looking in macOS's application
   folders; opening another URL in the same page; links opening new tabs or windows
