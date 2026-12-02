@@ -141,9 +141,11 @@ is in `todo.md` ("Deferred").
   or the wheel while a magnification waits for its frames shows
   Chromium's frames. Magnified, the wheel goes to Chromium as ever, which
   moves inside the magnified view first and then scrolls the page, as
-  Chrome does; positions sent are divided by the zoom times the
-  magnification (Chromium adds where the magnified view is, not the
-  magnification), as are a trackpad's pixels.
+  Chrome does. Positions sent are device pixels divided by the
+  magnification: Chromium divides them by the zoom itself (the view's
+  image is scaled by it, Zoom above) and adds where the magnified view
+  is, but not the magnification. A trackpad's pixels are divided by the
+  zoom times the magnification (wheel amounts are CSS pixels).
 - **Which command pinches** (an experiment with Chromium 158 on
   2026-12-03, a page whose pixels say where they are in it): no CDP
   command is Chrome's trackpad pinch itself, and a `mouseWheel` with Ctrl
@@ -166,7 +168,7 @@ is in `todo.md` ("Deferred").
   page's visual viewport stays unmagnified. `synthesizePinchGesture` is
   chosen **(user)**. What was found about it: its position is in CSS
   pixels of what is shown (device pixels divided by the zoom and the
-  magnification), strictly inside the view ("Position out of bounds" at
+  magnification, unlike a mouse event's), strictly inside the view ("Position out of bounds" at
   its edge), its `scaleFactor` relative to the magnification now; it
   plays over time (about a tenth of a second for a doubling at
   `relativeSpeed` 100000, a third at the default 800), its reply coming

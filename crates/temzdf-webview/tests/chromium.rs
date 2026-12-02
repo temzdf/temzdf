@@ -13,7 +13,9 @@ use std::time::{Duration, Instant};
 use serde_json::json;
 use temzdf_webview::cdp::Send as _;
 use temzdf_webview::{Browser, Frame, Incoming, Out, Page, Scroll, View};
-use termpix_core::input::{CoordUnit, Modifiers, MouseButton, MouseEvent, MouseEventKind, ScrollDirection};
+use termpix_core::input::{
+    CoordUnit, Modifiers, MouseButton, MouseEvent, MouseEventKind, ScrollDirection, ScrollPhase, ScrollUnit,
+};
 
 /// A Chromium-based browser, as `:browser` looks for one: on PATH, then
 /// (on Windows) where Edge and Chrome install.
@@ -40,11 +42,11 @@ const FIRST: &str = r#"<!doctype html><title>First</title>
 <p id="t">selected words</p><p style="background:#fcc">red</p><p style="background:#cfc">green</p><p style="background:#ccf">blue</p><p>end</p>"#;
 const SECOND: &str = "<!doctype html><title>Second</title><p>the second page</p>";
 /// A red square at (300, 200) CSS px, 100 px wide, in a page larger than
-/// the view both ways; what a press hits is `hit`.
+/// the view both ways; what a press hits is `hit`, where in the page `at`.
 const GRID: &str = r#"<!doctype html><title>Grid</title>
 <style>body{margin:0;width:1600px;height:3000px;position:relative} #a{position:absolute;left:300px;top:200px;width:100px;height:100px;background:#f00}</style>
 <div id="a"></div>
-<script>addEventListener('mousedown', e => { window.hit = e.target.id || e.target.tagName; });</script>"#;
+<script>addEventListener('mousedown', e => { window.hit = e.target.id || e.target.tagName; window.at = [Math.round(e.pageX), Math.round(e.pageY)]; });</script>"#;
 
 /// Serve FIRST at / and SECOND at /second until the test ends.
 fn serve() -> String {
@@ -148,6 +150,7 @@ impl Driver {
     }
 
     /// Wait until `js`'s value is `want` (or panic after 20 s).
+    #[track_caller]
     fn value_becomes(&mut self, js: &str, want: &str) {
         let deadline = Instant::now() + Duration::from_secs(20);
         loop {
@@ -275,4 +278,36 @@ fn a_pinch_in_chromium_magnifies_the_page_moves_inside_it_first_and_clicks_hit_w
     d.value_becomes("window.hit", "a");
     d.click(300, 150);
     d.value_becomes("window.hit", "BODY");
+
+    // At 200% (the pinch undone): the square is drawn at 600..800 by
+    // 400..600; a notch moves the page 100 CSS px, 30 screen px of a
+    // trackpad 15.
+    assert!(d.page.pinch(&d.browser, 1.0, (400.0, 300.0)).unwrap());
+    d.pinched = None;
+    d.until("the pinch over", |d| d.pinched.is_some());
+    d.eval("scrollTo(0, 0)");
+    d.page.set_zoom(&d.browser, 2.0).unwrap();
+    d.value_becomes("[innerWidth, scrollY]", "400,0");
+    d.value_becomes("window.hit = 'none'", "none");
+    d.click(700, 500);
+    d.value_becomes("window.hit", "a");
+    d.page.mouse(&d.browser, &ev, 1).unwrap();
+    d.value_becomes("scrollY", "100");
+    let by = MouseEventKind::ScrollBy { dx: 0, dy: 3000, unit: ScrollUnit::Pixel, phase: ScrollPhase::Touch };
+    d.page.mouse(&d.browser, &MouseEvent { kind: by, ..ev }, 1).unwrap();
+    d.value_becomes("scrollY", "115");
+    d.eval("scrollTo(0, 0)");
+    d.value_becomes("scrollY", "0");
+    // And magnified twice about (400, 300) at 200%: page point (100, 75)
+    // at the top left, 4 device pixels to a CSS pixel.
+    d.pinched = None;
+    assert!(d.page.pinch(&d.browser, 2.0, (400.0, 300.0)).unwrap());
+    d.until("the pinch over", |d| d.pinched.is_some());
+    assert_eq!(d.pinched, Some(Some(View { scale: 2.0, x: 100.0, y: 75.0 })), "about the point at 200%");
+    d.until("a magnified frame", |d| d.page.magnify() == 2.0);
+    d.value_becomes("window.at = 'none'", "none");
+    d.click(400, 300);
+    d.value_becomes("window.at", "200,150");
+    d.click(80, 40);
+    d.value_becomes("window.at", "120,85");
 }

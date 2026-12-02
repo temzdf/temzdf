@@ -404,7 +404,7 @@ impl Page {
     /// A mouse event at device pixel (`x`, `y`) of the viewport; `clicks`
     /// counts presses in a row (double clicks).
     pub fn mouse(&mut self, conn: &dyn cdp::Send, ev: &MouseEvent, clicks: u32) -> io::Result<()> {
-        match mouse_params(ev, scale(self.zoom) * self.magnify, clicks) {
+        match mouse_params(ev, self.zoom, self.magnify, clicks) {
             Some(p) => self.send(conn, "Input.dispatchMouseEvent", p, Pending::Other),
             None => Ok(()),
         }
@@ -443,13 +443,15 @@ pub fn metrics(size: (u32, u32), zoom: f64) -> Value {
 }
 
 /// `Input.dispatchMouseEvent`'s parameters for `ev` (device pixels, in the
-/// viewport) with the page drawn `scale` times larger (the zoom times the
-/// pinch's magnification); `None` for what the page does not take. Its
-/// positions are CSS pixels of what is shown: Chromium adds where the
-/// magnified view is in the page, not the magnification.
-pub fn mouse_params(ev: &MouseEvent, scale: f64, clicks: u32) -> Option<Value> {
-    let z = self::scale(scale);
-    let (x, y) = (f64::from(ev.x) / z, f64::from(ev.y) / z);
+/// viewport) at `zoom`, magnified `magnify` times by a pinch; `None` for
+/// what the page does not take. Chromium takes positions as device pixels
+/// divided by the magnification: it divides them by the zoom itself (the
+/// view's image is scaled by it, [`metrics`]) and adds where the magnified
+/// view is, not the magnification. Wheel amounts are CSS pixels.
+pub fn mouse_params(ev: &MouseEvent, zoom: f64, magnify: f64, clicks: u32) -> Option<Value> {
+    let m = scale(magnify);
+    let z = scale(zoom) * m;
+    let (x, y) = (f64::from(ev.x) / m, f64::from(ev.y) / m);
     let modifiers = cdp_modifiers(ev.modifiers);
     let button = |b: MouseButton| match b {
         MouseButton::Left => ("left", 1),
@@ -490,7 +492,8 @@ pub fn mouse_params(ev: &MouseEvent, scale: f64, clicks: u32) -> Option<Value> {
         }
         MouseEventKind::ScrollBy { dx, dy, unit, .. } => {
             let per = match unit {
-                // Screen pixels, as the page's CSS pixels at this scale.
+                // Screen pixels, as the page's CSS pixels at this zoom and
+                // magnification.
                 ScrollUnit::Pixel => 1.0 / z,
                 ScrollUnit::Line => 100.0,
             };
@@ -624,21 +627,25 @@ mod tests {
     #[test]
     fn mouse_events_become_the_protocol_s_at_the_zoom() {
         let ev = |kind, x, y| MouseEvent { kind, x, y, unit: CoordUnit::Pixel, modifiers: Modifiers::NONE };
-        let p = mouse_params(&ev(MouseEventKind::Press(MouseButton::Left), 100, 50), 2.0, 2).unwrap();
+        // Device pixels at 200%: Chromium divides them by the zoom itself
+        // (the view's image is scaled by it, `metrics`).
+        let p = mouse_params(&ev(MouseEventKind::Press(MouseButton::Left), 100, 50), 2.0, 1.0, 2).unwrap();
         assert_eq!(
             p,
-            json!({ "type": "mousePressed", "x": 50.0, "y": 25.0, "modifiers": 0, "button": "left",
+            json!({ "type": "mousePressed", "x": 100.0, "y": 50.0, "modifiers": 0, "button": "left",
                 "buttons": 1, "clickCount": 2 })
         );
-        let r = mouse_params(&ev(MouseEventKind::Release(MouseButton::Left), 10, 10), 1.0, 1).unwrap();
+        let r = mouse_params(&ev(MouseEventKind::Release(MouseButton::Left), 10, 10), 1.0, 1.0, 1).unwrap();
         assert_eq!((r["type"].as_str(), r["buttons"].as_u64()), (Some("mouseReleased"), Some(0)));
-        let d = mouse_params(&ev(MouseEventKind::Drag(MouseButton::Left), 10, 10), 1.0, 1).unwrap();
+        let d = mouse_params(&ev(MouseEventKind::Drag(MouseButton::Left), 10, 10), 1.0, 1.0, 1).unwrap();
         assert_eq!((d["type"].as_str(), d["buttons"].as_u64()), (Some("mouseMoved"), Some(1)));
-        let w = mouse_params(&ev(MouseEventKind::Scroll(ScrollDirection::Down), 0, 0), 1.0, 1).unwrap();
+        let w = mouse_params(&ev(MouseEventKind::Scroll(ScrollDirection::Down), 0, 0), 1.0, 1.0, 1).unwrap();
         assert_eq!((w["type"].as_str(), w["deltaY"].as_f64()), (Some("mouseWheel"), Some(100.0)));
         let by = MouseEventKind::ScrollBy { dx: 0, dy: 3000, unit: ScrollUnit::Pixel, phase: ScrollPhase::Touch };
-        assert_eq!(mouse_params(&ev(by, 0, 0), 2.0, 1).unwrap()["deltaY"], 15.0, "30 screen px at 200%");
-        // Magnified by a pinch too: CSS pixels of what is shown.
+        assert_eq!(mouse_params(&ev(by, 0, 0), 2.0, 1.0, 1).unwrap()["deltaY"], 15.0, "30 screen px at 200%");
+        // Magnified by a pinch too: positions divided by the magnification
+        // (Chromium adds where the magnified view is), a trackpad's pixels
+        // by the zoom times the magnification (CSS pixels).
         let rec = Rec::default();
         let mut page = attached(&rec);
         page.set_zoom(&rec, 2.0).unwrap();
@@ -648,13 +655,13 @@ mod tests {
             let p = rec.last("Input.dispatchMouseEvent").1;
             (p["x"].clone(), p["y"].clone())
         };
-        assert_eq!((x, y), (json!(100.0), json!(50.0)), "the zoom times the magnification");
+        assert_eq!((x, y), (json!(200.0), json!(100.0)), "divided by the magnification");
         page.mouse(&rec, &ev(by, 0, 0), 1).unwrap();
         assert_eq!(rec.last("Input.dispatchMouseEvent").1["deltaY"], 10.0, "30 screen px at 300%");
         let mut shifted = ev(MouseEventKind::Move, 0, 0);
         shifted.modifiers = Modifiers::from_bits(Modifiers::SHIFT.bits() | Modifiers::CTRL.bits());
-        assert_eq!(mouse_params(&shifted, 1.0, 1).unwrap()["modifiers"], 10);
-        assert!(mouse_params(&ev(MouseEventKind::Leave, 0, 0), 1.0, 1).is_none());
+        assert_eq!(mouse_params(&shifted, 1.0, 1.0, 1).unwrap()["modifiers"], 10);
+        assert!(mouse_params(&ev(MouseEventKind::Leave, 0, 0), 1.0, 1.0, 1).is_none());
     }
 
     #[test]
