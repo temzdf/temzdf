@@ -157,6 +157,10 @@ branch (design notes and research lived there until it was merged in on
   other runtimes (Neovim's msgpack-rpc, denops, LSP, Cap'n Proto and
   Cap'n Web, VS Code's extension host, Erlang): closures by id or
   reference, a peer that dies or hangs.
+- [survey/pixel-panes.md](survey/pixel-panes.md): panes drawn by other
+  processes (plugins, any GUI application): passing GPU buffers and
+  reading them back per OS, wgpu's interop, embedded compositors
+  (Smithay, blit, term.everything).
 - [survey/terminal-queries.md](survey/terminal-queries.md): the queries
   Vim's `term.c` sends to learn about the terminal (ambiguous width,
   colours, DA2, garbage detection) and which would help temzdf.

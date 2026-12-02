@@ -10,6 +10,8 @@ Status: research only, no decision. Mostly from the protocols'
 documentation as known before this date; Cap'n Web's was looked up on
 the date. **[V]** verified on the date, **[K]** known, not re-checked,
 **[?]** not confirmed in what was read.
+Pixels from other processes are
+[pixel-panes.md](pixel-panes.md).
 
 ## A constraint first
 
