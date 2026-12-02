@@ -347,7 +347,7 @@ pub struct Session {
     /// Web pages, by buffer (`webview.rs`), and the browser drawing them
     /// (started by the first, ended with the last).
     webviews: HashMap<BufferId, webview::WebviewEntry>,
-    browser: Option<temzdf_webview::Browser>,
+    browser: Option<webview::Engine>,
     /// Where swap files go (o.swapfile; tests set their own).
     swap_dir: Option<PathBuf>,
     /// The scripts' storage (`storage.*`).

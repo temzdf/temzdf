@@ -72,8 +72,9 @@ type Queued = (FuncId, Vec<ScriptValue>, bool);
 
 /// Events whose hooks may change things themselves (the others are told to
 /// `schedule`): they run at the safe point. `SynctexInverse` is a click
-/// asking for something done (the source opened).
-const ACTING_EVENTS: &[&str] = &["SessionReady", "InvokePost", "SynctexInverse"];
+/// asking for something done (the source opened), `CtrlWheel` a wheel
+/// asking for it (a web page zoomed).
+const ACTING_EVENTS: &[&str] = &["SessionReady", "InvokePost", "SynctexInverse", "CtrlWheel"];
 
 /// Work waiting for the host, innermost (top of the stack) last.
 enum Frame {

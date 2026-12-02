@@ -361,6 +361,8 @@ declare module "temzdf" {
     FileChangedOnDisk: [buffer: number];
     Copied: [entry: Copied];
     SynctexInverse: [pane: number, source: SourceLocation];
+    /** A wheel turned with Ctrl held over a web page (not sent to the page): `delta` in wheel notches, positive for the wheel turned up (zoom in), a trackpad's pixels as fractions (100 to the notch); `x`, `y` the pointer in the pane's pixels. Its hooks may act */
+    CtrlWheel: [pane: number, delta: number, x: number, y: number];
   }
   /** Where SyncTeX's inverse search (a Ctrl+click on a PDF page) found the source: the file's absolute path, the line (1-based) and, when TeX recorded one (rarely), the column (1-based). */
   export interface SourceLocation {

@@ -681,7 +681,7 @@ impl Session {
         }
         let local = m.offset(content.x, content.y, cell);
         if let Kind::Webview { buf } = e.kind {
-            return out.merge(self.webview_mouse(buf, &local.in_pixels(cell), now));
+            return out.merge(self.webview_mouse(id, buf, &local.in_pixels(cell), now));
         }
         match &mut e.kind {
             Kind::Webview { .. } => out,

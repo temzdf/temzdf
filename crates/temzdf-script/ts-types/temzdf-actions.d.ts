@@ -543,7 +543,7 @@ declare module "temzdf" {
     webview: {
       /** Open an http(s) `url` in a new web page shown in `pane` (the focused one) instead of what it shows, drawn by the Chromium-based browser `executable` (started with the first page, ended with the last). Returns the pane */
       open(url: string, opts: { executable: string; pane?: number }): number;
-      /** A web page's zoom (the focused pane's; 1 is 100%) */
+      /** A web page's zoom (the focused pane's, or `pane`'s; 1 is 100%) */
       zoom(opts?: { pane?: number }): number;
       /** Lay a web page out at zoom `factor` (1 is 100%), as the browser's own zoom does */
       setZoom(factor: number, opts?: { pane?: number }): void;

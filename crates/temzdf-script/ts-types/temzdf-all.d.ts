@@ -365,6 +365,8 @@ declare module "temzdf" {
     FileChangedOnDisk: [buffer: number];
     Copied: [entry: Copied];
     SynctexInverse: [pane: number, source: SourceLocation];
+    /** A wheel turned with Ctrl held over a web page (not sent to the page): `delta` in wheel notches, positive for the wheel turned up (zoom in), a trackpad's pixels as fractions (100 to the notch); `x`, `y` the pointer in the pane's pixels. Its hooks may act */
+    CtrlWheel: [pane: number, delta: number, x: number, y: number];
   }
   /** Where SyncTeX's inverse search (a Ctrl+click on a PDF page) found the source: the file's absolute path, the line (1-based) and, when TeX recorded one (rarely), the column (1-based). */
   export interface SourceLocation {
@@ -1024,7 +1026,7 @@ declare module "temzdf" {
     webview: {
       /** Open an http(s) `url` in a new web page shown in `pane` (the focused one) instead of what it shows, drawn by the Chromium-based browser `executable` (started with the first page, ended with the last). Returns the pane */
       open(url: string, opts: { executable: string; pane?: number }): number;
-      /** A web page's zoom (the focused pane's; 1 is 100%) */
+      /** A web page's zoom (the focused pane's, or `pane`'s; 1 is 100%) */
       zoom(opts?: { pane?: number }): number;
       /** Lay a web page out at zoom `factor` (1 is 100%), as the browser's own zoom does */
       setZoom(factor: number, opts?: { pane?: number }): void;
@@ -1189,6 +1191,15 @@ export const options: {
 };
 /** The zoom step after (`dir` 1) or before (-1) `now` in `levels`. */
 export function nextZoom(levels: readonly number[], now: number, dir: 1 | -1): number;
+/**
+ * Ctrl+wheel notches gathered (`gathered`, what was left before) with
+ * `delta` more: the whole zoom steps they make (positive in) and what is
+ * left. Turning the other way drops what was gathered.
+ */
+export function gatherNotches(gathered: number, delta: number): {
+	steps: number;
+	left: number;
+};
 /** Web pages' keys and `:browser` (namespace builtin-pane-webview). */
 const webview: {
 	enable: () => void;

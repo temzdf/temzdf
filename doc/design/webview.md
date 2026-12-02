@@ -101,6 +101,16 @@ is in `todo.md` ("Deferred").
   live in its UI, absent headless), so the steps are the scripts':
   `webview.options.zoomLevels`, Blink's `kPresetBrowserZoomFactors` by
   default; the server takes a factor. Per pane, kept across pages.
+- **`Ctrl` and the wheel** **(user, 2026-12-03)**: not the page's. The
+  server turns it into the hook event `CtrlWheel(pane, delta, x, y)`
+  (wheel notches, positive in; a trackpad's pixels 100 to the notch;
+  sideways only: none; the pointer in pane pixels), a hook allowed to act;
+  `temzdf/pane/webview` gathers it per pane and takes a zoom step a whole
+  notch, dropping what was gathered when the wheel turns the other way.
+  What zooms is the scripts' policy, as the steps are; without a hook
+  nothing happens. Real Chrome first gives the page a cancellable `wheel`
+  event with `ctrlKey` (maps zoom their map with it); here the page hears
+  nothing of it (`todo.md`).
 - **Links** **(user)**: clicks and hovering go to Chromium; `<C-o>` and
   `<C-i>` go back and forward in its history. Links opening new tabs or
   windows do nothing for now (exposing that to the user's scripts is for

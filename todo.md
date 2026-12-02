@@ -103,11 +103,18 @@ server on one `Session`). Next and open:
   (perhaps a handler the user's scripts decide with: a new pane, the same
   page, nothing); typing into the page (input fields); sending only what
   changed and smoother scrolling (shifting the last frame, or rendering
-  taller than the view; measure first); pinch and `Ctrl`+wheel zoom;
+  taller than the view; measure first); pinch zoom;
   schemes other than http(s) (`file://`); the page's URL and zoom in the
   status line; a GUI client's scale factor as the device scale factor;
   titles a page sets after it loaded (read after each load and navigation
-  only).
+  only). Not supported yet (2026-12-03): telling the page about
+  `Ctrl`+wheel (real Chrome sends it a cancellable `wheel` event with
+  `ctrlKey` first and zooms only when the page lets it, which maps such as
+  Google Maps use; here the `CtrlWheel` event zooms and the page hears
+  nothing).
+- Moving the PDF and Markdown panes' `Ctrl`+wheel zoom onto the
+  `CtrlWheel` event (the webview pane's since 2026-12-03), so that scripts
+  decide it there too.
 - Working directories (`doc/design/working-directories.md`), not made
   yet by the user's decision (2026-11-28): `:cd -` (each scope's previous
   directory); an event when one changes (as Vim's `DirChanged`; it would

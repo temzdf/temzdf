@@ -2,8 +2,9 @@
 // prototype): `:browser URL` opens an http(s) page in the focused pane,
 // drawn by a Chromium-based browser found on PATH (on Windows also where
 // Edge and Chrome install); the mode `webview`
-// scrolls it, zooms it (by webview.options.zoomLevels), goes back and
-// forward, and copies the selection. The mouse goes to the page. Defined
+// scrolls it, zooms it (by webview.options.zoomLevels, also with
+// Ctrl+wheel: the CtrlWheel event), goes back and forward, and copies the
+// selection. The mouse goes to the page. Defined
 // when enabled: `import webview from "temzdf/pane/webview";
 // webview.enable();` (defaults.ts does).
 import { action, waitResolved } from "temzdf";
@@ -74,10 +75,26 @@ function browser(url: string): void {
   });
 }
 
-function zoom(dir: 1 | -1 | 0): void {
-  const now = action.webview.zoom();
-  action.webview.setZoom(dir === 0 ? 1 : nextZoom(options.zoomLevels, now, dir));
+/** A zoom step in (1) or out (-1), or 100% (0), in `pane` (the focused one). */
+function zoom(dir: 1 | -1 | 0, pane?: number): void {
+  const opts = pane === undefined ? undefined : { pane };
+  const now = action.webview.zoom(opts);
+  action.webview.setZoom(dir === 0 ? 1 : nextZoom(options.zoomLevels, now, dir), opts);
 }
+
+/**
+ * Ctrl+wheel notches gathered (`gathered`, what was left before) with
+ * `delta` more: the whole zoom steps they make (positive in) and what is
+ * left. Turning the other way drops what was gathered.
+ */
+export function gatherNotches(gathered: number, delta: number): { steps: number; left: number } {
+  const sum = Math.sign(gathered) === -Math.sign(delta) ? delta : gathered + delta;
+  const steps = Math.trunc(sum);
+  return { steps, left: sum - steps };
+}
+
+/** Ctrl+wheel notches not yet a zoom step, by pane. */
+const gathered = new Map<number, number>();
 
 const keys = keyset("builtin-pane-webview", (d) => {
   d.command("browser", (c) => browser(c.args.trim()), { desc: "open an http(s) URL in a web page in this pane" });
@@ -96,6 +113,16 @@ const keys = keyset("builtin-pane-webview", (d) => {
   d.map(M, ["<C-i>"], () => action.webview.forward());
   d.map(M, ["y"], (_c: MapContext) => action.webview.copy());
   d.map(M, [prefix], () => action.switchMode("normal"));
+  // Ctrl+wheel (trackpads' pixels as fractions of a notch): a zoom step a
+  // notch. Its hooks may act.
+  d.hook("CtrlWheel", (pane, delta) => {
+    const { steps, left } = gatherNotches(gathered.get(pane) ?? 0, delta);
+    gathered.set(pane, left);
+    for (let i = 0; i < Math.abs(steps); i++) zoom(steps > 0 ? 1 : -1, pane);
+  });
+  d.hook("PaneClosed", (pane) => {
+    gathered.delete(pane);
+  });
 });
 
 /** Web pages' keys and `:browser` (namespace builtin-pane-webview). */

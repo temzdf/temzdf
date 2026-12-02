@@ -959,3 +959,42 @@ fn browser_opens_a_web_page_in_the_pane_and_it_scrolls_zooms_and_follows_links()
     settle(&mut s, &rx, true, None);
     assert!(s.browser.is_none() && s.webviews.is_empty());
 }
+
+#[test]
+fn ctrl_wheel_over_a_web_page_zooms_it_by_the_steps_and_is_not_the_page_s() {
+    let dir = TempDir::new("ctrl-wheel");
+    let (mut s, rx) = open(Open::Terminal, &dir.0);
+    let pane = s.focus();
+    let (_, sent) = s.fake_webview(pane);
+    settle(&mut s, &rx, true, None);
+    let wheel = |s: &mut Session, kind: MouseEventKind, modifiers: Modifiers| {
+        let (c, cell) = (s.panes[&pane].content(), s.geometry.cell);
+        let (x, y) = ((c.x + 3) * cell.width as i32, (c.y + 2) * cell.height as i32);
+        s.mouse(&MouseEvent { kind, x, y, unit: CoordUnit::Pixel, modifiers }, Instant::now());
+        settle(s, &rx, true, None);
+        let (z, _) = s.run_command("webview.zoom", &[], Instant::now()).unwrap();
+        z
+    };
+    let ctrl = Modifiers::CTRL;
+    let px = |dy| MouseEventKind::ScrollBy { dx: 0, dy, unit: ScrollUnit::Pixel, phase: ScrollPhase::Touch };
+    // A notch up is a step in (webview.options.zoomLevels: 1, 1.1, 1.25, ...).
+    assert_eq!(wheel(&mut s, MouseEventKind::Scroll(ScrollDirection::Up), ctrl), ScriptValue::Num(1.1));
+    assert!(sent.of("Input.dispatchMouseEvent").is_empty(), "the page gets no Ctrl+wheel");
+    // A trackpad's pixels gather: 60 px up is not a notch yet, 120 px is.
+    assert_eq!(wheel(&mut s, px(-6000), ctrl), ScriptValue::Num(1.1));
+    assert_eq!(wheel(&mut s, px(-6000), ctrl), ScriptValue::Num(1.25));
+    // Turning the other way drops what was left (20 px up): 80 px down is
+    // not a notch, 120 px is.
+    assert_eq!(wheel(&mut s, px(8000), ctrl), ScriptValue::Num(1.25));
+    assert_eq!(wheel(&mut s, px(4000), ctrl), ScriptValue::Num(1.1));
+    assert_eq!(wheel(&mut s, MouseEventKind::Scroll(ScrollDirection::Down), ctrl), ScriptValue::Num(1.0));
+    // Sideways with Ctrl: nothing.
+    let side = MouseEventKind::ScrollBy { dx: 50_000, dy: 0, unit: ScrollUnit::Pixel, phase: ScrollPhase::Touch };
+    assert_eq!(wheel(&mut s, side, ctrl), ScriptValue::Num(1.0));
+    assert!(sent.of("Input.dispatchMouseEvent").is_empty(), "the page gets no Ctrl+wheel");
+    // Without Ctrl the wheel is the page's, and zooms nothing.
+    assert_eq!(wheel(&mut s, MouseEventKind::Scroll(ScrollDirection::Up), Modifiers::NONE), ScriptValue::Num(1.0));
+    let to_page = sent.of("Input.dispatchMouseEvent");
+    assert_eq!(to_page.len(), 1, "{to_page:?}");
+    assert_eq!((to_page[0]["type"].as_str(), to_page[0]["deltaY"].as_f64()), (Some("mouseWheel"), Some(-100.0)));
+}

@@ -10,9 +10,9 @@ use std::time::{Duration, Instant};
 
 use temzdf_protocol::script::ScriptValue;
 use temzdf_scene::{CopyKind, Frame, ImageKey, Layer, Rect};
-use temzdf_webview::{Browser, Incoming, Out, Page, Scroll};
+use temzdf_webview::{Browser, Incoming, Out, Page, Scroll, cdp};
 use termpix_core::geom::CellSize;
-use termpix_core::input::{MouseButton, MouseEvent, MouseEventKind};
+use termpix_core::input::{Modifiers, MouseButton, MouseEvent, MouseEventKind, ScrollDirection, ScrollUnit};
 
 use super::{BufferId, Kind, Outcome, PaneId, Session, SessionEvent, statusline};
 
@@ -20,6 +20,39 @@ use super::{BufferId, Kind, Outcome, PaneId, Session, SessionEvent, statusline};
 /// double (or triple) click: what `clickCount` tells the page.
 const CLICK_TIME: Duration = Duration::from_millis(400);
 const CLICK_SLOP: i32 = 4;
+
+/// What draws the pages: the session's browser, or in tests a recorder of
+/// what would be sent to one.
+pub(super) enum Engine {
+    Browser(Browser),
+    #[cfg(test)]
+    Fake(Arc<tests::Sent>),
+}
+
+impl cdp::Send for Engine {
+    fn send(&self, session: Option<&str>, method: &str, params: serde_json::Value) -> std::io::Result<u64> {
+        match self {
+            Self::Browser(b) => b.send(session, method, params),
+            #[cfg(test)]
+            Self::Fake(f) => f.send(session, method, params),
+        }
+    }
+}
+
+/// A wheel turned with Ctrl held, as the `CtrlWheel` event's amount: wheel
+/// notches, positive in (the wheel turned up), screen pixels 100 to the
+/// notch. `None` for other events and sideways scrolling.
+pub(super) fn ctrl_wheel_notches(kind: &MouseEventKind) -> Option<f64> {
+    let notches = match *kind {
+        MouseEventKind::Scroll(ScrollDirection::Up) => 1.0,
+        MouseEventKind::Scroll(ScrollDirection::Down) => -1.0,
+        // Hundredths of a notch, or of a pixel.
+        MouseEventKind::ScrollBy { dy, unit: ScrollUnit::Line, .. } => -f64::from(dy) / 100.0,
+        MouseEventKind::ScrollBy { dy, unit: ScrollUnit::Pixel, .. } => -f64::from(dy) / 10_000.0,
+        _ => return None,
+    };
+    (notches != 0.0).then_some(notches)
+}
 
 /// A web page's buffer.
 pub(super) struct WebviewEntry {
@@ -74,14 +107,14 @@ pub(super) fn status(_: Option<&WebviewEntry>) -> termpix_ui::StatusBar {
 
 impl Session {
     /// The browser, started now if none runs (`exe`).
-    fn browser(&mut self, exe: &Path) -> Result<&Browser, String> {
+    fn browser(&mut self, exe: &Path) -> Result<&Engine, String> {
         if self.browser.is_none() {
             let events = self.events.clone();
             let sink: temzdf_webview::Sink = Arc::new(move |m| {
                 events(SessionEvent::Webview(m));
             });
             let b = Browser::launch(exe, sink).map_err(|e| e.to_string())?;
-            self.browser = Some(b);
+            self.browser = Some(Engine::Browser(b));
         }
         Ok(self.browser.as_ref().expect("started"))
     }
@@ -242,9 +275,17 @@ impl Session {
         out
     }
 
-    /// A mouse event at device pixel `px` of pane `id`'s content, showing
-    /// page `buf`.
-    pub(super) fn webview_mouse(&mut self, buf: BufferId, px: &MouseEvent, now: Instant) -> Outcome {
+    /// A mouse event at device pixel `px` of pane `pane`'s content, showing
+    /// page `buf`. A wheel turned with Ctrl held is not the page's: it is
+    /// the `CtrlWheel` event (the shipped keys zoom with it).
+    pub(super) fn webview_mouse(&mut self, pane: PaneId, buf: BufferId, px: &MouseEvent, now: Instant) -> Outcome {
+        if px.modifiers.contains(Modifiers::CTRL) && px.kind.is_scroll() {
+            if let Some(notches) = ctrl_wheel_notches(&px.kind) {
+                let args = [pane as f64, notches, f64::from(px.x), f64::from(px.y)].map(ScriptValue::Num);
+                self.event("CtrlWheel", args.to_vec());
+            }
+            return Outcome::None;
+        }
         let (Some(e), Some(b)) = (self.webviews.get_mut(&buf), self.browser.as_ref()) else { return Outcome::None };
         let clicks = match px.kind {
             MouseEventKind::Press(_) => {
@@ -325,5 +366,65 @@ impl Session {
             "copy" => done(e.page.copy(b)),
             _ => return None,
         })
+    }
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use std::sync::Mutex;
+
+    use serde_json::{Value, json};
+    use termpix_core::input::ScrollPhase;
+
+    use super::*;
+
+    /// What would be sent to a browser; ids from 1.
+    #[derive(Default)]
+    pub(in crate::session) struct Sent(Mutex<Vec<(Option<String>, String, Value)>>);
+
+    impl cdp::Send for Sent {
+        fn send(&self, session: Option<&str>, method: &str, params: Value) -> std::io::Result<u64> {
+            let mut v = self.0.lock().unwrap();
+            v.push((session.map(str::to_owned), method.to_owned(), params));
+            Ok(v.len() as u64)
+        }
+    }
+
+    impl Sent {
+        /// The parameters of each `method` sent, oldest first.
+        pub(in crate::session) fn of(&self, method: &str) -> Vec<Value> {
+            self.0.lock().unwrap().iter().filter(|(_, m, _)| m == method).map(|(_, _, p)| p.clone()).collect()
+        }
+    }
+
+    impl Session {
+        /// A web page shown in pane `pane`, attached (as session `S1`) to a
+        /// browser that records what is sent to it.
+        pub(in crate::session) fn fake_webview(&mut self, pane: PaneId) -> (BufferId, Arc<Sent>) {
+            let sent = Arc::new(Sent::default());
+            let size = self.webview_pixels(pane).unwrap_or((800, 600));
+            let mut page = Page::open(&*sent, "http://x.test/", size, 1.0).unwrap();
+            page.reply(&*sent, 1, Ok(json!({ "targetId": "T1" }))).unwrap();
+            page.reply(&*sent, 2, Ok(json!({ "sessionId": "S1" }))).unwrap();
+            self.browser = Some(Engine::Fake(sent.clone()));
+            let buf = self.alloc_id();
+            let entry = WebviewEntry { page, image: None, gone: None, last_press: None, sized_for: Some(pane) };
+            self.webviews.insert(buf, entry);
+            self.buffer_created(buf);
+            self.show_in(pane, buf).unwrap();
+            (buf, sent)
+        }
+    }
+
+    #[test]
+    fn ctrl_wheel_amounts_are_notches_in_positive() {
+        let by = |dx, dy, unit| MouseEventKind::ScrollBy { dx, dy, unit, phase: ScrollPhase::Touch };
+        assert_eq!(ctrl_wheel_notches(&MouseEventKind::Scroll(ScrollDirection::Up)), Some(1.0));
+        assert_eq!(ctrl_wheel_notches(&MouseEventKind::Scroll(ScrollDirection::Down)), Some(-1.0));
+        assert_eq!(ctrl_wheel_notches(&by(0, -150, ScrollUnit::Line)), Some(1.5), "a notch and a half up");
+        assert_eq!(ctrl_wheel_notches(&by(0, 2500, ScrollUnit::Pixel)), Some(-0.25), "25 px down");
+        assert_eq!(ctrl_wheel_notches(&MouseEventKind::Scroll(ScrollDirection::Left)), None);
+        assert_eq!(ctrl_wheel_notches(&by(300, 0, ScrollUnit::Pixel)), None, "sideways only");
+        assert_eq!(ctrl_wheel_notches(&MouseEventKind::Move), None);
     }
 }

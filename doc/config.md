@@ -407,6 +407,13 @@ on("SynctexInverse", (_pane, { file, line }) => {
 });
 ```
 
+`CtrlWheel(pane, delta, x, y)` hears a wheel turned with Ctrl held over
+a web page, which the page does not get: `delta` in wheel notches,
+positive for the wheel turned up (in), a trackpad's pixels as fractions
+(100 pixels to the notch; sideways only: no event); `x` and `y` the
+pointer in the pane's pixels. Its hooks may act themselves, as
+`SynctexInverse`'s; `temzdf/pane/webview` zooms the page with it.
+
 `PaneScrolled(pane, { buffer, first, last, previous })` hears a text
 pane (a Markdown viewer's text mode too) show other lines, as Vim's
 `WinScrolled`: `first` and `last` are the buffer lines of its top and
@@ -1428,6 +1435,11 @@ it stops drawing; deleted, its tab in the browser closes.
   the top/bottom, `+`/`=`, `-` and `0` zoom (laid out again, as the
   browser's own zoom; steps from `webview.options.zoomLevels`, Chrome's by
   default), `<C-o>`/`<C-i>` back/forward, `y` copies the selection.
+- `Ctrl` and the wheel zoom by the same steps, a step a notch (a
+  trackpad's pixels gathered, 100 to the notch; turning the other way
+  drops what was gathered), in the pane under the pointer. The wheel with
+  `Ctrl` is not the page's: it is the `CtrlWheel` event (Hooks), which
+  `temzdf/pane/webview` hooks; without a hook it does nothing.
 - Actions: `webview.open(url, { executable, pane? })`,
   `webview.zoom({ pane? })`, `webview.setZoom(factor, { pane? })`,
   `webview.scroll(how, { pane? })` (`"down"`, `"up"`, `"halfDown"`,
