@@ -177,3 +177,7 @@ branch (design notes and research lived there until it was merged in on
   Code's npm libraries (`vscode-jsonrpc`,
   `vscode-languageserver-protocol`), where its parts would live (Rust or
   scripts), checked against the script host and the editor framework.
+- [survey/colour-schemes.md](survey/colour-schemes.md): how editors,
+  multiplexers and TUI libraries name styles (highlight groups, faces,
+  scopes, colour ids), inherit them, let plugins give defaults, and load,
+  switch and override colour schemes, against temzdf's `highlight()`.
