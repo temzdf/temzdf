@@ -3984,3 +3984,93 @@ declare module "temzdf/path/windows" {
  */ export function normalizeGlob(glob: string, options?: Pick<GlobOptions, "globstar">): string;
 
 }
+
+declare module "temzdf/internal" {
+/** How `onLoad`'s `contents` are read: `"ts"` has its types stripped (as
+ * the configuration has), `"json"` and `"text"` become a module whose
+ * default export is the value or the text. */
+export type Loader = "js" | "ts" | "json" | "text";
+/** Which paths a callback is for (as esbuild's `OnResolveOptions` and
+ * `OnLoadOptions`). */
+export interface PluginOptions {
+	/** Tested on the path: on the import string for `onResolve`, on the
+	 * resolved path for `onLoad`. */
+	filter: RegExp;
+	/** Only paths in this namespace (`onResolve`: the importing module's);
+	 * left out, any namespace. */
+	namespace?: string;
+}
+/** What an `onResolve` callback gets. */
+export interface OnResolveArgs {
+	/** The import string, as written. */
+	path: string;
+	/** The importing module's path (in its namespace). */
+	importer: string;
+	/** The importing module's namespace (`"file"`: a file). */
+	namespace: string;
+	/** What the `onLoad` callback that loaded the importing module returned
+	 * as its `pluginData`. */
+	pluginData: unknown;
+}
+/** What an `onResolve` callback returns to resolve the import; undefined
+ * leaves it to the next callback, then to the host's own rules. */
+export interface OnResolveResult {
+	/** In the namespace `"file"`, an absolute path. */
+	path: string;
+	/** `[a-z][a-z0-9_-]+`, not `"temzdf"` (default: `"file"`). */
+	namespace?: string;
+	/** Given to the `onLoad` callbacks of the module. */
+	pluginData?: unknown;
+}
+/** What an `onLoad` callback gets. */
+export interface OnLoadArgs {
+	path: string;
+	namespace: string;
+	/** What the `onResolve` callback that resolved the module returned as
+	 * its `pluginData`. */
+	pluginData: unknown;
+}
+/** What an `onLoad` callback returns to give the module's source;
+ * undefined leaves it to the next callback, then (only in the namespace
+ * `"file"`) to reading the file. */
+export interface OnLoadResult {
+	/** The source: text, or UTF-8 bytes. */
+	contents: string | Uint8Array;
+	/** Default: by the path's extension (`.ts` and `.mts`: `"ts"`, `.json`:
+	 * `"json"`, else `"js"`). */
+	loader?: Loader;
+	/** Given to the `onResolve` callbacks of the module's imports. */
+	pluginData?: unknown;
+}
+/** What `setup` gets (as esbuild's `PluginBuild`). */
+export interface PluginBuild {
+	/** Resolve imports whose string matches. */
+	onResolve(options: PluginOptions, callback: (args: OnResolveArgs) => OnResolveResult | undefined): void;
+	/** Give the source of modules whose path matches. */
+	onLoad(options: PluginOptions, callback: (args: OnLoadArgs) => OnLoadResult | undefined): void;
+	/** Resolve `path` as an import from `importer` would be: every plugin's
+	 * `onResolve` callbacks, then the host's rules. Throws when it cannot
+	 * be resolved. */
+	resolve(path: string, options: {
+		importer: string;
+		namespace?: string;
+	}): {
+		path: string;
+		namespace: string;
+	};
+}
+/** A plugin (as esbuild's `Plugin`): `setup` registers its callbacks,
+ * synchronously. */
+export interface TemzdfPlugin {
+	name: string;
+	setup(build: PluginBuild): void;
+}
+/** Register a plugin: `setup` runs now and registers its callbacks, which
+ * stay as long as the configuration is loaded (a reload starts afresh).
+ * They see the imports that resolve from now on: not those of the module
+ * calling this, resolved before it ran. A module is resolved and loaded
+ * once by its name (QuickJS keeps it): the same name gets its first
+ * source. */
+export function plugin(p: TemzdfPlugin): void;
+
+}

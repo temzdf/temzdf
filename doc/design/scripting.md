@@ -858,6 +858,26 @@ was (2026-10-26). They keep the numbers of the first list (1-7 became
     pane argument gets one when something needs it
     (`doc/design/working-directories.md`).
 
+34. *Decided (2026-12-03)*: **scripts can resolve and load modules**
+    (`temzdf/internal`'s `plugin()`, the ground for plugin managers
+    written in TypeScript; `doc/design/script-host.md`, "Module hooks").
+    - **In esbuild's form** (`onResolve`, `onLoad`, `filter`, `namespace`,
+      `pluginData`, `build.resolve`): a form already in wide use, run at
+      run time by Bun too, and steadier than Node's module customization
+      hooks (`module.register()`, `module.registerHooks()`), still
+      experimental. A subset, with esbuild's names and meanings.
+    - **Synchronous only**: QuickJS resolves and loads synchronously
+      (rquickjs 0.14, quickjs-ng 0.16). Starting synchronous keeps the way
+      open: the callbacks' return type can widen to a Promise later
+      (quickjs-ng 0.18's asynchronous dynamic `import()`, as Bun allows an
+      asynchronous `onLoad` for `import` but not for `require()`) without
+      breaking a plugin, never the other way.
+    - **Internal, importable by anyone**: in `temzdf/internal`, whose
+      APIs are promised nothing (a module of its own, so that it is still
+      typed). Nothing stops a configuration from importing it: users get
+      that freedom, foot-guns included. A stable API may come once plugin
+      managers have tried it.
+
 ## Prior art: modes and keys in tmux and zellij
 
 Read from the sources (tmux `acee541`, zellij 0.45.1 `efd8fd5`, 2026-10-26),

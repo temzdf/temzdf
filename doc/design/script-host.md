@@ -17,7 +17,7 @@ configuration); how to write a configuration is in `doc/config.md`.
 | `crates/temzdf-script` | The host: QuickJS through `rquickjs`, TypeScript type stripping (`swc_ts_fast_strip`), module loading, the event loop, the native half of the API (`src/host.rs`) and its JavaScript half (`src/prelude.ts`: TypeScript typed as the `temzdf` module of `ts-types/temzdf-core.d.ts`, so it builds what the declarations say; what scripts pass is checked, and its defaults filled in, by zod schemas checked against the declared types, and the session's answers come as `unknown`, their shapes checked by zod too; esbuild turns it into a script in `build.rs`) and the module `import ... from "temzdf"` gets (`src/temzdf.ts`: the prelude's API export by export, checked to export exactly what the declarations do), all behind its feature `host`. It talks through a `Link` (`src/link.rs`); `StreamLink` runs it natively over a byte stream (its tests). |
 | `crates/temzdf-script-guest` | The host built for `wasm32-wasip1`: a `Link` made of imports, and the export `run`. Empty when built for anything else. |
 | `crates/temzdf-script-runner` | Runs the guest in the server: `build.rs` builds it (nested cargo, profile `script-guest`) and precompiles it with Cranelift; at run time wasmtime's runtime alone loads it (`ScriptHost`). |
-| `crates/temzdf-script/runtime/` | The shipped scripts, an npm package bundled by `crates/temzdf-script/build.rs` with esbuild (npm packages from `package-lock.json`: `runtime/node_modules` by `npm ci`, else built by Nix into `$TEMZDF_NODE_MODULES`): `defaults.ts`, the default configuration (loaded before the user's); `polyfills.ts`, globals QuickJS lacks (`AbortController` from `abortcontroller-polyfill`, `URL` and `URLSearchParams` from `core-js-pure`; quickjs-ng has `atob`, `btoa` and `queueMicrotask` itself; `TextEncoder` and `TextDecoder`, UTF-8 only, are the prelude's, on native functions: `src/text_codec.ts` and `src/text_codec.rs`), evaluated first; `lib/validate.ts`, checking values with zod (`zod/mini`); modules scripts import as `temzdf/NAME` (`MODULES` in `build.rs`: `edit/vim`, `edit/notepad`, `pane/pdf`, `pane/terminal`, `pane/markdown`, `mode/normal`, `mode/input`, `buffers`, each a keyset (`keyset`, `runtime/lib/keyset.ts`: nothing on import, `enable()`/`disable()`); `command`, the Ex command registry every script shares; `keyset` itself, for scripts' own keysets; `fs`, reading files asynchronously as Deno's API does (`globalThis.__temzdfFs`, from the prelude); `path`, `path/posix` and `path/windows`, JSR's `@std/path` without `resolve` (`path` in the style `ToHost::Load` names, read from `globalThis.__temzdfPathStyle`; `scripts/ts-types.ts` inlines its types, as users have no node_modules); and `test`, tests of temzdf's behaviour on QUnit (`doc/dev/testing.md`, "Script tests")), kept as imports in every bundle so that one instance of each is shared; `defaults.ts` only enables them. The user's configuration is not bundled, nor are the tests beside the scripts (`runtime/**/*.test.ts`; `build.rs` asks cargo to run it again only for the files esbuild bundled, so editing a test rebuilds nothing). |
+| `crates/temzdf-script/runtime/` | The shipped scripts, an npm package bundled by `crates/temzdf-script/build.rs` with esbuild (npm packages from `package-lock.json`: `runtime/node_modules` by `npm ci`, else built by Nix into `$TEMZDF_NODE_MODULES`): `defaults.ts`, the default configuration (loaded before the user's); `polyfills.ts`, globals QuickJS lacks (`AbortController` from `abortcontroller-polyfill`, `URL` and `URLSearchParams` from `core-js-pure`; quickjs-ng has `atob`, `btoa` and `queueMicrotask` itself; `TextEncoder` and `TextDecoder`, UTF-8 only, are the prelude's, on native functions: `src/text_codec.ts` and `src/text_codec.rs`), evaluated first; `lib/validate.ts`, checking values with zod (`zod/mini`); modules scripts import as `temzdf/NAME` (`MODULES` in `build.rs`: `edit/vim`, `edit/notepad`, `pane/pdf`, `pane/terminal`, `pane/markdown`, `mode/normal`, `mode/input`, `buffers`, each a keyset (`keyset`, `runtime/lib/keyset.ts`: nothing on import, `enable()`/`disable()`); `command`, the Ex command registry every script shares; `keyset` itself, for scripts' own keysets; `fs`, reading files asynchronously as Deno's API does (`globalThis.__temzdfFs`, from the prelude); `path`, `path/posix` and `path/windows`, JSR's `@std/path` without `resolve` (`path` in the style `ToHost::Load` names, read from `globalThis.__temzdfPathStyle`; `scripts/ts-types.ts` inlines its types, as users have no node_modules); `test`, tests of temzdf's behaviour on QUnit (`doc/dev/testing.md`, "Script tests"); and `internal`, APIs with no compatibility promised (`plugin()`, "Module hooks" below; `globalThis.__temzdfModules`, from the prelude)), kept as imports in every bundle so that one instance of each is shared; `defaults.ts` only enables them. The user's configuration is not bundled, nor are the tests beside the scripts (`runtime/**/*.test.ts`; `build.rs` asks cargo to run it again only for the files esbuild bundled, so editing a test rebuilds nothing). |
 | `crates/temzdf-script/src/eval.rs` | `temzdf eval`'s code made a function the host runs (below, "temzdf eval"). |
 | `crates/temzdf-script/src/types.rs` | The declarations `temzdf print-types` prints: `ts-types/temzdf-all.d.ts`, embedded as it is (`scripts/ts-types.ts` writes it from the declarations written by hand and the shipped modules). |
 | `crates/temzdf-server/src/session/script.rs` | The session's side: starting the host, holding input while scripts run, the frame stack that runs hooks nested, options, mapping and mode operations. |
@@ -201,6 +201,52 @@ dependencies are cached apart from the server.
   written: type stripping turns types into whitespace.
 - `temzdf action` gives up after `--timeout SECONDS` (default 10), e.g. while
   a script holds the session; so does `temzdf eval`.
+
+## Module hooks
+
+`temzdf/internal`'s `plugin()` (`runtime/internal.ts`) lets scripts
+resolve and load modules, in the form of esbuild's plugins: a subset with
+the same names and meanings (`onResolve` and `onLoad` chosen by a
+`filter` and a `namespace`, `pluginData`, `build.resolve`), as Bun runs
+them at run time. Nothing in `temzdf/internal` is promised to stay; why
+this form and why synchronous: `doc/design/scripting.md`, decision 34.
+
+- **Synchronous.** QuickJS (quickjs-ng 0.16, through rquickjs 0.14)
+  calls its resolver and loader synchronously and wants the module back
+  at once, `import()` included: `import()` only queues the load as a job,
+  which then blocks on the same loader. So the callbacks return their
+  answer, never a Promise (refused with a `TypeError`); asynchronous work
+  (reading with `temzdf/fs`, fetching) is done before the `import()`,
+  into what the callbacks then return. quickjs-ng 0.18 can finish a
+  dynamic `import()` later (`JS_SetDynamicImportFunc`), static imports
+  still not; widening the callbacks' return type later breaks no plugin.
+- **The host's side** (`host.rs`, `Resolve` and `Load`): once a plugin
+  is registered, the prelude hands the host two functions
+  (`setModuleHooks`). `Resolve` calls the first with the import string and
+  the importer's name before its own rules (`default_resolve`, also
+  `build.resolve`'s last step, as `resolveDefault`); `Load` calls the
+  second before reading the file, and strips TypeScript's types when the
+  answer says so. A hook is called with no borrow of the host's state
+  held: it may register another plugin. JavaScript errors are the
+  import's rejection.
+- **Not hooked**: `"temzdf"` and every name under `"temzdf/"` (as Bun's
+  callbacks skip built-in modules), so no plugin can replace the shipped
+  modules.
+- **Names**: a module in the namespace `file` is known to QuickJS by its
+  absolute path, as before; one in another namespace as `ns:path`.
+  Namespaces are `[a-z][a-z0-9_-]+`, never one letter (Windows' drives)
+  nor `temzdf` (`temzdf:defaults`). A relative import from another
+  namespace that no callback resolves is an error (esbuild without a
+  `resolveDir`): there is no directory to be relative to.
+- **Once per name**: QuickJS keeps a module by its name, so a name is
+  resolved to the same source for the host's life. Plugins see the imports
+  resolved after they were registered: not the configuration's own static
+  imports, resolved before it ran. A reload starts a new host, without
+  them.
+- Left out: `kind` (QuickJS's resolver is not told whether an import is
+  static or dynamic), `resolveDir`, `external`, `sideEffects`,
+  `watchFiles`, `onStart`, `onEnd`, errors and warnings as data, import
+  attributes (`todo.md`).
 
 ## temzdf eval
 

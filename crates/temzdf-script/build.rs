@@ -51,6 +51,7 @@ const MODULES: &[(&str, &str)] = &[
     ("path", "path.ts"),
     ("path/posix", "path/posix.ts"),
     ("path/windows", "path/windows.ts"),
+    ("internal", "internal.ts"),
 ];
 
 fn main() {

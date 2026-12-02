@@ -1445,3 +1445,49 @@ dispatch(async (ctx) => {
     }
     assert_eq!(seen, ["task1 message(waited)", "done1 failed=false", "done2 failed=true"], "the runaway is stopped");
 }
+
+/// temzdf/internal's plugin() on files (runtime/internal.test.ts has the
+/// rest): a bare name resolved to a file, a file's source rewritten, the
+/// host's own rules through build.resolve; the configuration's own static
+/// imports resolved before the plugin was there.
+#[test]
+fn plugins_resolve_names_to_files_and_rewrite_them() {
+    let config = r#"import { dispatch } from "temzdf";
+import { plugin } from "temzdf/internal";
+import { join } from "temzdf/path";
+import { v as before } from "./plain.js";
+const dir = DIR;
+let resolved;
+plugin({
+  name: "files",
+  setup(build) {
+    build.onResolve({ filter: /^lib$/ }, () => ({ path: join(dir, "lib", "main.js") }));
+    build.onLoad({ filter: /plain\.js$/ }, () => ({ contents: "export const v = 'rewritten';" }));
+    build.onLoad({ filter: /\.txt$/ }, () => undefined);
+    resolved = build.resolve("./lib/main.js", { importer: join(dir, "config.js") });
+  },
+});
+dispatch(async (ctx) => {
+  ctx.action.message(`static ${before}`);
+  ctx.action.message(`lib ${(await import("lib")).v}`);
+  ctx.action.message(`other ${(await import("./sub/plain.js")).v}`);
+  ctx.action.message(`resolve ${resolved.namespace} ${resolved.path === join(dir, "lib", "main.js")}`);
+});
+"#;
+    let mut s = Session::start(&[("plain.js", "export const v = 'as written';")]);
+    std::fs::create_dir_all(s.dir.join("lib")).unwrap();
+    std::fs::create_dir_all(s.dir.join("sub")).unwrap();
+    std::fs::write(s.dir.join("lib/main.js"), "export { w as v } from \"./util.js\";\n").unwrap();
+    std::fs::write(s.dir.join("lib/util.js"), "export const w = 'from lib';\n").unwrap();
+    std::fs::write(s.dir.join("sub/plain.js"), "export const v = 'as written';\n").unwrap();
+    let log = run_dispatched(&mut s, config);
+    assert_eq!(
+        log,
+        [
+            "task1 message(static as written)",
+            "task1 message(lib from lib)",
+            "task1 message(other rewritten)",
+            "task1 message(resolve file true)",
+        ]
+    );
+}

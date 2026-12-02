@@ -116,7 +116,11 @@ fn run(link: Box<dyn Link>, limit: Duration, log: Box<dyn Fn(&str)>) -> Result<(
     })));
     let files = link.files();
     let paths = Rc::new(Cell::new(PathStyle::default()));
-    rt.set_loader(Resolve { files: files.clone(), paths: paths.clone() }, Load { files: files.clone() });
+    let module_hooks = ModuleHooks::default();
+    rt.set_loader(
+        Resolve { files: files.clone(), paths: paths.clone(), hooks: module_hooks.clone() },
+        Load { files: files.clone(), hooks: module_hooks.clone() },
+    );
     let context = Context::full(&rt).map_err(|e| e.to_string())?;
     let st = Rc::new(State {
         link: RefCell::new(link),
@@ -152,6 +156,7 @@ fn run(link: Box<dyn Link>, limit: Duration, log: Box<dyn Fn(&str)>) -> Result<(
         files,
         paths,
         env: RefCell::new("null".into()),
+        module_hooks,
     });
     context.with(|ctx| install(&ctx, &st)).map_err(|e| format!("cannot start the scripting API: {e}"))?;
     while !st.gone.get() {
@@ -339,6 +344,8 @@ struct State {
     /// prelude's `startDir` and `stdpath()`. The server never changes its
     /// working directory, so `startDir` stays true for the session's life.
     env: RefCell<String>,
+    /// `temzdf/internal`'s module hooks, shared with [`Resolve`] and [`Load`].
+    module_hooks: ModuleHooks,
 }
 
 /// A `temzdf eval` running as a task: its request's number, what it
@@ -675,6 +682,21 @@ fn install<'js>(ctx: &Ctx<'js>, st: &Rc<State>) -> rquickjs::Result<()> {
                 Ok::<_, rquickjs::Error>(out)
             },
         )?,
+    )?;
+    let s = st.clone();
+    host.set(
+        "setModuleHooks",
+        Function::new(ctx.clone(), move |ctx: Ctx<'js>, resolve: Function<'js>, load: Function<'js>| {
+            *s.module_hooks.borrow_mut() =
+                Some(Rc::new((Persistent::save(&ctx, resolve), Persistent::save(&ctx, load))));
+        })?,
+    )?;
+    let s = st.clone();
+    host.set(
+        "resolveDefault",
+        Function::new(ctx.clone(), move |ctx: Ctx<'js>, base: String, name: String| {
+            default_resolve(&s.files, s.paths.get(), &base, &name).map_err(|e| Exception::throw_message(&ctx, &e))
+        })?,
     )?;
     ctx.globals().set("__host", host)?;
     ctx.eval::<(), _>(PRELUDE)?;
@@ -1577,10 +1599,37 @@ fn from_script(v: &ScriptValue) -> serde_json::Value {
     }
 }
 
-/// Imports: `"temzdf"`, and paths relative to the importing module.
+/// `temzdf/internal`'s module hooks (`runtime/internal.ts`), once a plugin
+/// is registered: `resolve(name, base)` gives the module's name or
+/// undefined (left to [`default_resolve`]), `load(name)` its source and
+/// whether it is TypeScript (`[source, ts]`) or undefined (the file is
+/// read). Behind an `Rc` so that a hook is called with no borrow held: a
+/// hook may register another plugin.
+type ModuleHooks = Rc<RefCell<Option<Rc<(Persistent<Function<'static>>, Persistent<Function<'static>>)>>>>;
+
+/// The hooks registered, if any, without holding the cell.
+fn module_hooks(hooks: &ModuleHooks) -> Option<Rc<(Persistent<Function<'static>>, Persistent<Function<'static>>)>> {
+    hooks.borrow().clone()
+}
+
+/// Whether `name` is one of the modules the host gives itself.
+fn is_builtin_module(name: &str) -> bool {
+    name == "temzdf" || BUNDLED.iter().any(|(n, _)| *n == name)
+}
+
+/// Whether `name` is the host's to resolve and load: "temzdf" and the
+/// names under "temzdf/" never reach the module hooks (`runtime/internal.ts`,
+/// `reserved`).
+fn is_reserved_module(name: &str) -> bool {
+    name == "temzdf" || name.starts_with("temzdf/")
+}
+
+/// Imports: `"temzdf"`, the bundled modules, what `temzdf/internal`'s
+/// hooks answer, and paths relative to the importing module.
 struct Resolve {
     files: Files,
     paths: Rc<Cell<PathStyle>>,
+    hooks: ModuleHooks,
 }
 
 impl Resolver for Resolve {
@@ -1591,23 +1640,34 @@ impl Resolver for Resolve {
         name: &str,
         _: Option<ImportAttributes<'js>>,
     ) -> rquickjs::Result<String> {
-        if name == "temzdf" || BUNDLED.iter().any(|(n, _)| *n == name) {
+        if is_builtin_module(name) {
             return Ok(name.into());
         }
-        if name.starts_with("./") || name.starts_with("../") || name.starts_with('/') {
-            // A `temzdf eval` step not named by a path: the caller's directory.
-            let style = self.paths.get();
-            let dir = EVAL_BASES.with(|b| b.borrow().get(base).cloned()).unwrap_or_else(|| paths::parent(style, base));
-            return Ok(module_file(&self.files, style, &paths::join(style, &dir, name)));
+        if let Some(hooks) = module_hooks(&self.hooks).filter(|_| !is_reserved_module(name)) {
+            let resolve = hooks.0.clone().restore(ctx)?;
+            if let Some(resolved) = resolve.call::<_, Option<String>>((name, base))? {
+                return Ok(resolved);
+            }
         }
-        Err(Exception::throw_message(
-            ctx,
-            &format!(
-                "cannot import {name:?} from {base}: only \"temzdf\", {} and relative paths can be imported",
-                BUNDLED.iter().map(|(n, _)| format!("{n:?}")).collect::<Vec<_>>().join(", ")
-            ),
-        ))
+        default_resolve(&self.files, self.paths.get(), base, name).map_err(|e| Exception::throw_message(ctx, &e))
     }
+}
+
+/// The module `name` imported from `base` names, by the host's own rules:
+/// a path relative to `base`'s directory (a `temzdf eval` step not named by
+/// a path: the caller's directory), or an absolute one.
+fn default_resolve(files: &Files, style: PathStyle, base: &str, name: &str) -> Result<String, String> {
+    if is_builtin_module(name) {
+        return Ok(name.into());
+    }
+    if name.starts_with("./") || name.starts_with("../") || name.starts_with('/') {
+        let dir = EVAL_BASES.with(|b| b.borrow().get(base).cloned()).unwrap_or_else(|| paths::parent(style, base));
+        return Ok(module_file(files, style, &paths::join(style, &dir, name)));
+    }
+    Err(format!(
+        "cannot import {name:?} from {base}: only \"temzdf\", {} and relative paths can be imported",
+        BUNDLED.iter().map(|(n, _)| format!("{n:?}")).collect::<Vec<_>>().join(", ")
+    ))
 }
 
 /// The file a relative import names, as TypeScript finds it: the path
@@ -1621,6 +1681,7 @@ fn module_file(files: &Files, style: PathStyle, path: &str) -> String {
 
 struct Load {
     files: Files,
+    hooks: ModuleHooks,
 }
 
 impl Loader for Load {
@@ -1630,10 +1691,22 @@ impl Loader for Load {
         name: &str,
         _: Option<ImportAttributes<'js>>,
     ) -> rquickjs::Result<Module<'js>> {
+        let hooked = match module_hooks(&self.hooks) {
+            Some(hooks) if !is_reserved_module(name) => {
+                let load = hooks.1.clone().restore(ctx)?;
+                match load.call::<_, Option<rquickjs::Array>>((name,))? {
+                    Some(a) => Some((a.get::<String>(0)?, a.get::<bool>(1)?)),
+                    None => None,
+                }
+            }
+            _ => None,
+        };
         let source = if name == "temzdf" {
             TEMZDF_MODULE.to_owned()
         } else if let Some((_, source)) = BUNDLED.iter().find(|(n, _)| *n == name) {
             (*source).to_owned()
+        } else if let Some((source, ts)) = hooked {
+            if ts { crate::strip::strip(name, &source).map_err(|e| Exception::throw_message(ctx, &e))? } else { source }
         } else {
             read_module(&self.files, name).map_err(|e| Exception::throw_message(ctx, &e))?
         };

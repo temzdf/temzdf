@@ -60,6 +60,18 @@ type Host = {
   ): number;
   /** Kill the command `processStart` numbered so, if it still runs. */
   processKill(id: number): void;
+  /** `temzdf/internal`'s module hooks, called synchronously while modules
+   * resolve and load: `resolve` gives a module's name (undefined: the
+   * host's rules), `load` its source and whether it is TypeScript
+   * (undefined: the file is read). "temzdf" and the bundled modules never
+   * reach them. */
+  setModuleHooks(
+    resolve: (name: string, base: string) => string | undefined,
+    load: (name: string) => [string, boolean] | undefined,
+  ): void;
+  /** The module `name` imported from `base` names by the host's own rules
+   * (relative to `base`'s directory); throws for names it cannot import. */
+  resolveDefault(base: string, name: string): string;
   /** Write a line to the log. */
   print(level: string, text: string): void;
   /** A line `temzdf eval`'s code printed (task `task`), to stderr when `err`. */
@@ -130,6 +142,12 @@ g.__temzdfProcess = {
     return { id, done };
   },
   kill: (id: number): void => host.processKill(id),
+};
+
+// Module hooks for runtime/internal.ts (`temzdf/internal`).
+g.__temzdfModules = {
+  setHooks: host.setModuleHooks,
+  resolveDefault: host.resolveDefault,
 };
 
 // A command answering later answers `{ $promise: n }`: a Promise, settled

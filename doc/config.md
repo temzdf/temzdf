@@ -76,7 +76,9 @@ editor's TypeScript at it (`"files": ["./temzdf.d.ts"]` in tsconfig.json, as
 `tests/e2e/configs/tsconfig.json` does). TypeScript is
 type-stripped, so only erasable syntax works (no `enum`, no `namespace` with
 values); errors report positions in the source as written. Imports: relative
-paths and `"temzdf"`; no npm packages or Node APIs. Relative imports resolve
+paths and `"temzdf"`; no npm packages or Node APIs. `temzdf/internal` holds APIs
+with no compatibility promised (`plugin()`: hooks on how modules resolve
+and load, `doc/design/script-host.md`); this page does not describe them. Relative imports resolve
 as TypeScript's do: `./util` finds `util.ts` or `util.js`, `./util.js` finds
 `util.ts`, a directory its `index.ts` or `index.js`. `console.log` goes to the
 log, as do promise rejections nothing handled (by the time the promise jobs

@@ -191,6 +191,19 @@ server on one `Session`). Next and open:
   - A kill reaches the command only, not what it started (`sh -c` leaves
     its children): a process group on Unix, a Job object on Windows.
 
+- Module hooks (`temzdf/internal`'s `plugin()`, `doc/design/script-host.md`,
+  "Module hooks"), left out of the first cut (2026-12-03):
+  - Asynchronous callbacks for dynamic `import()`: quickjs-ng 0.18 has
+    `JS_SetDynamicImportFunc` (rquickjs 0.14 bundles 0.16 and binds
+    none); static imports stay synchronous there too (quickjs-ng issue
+    191).
+  - `kind` (static or dynamic import), which QuickJS's resolver is not
+    told; `resolveDir`, so that relative imports from another namespace
+    resolve without a callback.
+  - Plugins seeing the configuration's own static imports (as Bun's
+    `preload`).
+  - Removing a plugin.
+
 - Completion and fuzzy finding for scripts (`doc/design/completion.md`,
   a draft; the shared foundation and completion's sources are decided).
   Built: `temzdf/ff`'s types, combinators and engine without a UI, and
