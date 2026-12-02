@@ -10,5 +10,5 @@ pub mod cdp;
 pub mod page;
 
 pub use browser::{Browser, Sink};
-pub use cdp::{Frame, Incoming};
-pub use page::{Out, Page, Scroll};
+pub use cdp::{Frame, Incoming, View};
+pub use page::{MAX_MAGNIFY, Out, Page, Scroll};

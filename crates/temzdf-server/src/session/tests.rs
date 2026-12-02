@@ -111,7 +111,7 @@ fn font_size_changes_guifont_and_goes_back_to_the_configured_one() {
     assert!(s.set_option("guifontwide", &fonts(&[])).is_ok(), "no wide fonts");
 }
 
-fn session() -> (Session, Receiver<SessionEvent>) {
+pub(super) fn session() -> (Session, Receiver<SessionEvent>) {
     let (tx, rx) = mpsc::channel();
     let sink: EventSink = channel_sink(tx, |e| e);
     let settings = Settings { serve_forward: false, script: None };

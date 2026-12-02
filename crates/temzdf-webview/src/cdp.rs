@@ -56,6 +56,34 @@ pub struct Frame {
     pub rgba: Vec<u8>,
 }
 
+/// What a screencast frame's metadata says of the view it shows: the page
+/// scale (the pinch's magnification, 1 without) and where the visual
+/// viewport is in the page (CSS pixels).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct View {
+    pub scale: f64,
+    pub x: f64,
+    pub y: f64,
+}
+
+impl Default for View {
+    fn default() -> Self {
+        Self { scale: 1.0, x: 0.0, y: 0.0 }
+    }
+}
+
+impl View {
+    /// A frame's `metadata`.
+    pub fn of_frame(meta: &Value) -> Self {
+        let num = |k: &str| meta.get(k).and_then(Value::as_f64).filter(|v| v.is_finite());
+        Self {
+            scale: num("pageScaleFactor").filter(|s| *s > 0.0).unwrap_or(1.0),
+            x: num("scrollOffsetX").unwrap_or(0.0),
+            y: num("scrollOffsetY").unwrap_or(0.0),
+        }
+    }
+}
+
 /// What came from Chromium.
 #[derive(Debug, PartialEq)]
 pub enum Incoming {
@@ -64,8 +92,9 @@ pub enum Incoming {
     /// An event (of the target attached as `session`, or the browser's).
     Event { session: Option<String>, method: String, params: Value },
     /// `Page.screencastFrame`, decoded (on the reading thread): `ack` is
-    /// what `Page.screencastFrameAck` wants back once it is shown.
-    Frame { session: Option<String>, ack: i64, frame: Result<Frame, String> },
+    /// what `Page.screencastFrameAck` wants back once it is shown; `view`
+    /// what it shows.
+    Frame { session: Option<String>, ack: i64, frame: Result<Frame, String>, view: View },
     /// The stream ended (Chromium exited or closed the pipe), and why.
     Closed(String),
 }
@@ -86,7 +115,8 @@ pub fn parse(msg: &[u8]) -> Option<Incoming> {
     if method == "Page.screencastFrame" {
         let ack = params.get("sessionId").and_then(Value::as_i64).unwrap_or(0);
         let data = params.get("data").and_then(Value::as_str).unwrap_or("");
-        return Some(Incoming::Frame { session, ack, frame: decode_frame(data) });
+        let view = View::of_frame(&params["metadata"]);
+        return Some(Incoming::Frame { session, ack, frame: decode_frame(data), view });
     }
     Some(Incoming::Event { session, method, params })
 }
@@ -220,13 +250,16 @@ pub(crate) mod tests {
 
     #[test]
     fn screencast_frames_are_decoded_with_their_ack() {
+        let meta = json!({"pageScaleFactor": 2, "scrollOffsetX": 100.5, "scrollOffsetY": 75, "deviceWidth": 3});
         let msg = json!({"method": "Page.screencastFrame", "sessionId": "S1",
-            "params": {"data": png_b64(3, 2), "sessionId": 42, "metadata": {}}});
+            "params": {"data": png_b64(3, 2), "sessionId": 42, "metadata": meta}});
         let mut bytes = serde_json::to_vec(&msg).unwrap();
         bytes.push(0);
         let got = collect(vec![bytes]);
-        let Incoming::Frame { session, ack, frame } = &got[0] else { panic!("{got:?}") };
+        let Incoming::Frame { session, ack, frame, view } = &got[0] else { panic!("{got:?}") };
         assert_eq!((session.as_deref(), *ack), (Some("S1"), 42));
+        assert_eq!(*view, View { scale: 2.0, x: 100.5, y: 75.0 }, "what the frame shows");
+        assert_eq!(View::of_frame(&json!({})), View::default(), "no metadata: unmagnified at the top");
         let f = frame.as_ref().unwrap();
         assert_eq!((f.width, f.height, f.rgba.len()), (3, 2, 3 * 2 * 4));
         assert_eq!(&f.rgba[..4], &[200, 200, 200, 255]);

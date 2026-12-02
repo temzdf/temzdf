@@ -119,6 +119,64 @@ is in `todo.md` ("Deferred").
   nothing happens. Real Chrome first gives the page a cancellable `wheel`
   event with `ctrlKey` (maps zoom their map with it); here the page hears
   nothing of it (`todo.md`).
+- **Pinch** **(user, 2026-12-03)**: Chrome's trackpad pinch, a
+  magnification of what is shown, nothing laid out again (the visual
+  viewport scaled), 1 to 4 times, about the fingers, separate from the
+  zoom. While the fingers move the last frame is scaled in the session
+  (the layer's source and destination; shrinking leaves the pane blank
+  where the frame does not reach) by the Markdown viewer's formula (the
+  magnification times `1 + delta / 10000`); when they leave it is rounded
+  to hundredths and Chromium is told once, as one
+  `Input.synthesizePinchGesture` (below), which then draws it sharp.
+  `webview.setMagnify` does the same about the pane's middle; no key by
+  default. The session knows what each frame shows from the screencast's
+  metadata (`pageScaleFactor`, `scrollOffsetX`/`Y`: the magnification and
+  where the visual viewport is in the page), so it can scale any frame,
+  Chromium's in-between ones too, to the view it wants, and shows frames
+  as they are again once one shows that view. When the pinch is over it
+  reads what Chromium did (`Page.getLayoutMetrics`'s `cssVisualViewport`)
+  and shows that: the page may have cancelled the pinch (**(user)**:
+  accepted), an edge may have held. Another page in the top frame shows
+  unmagnified (Chromium resets it too); a new pane size keeps it; a press
+  or the wheel while a magnification waits for its frames shows
+  Chromium's frames. Magnified, the wheel goes to Chromium as ever, which
+  moves inside the magnified view first and then scrolls the page, as
+  Chrome does; positions sent are divided by the zoom times the
+  magnification (Chromium adds where the magnified view is, not the
+  magnification), as are a trackpad's pixels.
+- **Which command pinches** (an experiment with Chromium 158 on
+  2026-12-03, a page whose pixels say where they are in it): no CDP
+  command is Chrome's trackpad pinch itself, and a `mouseWheel` with Ctrl
+  through `Input.dispatchMouseEvent` magnifies nothing. Three candidates,
+  checked for (a) frames magnified, (b) about a point, (c) the wheel moving
+  inside the magnified view first, (d) clicks hitting what is shown, (e)
+  the magnification read back, (f) another page unmagnified:
+
+  | Command | a | b | c | d | e | f |
+  |---|---|---|---|---|---|---|
+  | `Emulation.setPageScaleFactor` | yes | no | yes | yes | yes | yes |
+  | `Input.synthesizePinchGesture` (`gestureSourceType: "mouse"`) | yes | yes | yes | yes | yes | yes |
+  | `Emulation.setDeviceMetricsOverride`'s `viewport` | yes | yes | no | no | no | - |
+
+  `setPageScaleFactor` scales about the visual viewport's top left and
+  nothing moves that viewport but the wheel, which the page or a
+  scrolling element under the pointer may take: not about the fingers.
+  `viewport` crops and scales the image in document coordinates: the
+  page scrolls under a crop that stays, clicks are not mapped and the
+  page's visual viewport stays unmagnified. `synthesizePinchGesture` is
+  chosen **(user)**. What was found about it: its position is in CSS
+  pixels of what is shown (device pixels divided by the zoom and the
+  magnification), strictly inside the view ("Position out of bounds" at
+  its edge), its `scaleFactor` relative to the magnification now; it
+  plays over time (about a tenth of a second for a doubling at
+  `relativeSpeed` 100000, a third at the default 800), its reply coming
+  when it is over, frames in between; within 100 CSS pixels of an edge
+  the view keeps that edge instead of the point (Chrome's own pinch
+  snaps so too); the page gets it as `wheel` events with `ctrlKey`, the
+  first cancellable, and cancelling it leaves the page unmagnified.
+  Both commands stop at 4 times (asked for 10, 4; for 0.5, 1): Chromium's
+  limit for pages not laid out as mobile ones, hence 1 to 4 **(user)**
+  rather than the Markdown viewer's 5.
 - **Links** **(user)**: clicks and hovering go to Chromium; `<C-o>` and
   `<C-i>` go back and forward in its history. Links opening new tabs or
   windows do nothing for now (exposing that to the user's scripts is for
@@ -131,10 +189,15 @@ is in `todo.md` ("Deferred").
 
 - The client against a fake Chromium, every run: messages split on NUL
   however reads cut them, replies matched to their commands, sessions,
-  screencast frames decoded and acknowledged, mouse events and zoom turned
-  into the protocol's parameters, titles and URLs followed, the stream's
-  end reported.
+  screencast frames decoded and acknowledged (with what they show), mouse
+  events and zoom turned into the protocol's parameters, pinches sent
+  and read back, titles and URLs followed, the stream's end reported; in
+  the session (`crates/temzdf-server/src/session/webview.rs`, the
+  browser a recorder) the frame scaled about the fingers while they
+  move, what is sent when they leave, and what Chromium did shown.
 - Against the real Chromium when one is on `PATH` (skipped, saying so,
   otherwise; neither the dev shell nor CI has one: nixpkgs' is 1.7 GiB):
   a page served by the test shows, scrolls, has its selection read, zooms
-  and follows a link (`crates/temzdf-webview/tests/chromium.rs`).
+  (frames the pane's size) and follows a link; a pinch magnifies it about
+  its point, the wheel then moves inside the magnified view and a click
+  hits what is drawn under it (`crates/temzdf-webview/tests/chromium.rs`).

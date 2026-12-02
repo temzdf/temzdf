@@ -103,7 +103,7 @@ server on one `Session`). Next and open:
   (perhaps a handler the user's scripts decide with: a new pane, the same
   page, nothing); typing into the page (input fields); sending only what
   changed and smoother scrolling (shifting the last frame, or rendering
-  taller than the view; measure first); pinch zoom;
+  taller than the view; measure first);
   schemes other than http(s) (`file://`); the page's URL and zoom in the
   status line; a GUI client's scale factor as the device scale factor;
   titles a page sets after it loaded (read after each load and navigation
@@ -111,7 +111,9 @@ server on one `Session`). Next and open:
   `Ctrl`+wheel (real Chrome sends it a cancellable `wheel` event with
   `ctrlKey` first and zooms only when the page lets it, which maps such as
   Google Maps use; here the `CtrlWheel` event zooms and the page hears
-  nothing).
+  nothing); telling the page about a pinch while the fingers move (it
+  hears it, and may cancel it, only once they leave, as Chromium plays
+  the whole pinch then).
 - Moving the PDF and Markdown panes' `Ctrl`+wheel zoom onto the
   `CtrlWheel` event (the webview pane's since 2026-12-03), so that scripts
   decide it there too.

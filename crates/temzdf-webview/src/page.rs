@@ -1,7 +1,9 @@
 //! One web page: a browser target (a tab) attached in flat mode, its
 //! viewport sized to a pane and scaled by a zoom (as the browser's own
 //! zoom: the page laid out narrower and drawn larger), its frames coming as
-//! a screencast. Commands go out through [`cdp::Send`]; replies and events
+//! a screencast, magnified by pinches as Chrome's trackpad pinch does (the
+//! visual viewport scaled, nothing laid out again). Commands go out
+//! through [`cdp::Send`]; replies and events
 //! come back through [`Page::reply`] and [`Page::event`], which say what
 //! the session should do about them ([`Out`]).
 
@@ -11,7 +13,16 @@ use std::io;
 use serde_json::{Value, json};
 use termpix_core::input::{Modifiers, MouseButton, MouseEvent, MouseEventKind, ScrollDirection, ScrollUnit};
 
-use crate::cdp;
+use crate::cdp::{self, View};
+
+/// The most a pinch magnifies: Chromium's limit for pages not laid out as
+/// mobile ones (`Emulation.setPageScaleFactor` and pinches stop at 4).
+pub const MAX_MAGNIFY: f64 = 4.0;
+
+/// How fast `Input.synthesizePinchGesture` moves its fingers (pixels a
+/// second): about a tenth of a second for a doubling, where its default
+/// (800) takes a third.
+const PINCH_SPEED: u32 = 100_000;
 
 /// What a reply or an event asks of the session.
 #[derive(Debug, PartialEq)]
@@ -22,6 +33,13 @@ pub enum Out {
     Renamed,
     /// Something failed (a command's error).
     Failed(String),
+    /// A pinch sent ([`Page::pinch`]) is over: what the page shows now
+    /// (`None`: unknown, it could not be read). The page may have
+    /// cancelled it (its `wheel` events with `ctrlKey`).
+    Pinched(Option<View>),
+    /// The top frame went to another page (or loaded again): not
+    /// magnified any more.
+    Navigated,
 }
 
 /// What a sent command's reply is for.
@@ -33,6 +51,10 @@ enum Pending {
     /// `document.title`, read after a load.
     Title,
     History(i32),
+    /// A pinch: the view is read once it is over.
+    Pinch,
+    /// The view, read after a pinch.
+    Magnified,
     /// Nothing to do but report an error.
     Other,
 }
@@ -88,6 +110,8 @@ pub struct Page {
     url: String,
     title: String,
     zoom: f64,
+    /// The pinch's magnification as the last frame showed it.
+    magnify: f64,
     /// The viewport in device pixels (the pane's content).
     size: (u32, u32),
     /// Whether frames should come (it is shown).
@@ -104,6 +128,7 @@ impl Page {
             url: url.to_owned(),
             title: String::new(),
             zoom,
+            magnify: 1.0,
             size,
             shown: true,
             pending: HashMap::new(),
@@ -127,6 +152,16 @@ impl Page {
 
     pub fn size(&self) -> (u32, u32) {
         self.size
+    }
+
+    /// The pinch's magnification (1 is none) as the last frame showed it.
+    pub fn magnify(&self) -> f64 {
+        self.magnify
+    }
+
+    /// A frame showing `view` came.
+    pub fn framed(&mut self, view: &View) {
+        self.magnify = view.scale;
     }
 
     /// The target's id, once created.
@@ -156,6 +191,14 @@ impl Page {
     /// The reply to one of this page's commands.
     pub fn reply(&mut self, conn: &dyn cdp::Send, id: u64, result: Result<Value, String>) -> io::Result<Vec<Out>> {
         let Some(what) = self.pending.remove(&id) else { return Ok(Vec::new()) };
+        if let Pending::Pinch = what {
+            // Over, done or not: what it left is read.
+            self.send(conn, "Page.getLayoutMetrics", json!({}), Pending::Magnified)?;
+            return Ok(result.err().map(Out::Failed).into_iter().collect());
+        }
+        if let (Pending::Magnified, Err(e)) = (&what, &result) {
+            return Ok(vec![Out::Failed(e.clone()), Out::Pinched(None)]);
+        }
         let r = match result {
             Ok(r) => r,
             Err(e) => return Ok(vec![Out::Failed(e)]),
@@ -197,7 +240,19 @@ impl Page {
                     self.send(conn, "Page.navigateToHistoryEntry", json!({ "entryId": id }), Pending::Other)?;
                 }
             }
-            Pending::Other => {}
+            Pending::Magnified => {
+                let v = &r["cssVisualViewport"];
+                let num = |k: &str| v.get(k).and_then(Value::as_f64);
+                let view = match (num("scale"), num("pageX"), num("pageY")) {
+                    (Some(scale), Some(x), Some(y)) if scale > 0.0 => Some(View { scale, x, y }),
+                    _ => None,
+                };
+                if let Some(v) = view {
+                    self.magnify = v.scale;
+                }
+                return Ok(vec![Out::Pinched(view)]);
+            }
+            Pending::Pinch | Pending::Other => {}
         }
         Ok(Vec::new())
     }
@@ -214,7 +269,13 @@ impl Page {
             let read = json!({ "expression": "document.title", "returnByValue": true });
             self.send(conn, "Runtime.evaluate", read, Pending::Title)?;
         }
-        Ok(self.info(method, params))
+        let mut out = self.info(method, params);
+        // Chromium shows another page unmagnified.
+        if top_navigated {
+            self.magnify = 1.0;
+            out.push(Out::Navigated);
+        }
+        Ok(out)
     }
 
     fn info(&mut self, method: &str, params: &Value) -> Vec<Out> {
@@ -291,6 +352,31 @@ impl Page {
         self.metrics(conn)
     }
 
+    /// Magnify the page `to` times (kept between 1 and [`MAX_MAGNIFY`]) as
+    /// a trackpad pinch does, about device pixel `at` of the viewport (the
+    /// page's point there stays; kept inside it): `Input.synthesizePinchGesture`
+    /// as a mouse's (a trackpad's), which Chromium plays over about a tenth
+    /// of a second and gives the page as `wheel` events with `ctrlKey`
+    /// first (it may cancel them). Its position is in CSS pixels of what is
+    /// shown, its factor relative to the magnification now; within 100 CSS
+    /// pixels of an edge Chromium keeps that edge where it is instead.
+    /// [`Out::Pinched`] follows. Whether it was sent (not when nothing
+    /// changes or before the target is attached).
+    pub fn pinch(&mut self, conn: &dyn cdp::Send, to: f64, at: (f64, f64)) -> io::Result<bool> {
+        let to = if to.is_finite() { to.clamp(1.0, MAX_MAGNIFY) } else { 1.0 };
+        if self.session.is_none() || (to - self.magnify).abs() < 1e-6 {
+            return Ok(false);
+        }
+        let k = scale(self.zoom) * self.magnify;
+        let inside = |v: f64, size: u32| v.clamp(0.0, (f64::from(size) - 1.0).max(0.0)) / k;
+        let params = json!({
+            "x": inside(at.0, self.size.0), "y": inside(at.1, self.size.1), "scaleFactor": to / self.magnify,
+            "relativeSpeed": PINCH_SPEED, "gestureSourceType": "mouse",
+        });
+        self.send(conn, "Input.synthesizePinchGesture", params, Pending::Pinch)?;
+        Ok(true)
+    }
+
     /// Show frames again, or stop them (no pane shows the page).
     pub fn set_shown(&mut self, conn: &dyn cdp::Send, shown: bool) -> io::Result<()> {
         if shown == self.shown {
@@ -318,7 +404,7 @@ impl Page {
     /// A mouse event at device pixel (`x`, `y`) of the viewport; `clicks`
     /// counts presses in a row (double clicks).
     pub fn mouse(&mut self, conn: &dyn cdp::Send, ev: &MouseEvent, clicks: u32) -> io::Result<()> {
-        match mouse_params(ev, self.zoom, clicks) {
+        match mouse_params(ev, scale(self.zoom) * self.magnify, clicks) {
             Some(p) => self.send(conn, "Input.dispatchMouseEvent", p, Pending::Other),
             None => Ok(()),
         }
@@ -334,6 +420,11 @@ impl Page {
     }
 }
 
+/// A zoom factor, 1 when it is not one.
+fn scale(zoom: f64) -> f64 {
+    if zoom.is_finite() && zoom > 0.0 { zoom } else { 1.0 }
+}
+
 /// `Emulation.setDeviceMetricsOverride` for a viewport of `size` device
 /// pixels at `zoom`: the page is laid out `1 / zoom` as wide and drawn
 /// `zoom` times larger, as the browser's own zoom does. Screencast frames
@@ -342,7 +433,7 @@ impl Page {
 /// scales that image back up to `size`, and the view keeps the size
 /// `Emulation.setVisibleSize` gives it (`dontSetVisibleSize`).
 pub fn metrics(size: (u32, u32), zoom: f64) -> Value {
-    let z = if zoom.is_finite() && zoom > 0.0 { zoom } else { 1.0 };
+    let z = scale(zoom);
     let w = (f64::from(size.0) / z).round().max(1.0);
     let h = (f64::from(size.1) / z).round().max(1.0);
     json!({
@@ -352,9 +443,12 @@ pub fn metrics(size: (u32, u32), zoom: f64) -> Value {
 }
 
 /// `Input.dispatchMouseEvent`'s parameters for `ev` (device pixels, in the
-/// viewport) at `zoom`; `None` for what the page does not take.
-pub fn mouse_params(ev: &MouseEvent, zoom: f64, clicks: u32) -> Option<Value> {
-    let z = if zoom.is_finite() && zoom > 0.0 { zoom } else { 1.0 };
+/// viewport) with the page drawn `scale` times larger (the zoom times the
+/// pinch's magnification); `None` for what the page does not take. Its
+/// positions are CSS pixels of what is shown: Chromium adds where the
+/// magnified view is in the page, not the magnification.
+pub fn mouse_params(ev: &MouseEvent, scale: f64, clicks: u32) -> Option<Value> {
+    let z = self::scale(scale);
     let (x, y) = (f64::from(ev.x) / z, f64::from(ev.y) / z);
     let modifiers = cdp_modifiers(ev.modifiers);
     let button = |b: MouseButton| match b {
@@ -396,7 +490,7 @@ pub fn mouse_params(ev: &MouseEvent, zoom: f64, clicks: u32) -> Option<Value> {
         }
         MouseEventKind::ScrollBy { dx, dy, unit, .. } => {
             let per = match unit {
-                // Screen pixels, as the page's CSS pixels at this zoom.
+                // Screen pixels, as the page's CSS pixels at this scale.
                 ScrollUnit::Pixel => 1.0 / z,
                 ScrollUnit::Line => 100.0,
             };
@@ -544,10 +638,88 @@ mod tests {
         assert_eq!((w["type"].as_str(), w["deltaY"].as_f64()), (Some("mouseWheel"), Some(100.0)));
         let by = MouseEventKind::ScrollBy { dx: 0, dy: 3000, unit: ScrollUnit::Pixel, phase: ScrollPhase::Touch };
         assert_eq!(mouse_params(&ev(by, 0, 0), 2.0, 1).unwrap()["deltaY"], 15.0, "30 screen px at 200%");
+        // Magnified by a pinch too: CSS pixels of what is shown.
+        let rec = Rec::default();
+        let mut page = attached(&rec);
+        page.set_zoom(&rec, 2.0).unwrap();
+        page.framed(&View { scale: 1.5, x: 50.0, y: 0.0 });
+        page.mouse(&rec, &ev(MouseEventKind::Press(MouseButton::Left), 300, 150), 1).unwrap();
+        let (x, y) = {
+            let p = rec.last("Input.dispatchMouseEvent").1;
+            (p["x"].clone(), p["y"].clone())
+        };
+        assert_eq!((x, y), (json!(100.0), json!(50.0)), "the zoom times the magnification");
+        page.mouse(&rec, &ev(by, 0, 0), 1).unwrap();
+        assert_eq!(rec.last("Input.dispatchMouseEvent").1["deltaY"], 10.0, "30 screen px at 300%");
         let mut shifted = ev(MouseEventKind::Move, 0, 0);
         shifted.modifiers = Modifiers::from_bits(Modifiers::SHIFT.bits() | Modifiers::CTRL.bits());
         assert_eq!(mouse_params(&shifted, 1.0, 1).unwrap()["modifiers"], 10);
         assert!(mouse_params(&ev(MouseEventKind::Leave, 0, 0), 1.0, 1).is_none());
+    }
+
+    #[test]
+    fn a_pinch_is_chromium_s_about_the_point_in_css_pixels_of_what_is_shown() {
+        let rec = Rec::default();
+        let mut p = attached(&rec);
+        p.set_zoom(&rec, 2.0).unwrap();
+        p.framed(&View { scale: 1.5, x: 10.0, y: 20.0 });
+        // Device pixel (300, 120) at 200% and 1.5 times is CSS (100, 40).
+        assert!(p.pinch(&rec, 3.0, (300.0, 120.0)).unwrap());
+        let (s, params) = rec.last("Input.synthesizePinchGesture");
+        assert_eq!(s.as_deref(), Some("S1"));
+        assert_eq!(
+            params,
+            json!({ "x": 100.0, "y": 40.0, "scaleFactor": 2.0, "relativeSpeed": PINCH_SPEED,
+                "gestureSourceType": "mouse" })
+        );
+        // Kept inside the view, and within Chromium's limits.
+        p.framed(&View::default());
+        assert!(p.pinch(&rec, 9.0, (900.0, -5.0)).unwrap());
+        let params = rec.last("Input.synthesizePinchGesture").1;
+        assert_eq!((params["x"].as_f64(), params["y"].as_f64()), (Some(399.5), Some(0.0)));
+        assert_eq!(params["scaleFactor"], MAX_MAGNIFY);
+        let sent = rec.len();
+        assert!(!p.pinch(&rec, 1.0, (10.0, 10.0)).unwrap(), "nothing to change");
+        assert_eq!(rec.len(), sent);
+    }
+
+    #[test]
+    fn a_pinch_over_reads_what_the_page_shows_then() {
+        let rec = Rec::default();
+        let mut p = attached(&rec);
+        p.pinch(&rec, 2.0, (400.0, 300.0)).unwrap();
+        let id = rec.len();
+        // Over (the page may have cancelled it): the view is read.
+        assert!(p.reply(&rec, id, Ok(json!({}))).unwrap().is_empty());
+        assert_eq!(rec.methods().last().unwrap(), "Page.getLayoutMetrics");
+        let id = rec.len();
+        let metrics =
+            json!({ "cssVisualViewport": { "scale": 2.0, "pageX": 200.0, "pageY": 150.0, "offsetX": 200.0 } });
+        let out = p.reply(&rec, id, Ok(metrics)).unwrap();
+        assert_eq!(out, [Out::Pinched(Some(View { scale: 2.0, x: 200.0, y: 150.0 }))]);
+        assert_eq!(p.magnify(), 2.0);
+        // A failed pinch is read too; a view that cannot be read is unknown.
+        p.pinch(&rec, 3.0, (400.0, 300.0)).unwrap();
+        let id = rec.len();
+        assert_eq!(
+            p.reply(&rec, id, Err("Position out of bounds".into())).unwrap(),
+            [Out::Failed("Position out of bounds".into())]
+        );
+        let id = rec.len();
+        assert_eq!(p.reply(&rec, id, Err("gone".into())).unwrap(), [Out::Failed("gone".into()), Out::Pinched(None)]);
+    }
+
+    #[test]
+    fn another_page_is_not_magnified() {
+        let rec = Rec::default();
+        let mut p = attached(&rec);
+        p.framed(&View { scale: 2.5, x: 1.0, y: 2.0 });
+        let child = json!({ "frame": { "id": "G", "parentId": "F", "url": "http://ads/" } });
+        assert!(p.event(&rec, "Page.frameNavigated", &child).unwrap().is_empty());
+        assert_eq!(p.magnify(), 2.5, "a frame inside the page does not count");
+        let nav = json!({ "frame": { "id": "F", "url": "http://x.test/" } });
+        assert_eq!(p.event(&rec, "Page.frameNavigated", &nav).unwrap(), [Out::Navigated], "the same URL again");
+        assert_eq!(p.magnify(), 1.0);
     }
 
     #[test]
@@ -560,7 +732,7 @@ mod tests {
         assert_eq!(ev(&mut p, "Target.targetInfoChanged", &info("T1", "http://x.test/a", "x.test")), [Out::Renamed]);
         assert_eq!(p.url(), "http://x.test/a");
         let nav = json!({ "frame": { "id": "F", "url": "http://x.test/b" } });
-        assert_eq!(ev(&mut p, "Page.frameNavigated", &nav), [Out::Renamed]);
+        assert_eq!(ev(&mut p, "Page.frameNavigated", &nav), [Out::Renamed, Out::Navigated]);
         assert_eq!(p.url(), "http://x.test/b");
         let child = json!({ "frame": { "id": "G", "parentId": "F", "url": "http://ads/" } });
         assert!(ev(&mut p, "Page.frameNavigated", &child).is_empty(), "frames inside the page do not count");

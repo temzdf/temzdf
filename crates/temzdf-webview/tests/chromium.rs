@@ -1,7 +1,9 @@
 //! The real thing: a Chromium found on PATH (skipped, saying so, without
 //! one), a page served from a socket of this test's, driven as a pane
 //! drives it: frames come, scrolling changes them, the selection is read,
-//! a link clicked goes to its page, zoom lays it out narrower.
+//! a link clicked goes to its page, zoom lays it out narrower; a pinch
+//! magnifies it, the wheel then moving inside the magnified view first and
+//! clicks hitting what is shown.
 
 use std::io::{Read, Write};
 use std::net::TcpListener;
@@ -10,8 +12,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::json;
 use temzdf_webview::cdp::Send as _;
-use temzdf_webview::{Browser, Frame, Incoming, Out, Page, Scroll};
-use termpix_core::input::{CoordUnit, Modifiers, MouseButton, MouseEvent, MouseEventKind};
+use temzdf_webview::{Browser, Frame, Incoming, Out, Page, Scroll, View};
+use termpix_core::input::{CoordUnit, Modifiers, MouseButton, MouseEvent, MouseEventKind, ScrollDirection};
 
 /// A Chromium-based browser, as `:browser` looks for one: on PATH, then
 /// (on Windows) where Edge and Chrome install.
@@ -37,6 +39,12 @@ const FIRST: &str = r#"<!doctype html><title>First</title>
 <a id="l" href="/second">to the second</a>
 <p id="t">selected words</p><p style="background:#fcc">red</p><p style="background:#cfc">green</p><p style="background:#ccf">blue</p><p>end</p>"#;
 const SECOND: &str = "<!doctype html><title>Second</title><p>the second page</p>";
+/// A red square at (300, 200) CSS px, 100 px wide, in a page larger than
+/// the view both ways; what a press hits is `hit`.
+const GRID: &str = r#"<!doctype html><title>Grid</title>
+<style>body{margin:0;width:1600px;height:3000px;position:relative} #a{position:absolute;left:300px;top:200px;width:100px;height:100px;background:#f00}</style>
+<div id="a"></div>
+<script>addEventListener('mousedown', e => { window.hit = e.target.id || e.target.tagName; });</script>"#;
 
 /// Serve FIRST at / and SECOND at /second until the test ends.
 fn serve() -> String {
@@ -48,7 +56,13 @@ fn serve() -> String {
             let mut req = [0; 2048];
             let n = s.read(&mut req).unwrap_or(0);
             let line = String::from_utf8_lossy(&req[..n]);
-            let body = if line.starts_with("GET /second") { SECOND } else { FIRST };
+            let body = if line.starts_with("GET /second") {
+                SECOND
+            } else if line.starts_with("GET /grid") {
+                GRID
+            } else {
+                FIRST
+            };
             let _ = write!(
                 s,
                 "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -67,6 +81,8 @@ struct Driver {
     frame: Option<Frame>,
     frames: usize,
     copied: Option<String>,
+    /// What the last pinch left (`Out::Pinched`).
+    pinched: Option<Option<View>>,
     /// Replies to commands of the test's own.
     replies: std::collections::HashMap<u64, serde_json::Value>,
 }
@@ -91,8 +107,10 @@ impl Driver {
             match m {
                 Incoming::Reply { id, result } if self.page.owns(id) => {
                     for o in self.page.reply(&self.browser, id, result).unwrap() {
-                        if let Out::Copied(t) = o {
-                            self.copied = Some(t);
+                        match o {
+                            Out::Copied(t) => self.copied = Some(t),
+                            Out::Pinched(v) => self.pinched = Some(v),
+                            _ => {}
                         }
                     }
                 }
@@ -102,7 +120,8 @@ impl Driver {
                 Incoming::Event { method, params, .. } => {
                     self.page.event(&self.browser, &method, &params).unwrap();
                 }
-                Incoming::Frame { ack, frame, session } if session.as_deref() == self.page.session() => {
+                Incoming::Frame { ack, frame, session, view } if session.as_deref() == self.page.session() => {
+                    self.page.framed(&view);
                     self.frame = Some(frame.unwrap());
                     self.frames += 1;
                     self.page.shown_frame(&self.browser, ack).unwrap();
@@ -128,6 +147,26 @@ impl Driver {
         self.replies[&id].pointer("/result/value").and_then(|v| v.as_str()).unwrap_or_default().to_owned()
     }
 
+    /// Wait until `js`'s value is `want` (or panic after 20 s).
+    fn value_becomes(&mut self, js: &str, want: &str) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let v = self.value(js);
+            if v == want {
+                return;
+            }
+            assert!(Instant::now() < deadline, "{js} is {v}, not {want}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// The colour of frame pixel (`x`, `y`).
+    fn pixel(&self, x: u32, y: u32) -> [u8; 3] {
+        let f = self.frame.as_ref().unwrap();
+        let i = ((y * f.width + x) * 4) as usize;
+        [f.rgba[i], f.rgba[i + 1], f.rgba[i + 2]]
+    }
+
     fn click(&mut self, x: i32, y: i32) {
         for kind in [MouseEventKind::Press(MouseButton::Left), MouseEventKind::Release(MouseButton::Left)] {
             let ev = MouseEvent { kind, x, y, unit: CoordUnit::Pixel, modifiers: Modifiers::NONE };
@@ -147,7 +186,8 @@ fn a_page_in_chromium_shows_scrolls_copies_follows_links_and_zooms() {
     let tx = std::sync::Mutex::new(tx);
     let browser = Browser::launch(&exe, std::sync::Arc::new(move |m| drop(tx.lock().unwrap().send(m)))).unwrap();
     let page = Page::open(&browser, &url, (800, 600), 1.0).unwrap();
-    let mut d = Driver { browser, page, rx, frame: None, frames: 0, copied: None, replies: Default::default() };
+    let mut d =
+        Driver { browser, page, rx, frame: None, frames: 0, copied: None, pinched: None, replies: Default::default() };
 
     // Frames come, at the viewport's size, once the page is there.
     d.until("frame", |d| d.frame.is_some());
@@ -187,4 +227,52 @@ fn a_page_in_chromium_shows_scrolls_copies_follows_links_and_zooms() {
     // A link clicked goes to its page (the link is fixed at the top left).
     d.click(100, 50);
     d.until("second page", |d| d.page.url().ends_with("/second") && d.page.title() == "Second");
+}
+
+#[test]
+fn a_pinch_in_chromium_magnifies_the_page_moves_inside_it_first_and_clicks_hit_what_is_shown() {
+    let Some(exe) = chromium() else {
+        eprintln!("skipped: no Chromium-based browser found");
+        return;
+    };
+    let url = format!("{}grid", serve());
+    let (tx, rx) = mpsc::channel();
+    let tx = std::sync::Mutex::new(tx);
+    let browser = Browser::launch(&exe, std::sync::Arc::new(move |m| drop(tx.lock().unwrap().send(m)))).unwrap();
+    let page = Page::open(&browser, &url, (800, 600), 1.0).unwrap();
+    let mut d =
+        Driver { browser, page, rx, frame: None, frames: 0, copied: None, pinched: None, replies: Default::default() };
+    d.until("title", |d| d.page.title() == "Grid");
+    d.until("the page's frame", |d| d.frame.is_some() && d.pixel(350, 250) == [255, 0, 0]);
+    const RED: [u8; 3] = [255, 0, 0];
+    assert_ne!(d.pixel(220, 120), RED);
+
+    // Twice as large about (400, 300): page point (310, 210) is drawn at
+    // (220, 120), (410, 310) at (420, 320).
+    assert!(d.page.pinch(&d.browser, 2.0, (400.0, 300.0)).unwrap());
+    d.until("the pinch over", |d| d.pinched.is_some());
+    assert_eq!(d.pinched, Some(Some(View { scale: 2.0, x: 200.0, y: 150.0 })), "about the point");
+    d.until("a magnified frame", |d| d.page.magnify() == 2.0 && d.pixel(220, 120) == RED);
+    assert_ne!(d.pixel(420, 320), RED);
+    assert_eq!(d.value("innerWidth"), "800", "nothing laid out again");
+
+    // A notch moves inside the magnified view (100 CSS px), the page not
+    // scrolled.
+    let ev = MouseEvent {
+        kind: MouseEventKind::Scroll(ScrollDirection::Down),
+        x: 400,
+        y: 300,
+        unit: CoordUnit::Pixel,
+        modifiers: Modifiers::NONE,
+    };
+    d.page.mouse(&d.browser, &ev, 1).unwrap();
+    d.value_becomes("[scrollY, visualViewport.pageTop]", "0,250");
+
+    // The square (page 300..400, 200..300) is drawn at y -100..100 now: a
+    // press at (300, 50) is on it.
+    d.value_becomes("window.hit = 'none'", "none");
+    d.click(300, 50);
+    d.value_becomes("window.hit", "a");
+    d.click(300, 150);
+    d.value_becomes("window.hit", "BODY");
 }

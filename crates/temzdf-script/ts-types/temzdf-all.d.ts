@@ -1030,6 +1030,10 @@ declare module "temzdf" {
       zoom(opts?: { pane?: number }): number;
       /** Lay a web page out at zoom `factor` (1 is 100%), as the browser's own zoom does */
       setZoom(factor: number, opts?: { pane?: number }): void;
+      /** How many times a pinch magnifies a web page (the focused pane's, or `pane`'s; 1 is not at all), as shown */
+      magnify(opts?: { pane?: number }): number;
+      /** Magnify a web page `factor` times (kept between 1 and 4, Chromium's limit) about the middle of its pane, as a trackpad pinch does: nothing laid out again, separate from the zoom */
+      setMagnify(factor: number, opts?: { pane?: number }): void;
       /** Scroll a web page */
       scroll(
         how: "down" | "up" | "halfDown" | "halfUp" | "pageDown" | "pageUp" | "top" | "bottom",

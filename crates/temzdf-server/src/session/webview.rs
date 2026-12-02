@@ -2,7 +2,9 @@
 //! kind `webview`, each a target of the session's one headless Chromium
 //! (`temzdf_webview`), started by the first page and ended with the last.
 //! Its frames are images shown whole; the mouse goes to it; keys of the
-//! `webview` mode act through the actions below.
+//! `webview` mode act through the actions below. A pinch magnifies it as
+//! Chrome's trackpad pinch does: the last frame scaled here while the
+//! fingers move, Chromium told once they leave (it draws it sharp).
 
 use std::path::Path;
 use std::sync::Arc;
@@ -10,9 +12,11 @@ use std::time::{Duration, Instant};
 
 use temzdf_protocol::script::ScriptValue;
 use temzdf_scene::{CopyKind, Frame, ImageKey, Layer, Rect};
-use temzdf_webview::{Browser, Incoming, Out, Page, Scroll, cdp};
+use temzdf_webview::{Browser, Incoming, MAX_MAGNIFY, Out, Page, Scroll, View, cdp};
 use termpix_core::geom::CellSize;
-use termpix_core::input::{Modifiers, MouseButton, MouseEvent, MouseEventKind, ScrollDirection, ScrollUnit};
+use termpix_core::input::{
+    Modifiers, MouseButton, MouseEvent, MouseEventKind, PinchPhase, ScrollDirection, ScrollUnit,
+};
 
 use super::{BufferId, Kind, Outcome, PaneId, Session, SessionEvent, statusline};
 
@@ -54,6 +58,35 @@ pub(super) fn ctrl_wheel_notches(kind: &MouseEventKind) -> Option<f64> {
     (notches != 0.0).then_some(notches)
 }
 
+/// Whether `a` and `b` show the same (as far as rounding goes: Chromium
+/// reports positions rounded to whole CSS pixels in places).
+fn same_view(a: View, b: View) -> bool {
+    (a.scale - b.scale).abs() < 1e-3 && (a.x - b.x).abs() < 1.0 && (a.y - b.y).abs() < 1.0
+}
+
+/// `from` magnified `to` times (kept between 1 and [`MAX_MAGNIFY`]) about
+/// pane pixel `at`, the page drawn `zoom` times larger: the page's point
+/// there stays.
+fn magnified(from: View, to: f64, at: (f64, f64), zoom: f64) -> View {
+    let to = to.clamp(1.0, MAX_MAGNIFY);
+    let moved = |a: f64| a / zoom * (1.0 / from.scale - 1.0 / to);
+    View { scale: to, x: from.x + moved(at.0), y: from.y + moved(at.1) }
+}
+
+/// Where a frame showing `from` goes to show `view` instead: pane pixel
+/// `t + p * r` for its pixel `p`, as (`r`, `t`).
+fn placement(view: View, from: View, zoom: f64) -> (f64, (f64, f64)) {
+    let k = zoom * view.scale;
+    (view.scale / from.scale, ((from.x - view.x) * k, (from.y - view.y) * k))
+}
+
+/// The pane pixel a pinch of Chromium (showing `from`) is about for it to
+/// show `to`: `None` when the magnification stays.
+fn pinch_anchor(from: View, to: View, zoom: f64) -> Option<(f64, f64)> {
+    let d = 1.0 / from.scale - 1.0 / to.scale;
+    (d.abs() > 1e-9).then(|| ((to.x - from.x) * zoom / d, (to.y - from.y) * zoom / d))
+}
+
 /// A web page's buffer.
 pub(super) struct WebviewEntry {
     page: Page,
@@ -65,6 +98,13 @@ pub(super) struct WebviewEntry {
     last_press: Option<(i32, i32, Instant, u32)>,
     /// The pane its viewport was last sized for.
     sized_for: Option<PaneId>,
+    /// What the last frame shows (the pinch's magnification, where).
+    shown: View,
+    /// What to show instead, the last frame scaled: a pinch's, until
+    /// frames show it (or Chromium says what it did instead).
+    view: Option<View>,
+    /// Fingers are on the trackpad.
+    pinching: bool,
 }
 
 impl WebviewEntry {
@@ -72,6 +112,41 @@ impl WebviewEntry {
     #[cfg(test)]
     pub(super) fn image_key(&self) -> Option<ImageKey> {
         self.image.map(|(k, _, _)| k)
+    }
+
+    fn new(page: Page, sized_for: PaneId) -> Self {
+        Self {
+            page,
+            image: None,
+            gone: None,
+            last_press: None,
+            sized_for: Some(sized_for),
+            shown: View::default(),
+            view: None,
+            pinching: false,
+        }
+    }
+
+    /// The pinch's magnification, as shown.
+    fn magnify(&self) -> f64 {
+        self.view.unwrap_or(self.shown).scale
+    }
+
+    /// Magnify it `to` times about pane pixel `at`, from what it shows.
+    fn magnify_about(&mut self, to: f64, at: (f64, f64)) {
+        let from = self.view.unwrap_or(self.shown);
+        self.view = Some(magnified(from, to, at, self.page.zoom()));
+    }
+
+    /// Tell Chromium the magnification shown, for it to draw that; what is
+    /// shown goes back to its frames when it would change nothing.
+    fn settle(&mut self, b: &dyn cdp::Send) {
+        let Some(v) = self.view else { return };
+        let at = pinch_anchor(self.shown, v, self.page.zoom());
+        let sent = at.is_some_and(|at| self.page.pinch(b, v.scale, at).unwrap_or(false));
+        if !sent {
+            self.view = None;
+        }
     }
 
     /// Its name as scripts see it: the title, else the URL.
@@ -85,6 +160,10 @@ pub(super) fn frame(entry: Option<&WebviewEntry>, content: Rect, cell: CellSize)
     let Some(e) = entry else { return Frame::default() };
     let (w, h) = (content.w * cell.width, content.h * cell.height);
     if let (None, Some((image, iw, ih))) = (&e.gone, e.image) {
+        if let Some(v) = e.view.filter(|v| !same_view(*v, e.shown)) {
+            let layers = placed(image, (iw, ih), placement(v, e.shown, e.page.zoom()), (w, h));
+            return Frame { layers: layers.into_iter().collect(), ..Frame::default() };
+        }
         let layer =
             Layer { key: 0, image, src: Rect::new(0, 0, iw, ih), dst: Rect::new(0, 0, iw.min(w), ih.min(h)), z: 0 };
         // The frame at its own size: the viewport follows the pane, and a
@@ -98,6 +177,20 @@ pub(super) fn frame(entry: Option<&WebviewEntry>, content: Rect, cell: CellSize)
     };
     let local = Rect::new(0, 0, content.w, content.h);
     Frame { text: vec![statusline::centred(&what, local)], ..Frame::default() }
+}
+
+/// An image of `size` pixels placed at (`r`, `t`) ([`placement`]) in a pane
+/// of `pane` pixels: the part inside it.
+fn placed(image: ImageKey, size: (u32, u32), (r, t): (f64, (f64, f64)), pane: (u32, u32)) -> Option<Layer> {
+    let axis = |t: f64, len: u32, room: u32| {
+        let (a, b) = (t.max(0.0), (t + f64::from(len) * r).min(f64::from(room)));
+        let (d0, d1) = (a.round(), b.round());
+        let (s0, s1) = (((a - t) / r).round().max(0.0), ((b - t) / r).round().min(f64::from(len)));
+        (d1 > d0 && s1 > s0).then_some((d0 as i32, (d1 - d0) as u32, s0 as i32, (s1 - s0) as u32))
+    };
+    let (dx, dw, sx, sw) = axis(t.0, size.0, pane.0)?;
+    let (dy, dh, sy, sh) = axis(t.1, size.1, pane.1)?;
+    Some(Layer { key: 0, image, src: Rect::new(sx, sy, sw, sh), dst: Rect::new(dx, dy, dw, dh), z: 0 })
 }
 
 /// A page's status line (nothing of its own yet).
@@ -135,8 +228,7 @@ impl Session {
         }
         let page = Page::open(self.browser(exe)?, url, size, 1.0).map_err(|e| e.to_string())?;
         let buf = self.alloc_id();
-        let entry = WebviewEntry { page, image: None, gone: None, last_press: None, sized_for: Some(pane) };
-        self.webviews.insert(buf, entry);
+        self.webviews.insert(buf, WebviewEntry::new(page, pane));
         self.buffer_created(buf);
         self.show_in(pane, buf)?;
         Ok(pane)
@@ -209,9 +301,15 @@ impl Session {
                 let outs = e.page.reply(b, id, result).unwrap_or_else(|err| vec![Out::Failed(err.to_string())]);
                 self.webview_outs(buf, outs)
             }
-            Incoming::Frame { session, ack, frame } => {
+            Incoming::Frame { session, ack, frame, view } => {
                 let Some(buf) = self.webview_by_session(session.as_deref()) else { return Outcome::None };
                 let Some(e) = self.webviews.get_mut(&buf) else { return Outcome::None };
+                e.shown = view;
+                e.page.framed(&view);
+                // The magnification shown is Chromium's now.
+                if !e.pinching && e.view.is_some_and(|v| same_view(v, view)) {
+                    e.view = None;
+                }
                 match frame {
                     Ok(f) => match e.image {
                         Some((key, _, _)) => {
@@ -270,6 +368,20 @@ impl Session {
                 Out::Copied(_) => {}
                 Out::Renamed => out = Outcome::Redraw,
                 Out::Failed(why) => eprintln!("temzdf: webview: {why}"),
+                // What Chromium did is what is shown (the page may have
+                // cancelled the pinch, an edge may have held).
+                Out::Pinched(did) => {
+                    if let Some(e) = self.webviews.get_mut(&buf).filter(|e| !e.pinching && e.view.is_some()) {
+                        e.view = did.filter(|v| !same_view(*v, e.shown));
+                        out = Outcome::Redraw;
+                    }
+                }
+                Out::Navigated => {
+                    if let Some(e) = self.webviews.get_mut(&buf) {
+                        e.view = None;
+                        out = Outcome::Redraw;
+                    }
+                }
             }
         }
         out
@@ -279,6 +391,9 @@ impl Session {
     /// page `buf`. A wheel turned with Ctrl held is not the page's: it is
     /// the `CtrlWheel` event (the shipped keys zoom with it).
     pub(super) fn webview_mouse(&mut self, pane: PaneId, buf: BufferId, px: &MouseEvent, now: Instant) -> Outcome {
+        if let MouseEventKind::Pinch { delta, phase } = px.kind {
+            return self.webview_pinch(buf, delta, phase, (f64::from(px.x), f64::from(px.y)));
+        }
         if px.modifiers.contains(Modifiers::CTRL) && px.kind.is_scroll() {
             if let Some(notches) = ctrl_wheel_notches(&px.kind) {
                 let args = [pane as f64, notches, f64::from(px.x), f64::from(px.y)].map(ScriptValue::Num);
@@ -287,6 +402,12 @@ impl Session {
             return Outcome::None;
         }
         let (Some(e), Some(b)) = (self.webviews.get_mut(&buf), self.browser.as_ref()) else { return Outcome::None };
+        // What the page gets moves Chromium's view: its frames are shown.
+        let mut out = Outcome::None;
+        let moves = matches!(px.kind, MouseEventKind::Press(_)) || px.kind.is_scroll();
+        if moves && !e.pinching && e.view.take().is_some() {
+            out = Outcome::Redraw;
+        }
         let clicks = match px.kind {
             MouseEventKind::Press(_) => {
                 let n = match e.last_press {
@@ -309,7 +430,27 @@ impl Session {
         if let MouseEventKind::Release(MouseButton::Left) = px.kind {
             let _ = e.page.copy(b);
         }
-        Outcome::None
+        out
+    }
+
+    /// A pinch at pane pixel `at` over page `buf`: the magnification times
+    /// `1 + delta / 10000` (kept between 1 and [`MAX_MAGNIFY`]), the page's
+    /// point under the fingers staying there, as the Markdown viewer's
+    /// (`crates/temzdf-mdview/src/pane.rs`). Shown by scaling the last
+    /// frame; when the fingers leave it is rounded to hundredths and
+    /// Chromium is told.
+    fn webview_pinch(&mut self, buf: BufferId, delta: i32, phase: PinchPhase, at: (f64, f64)) -> Outcome {
+        let (Some(e), Some(b)) = (self.webviews.get_mut(&buf), self.browser.as_ref()) else { return Outcome::None };
+        e.pinching = phase != PinchPhase::End;
+        let mut to = e.magnify() * (1.0 + f64::from(delta) / 10_000.0);
+        if !e.pinching {
+            to = (to.clamp(1.0, MAX_MAGNIFY) * 100.0).round() / 100.0;
+        }
+        e.magnify_about(to, at);
+        if !e.pinching {
+            e.settle(b);
+        }
+        Outcome::Redraw
     }
 
     /// The page pane `pane` shows.
@@ -353,6 +494,16 @@ impl Session {
             |r: std::io::Result<()>| r.map(|()| (ScriptValue::Null, Outcome::None)).map_err(|e| format!("{name}: {e}"));
         Some(match short {
             "zoom" => Ok((ScriptValue::Num(e.page.zoom()), Outcome::None)),
+            "magnify" => Ok((ScriptValue::Num(e.magnify()), Outcome::None)),
+            "set-magnify" => match args.first().and_then(ScriptValue::as_num).filter(|m| m.is_finite()) {
+                Some(m) => {
+                    let (w, h) = e.page.size();
+                    e.magnify_about(m, (f64::from(w) / 2.0, f64::from(h) / 2.0));
+                    e.settle(b);
+                    Ok((ScriptValue::Null, Outcome::Redraw))
+                }
+                None => Err(format!("{name}: a magnification (1 is none, up to {MAX_MAGNIFY})")),
+            },
             "set-zoom" => match args.first().and_then(ScriptValue::as_num).filter(|z| z.is_finite() && *z > 0.0) {
                 Some(z) => done(e.page.set_zoom(b, z)),
                 None => Err(format!("{name}: a zoom factor (1 is 100%)")),
@@ -380,7 +531,7 @@ pub(super) mod tests {
 
     /// What would be sent to a browser; ids from 1.
     #[derive(Default)]
-    pub(in crate::session) struct Sent(Mutex<Vec<(Option<String>, String, Value)>>);
+    pub(in crate::session) struct Sent(pub(super) Mutex<Vec<(Option<String>, String, Value)>>);
 
     impl cdp::Send for Sent {
         fn send(&self, session: Option<&str>, method: &str, params: Value) -> std::io::Result<u64> {
@@ -408,12 +559,139 @@ pub(super) mod tests {
             page.reply(&*sent, 2, Ok(json!({ "sessionId": "S1" }))).unwrap();
             self.browser = Some(Engine::Fake(sent.clone()));
             let buf = self.alloc_id();
-            let entry = WebviewEntry { page, image: None, gone: None, last_press: None, sized_for: Some(pane) };
-            self.webviews.insert(buf, entry);
+            self.webviews.insert(buf, WebviewEntry::new(page, pane));
             self.buffer_created(buf);
             self.show_in(pane, buf).unwrap();
             (buf, sent)
         }
+    }
+
+    /// A page in the focused pane of a session, its first frame (unmagnified)
+    /// shown: the session, its events, what is sent, the pane's size.
+    fn shown_page() -> (Session, std::sync::mpsc::Receiver<SessionEvent>, Arc<Sent>, (u32, u32)) {
+        let (mut s, rx) = super::super::tests::session();
+        let pane = s.focus();
+        let (buf, sent) = s.fake_webview(pane);
+        let size = s.webviews[&buf].page.size();
+        frame_of(&mut s, size, View::default());
+        (s, rx, sent, size)
+    }
+
+    /// A frame of `size` showing `view` comes.
+    fn frame_of(s: &mut Session, size: (u32, u32), view: View) {
+        let frame =
+            Ok(temzdf_webview::Frame { width: size.0, height: size.1, rgba: vec![0; (size.0 * size.1 * 4) as usize] });
+        s.webview_incoming(Incoming::Frame { session: Some("S1".into()), ack: 1, frame, view });
+    }
+
+    /// The page's layer.
+    fn page_layer(s: &mut Session) -> Option<Layer> {
+        let buf = s.pane_buffer(s.focus()).unwrap();
+        let key = s.webviews[&buf].image_key().unwrap();
+        s.frame().layers.into_iter().find(|l| l.image == key)
+    }
+
+    /// A pinch at pane pixel `at`.
+    fn pinch(s: &mut Session, delta: i32, phase: PinchPhase, at: (i32, i32)) {
+        let (c, cell) = (s.panes[&s.focus()].content(), s.geometry.cell);
+        let (x, y) = (c.x * cell.width as i32 + at.0, c.y * cell.height as i32 + at.1);
+        let kind = MouseEventKind::Pinch { delta, phase };
+        let unit = termpix_core::input::CoordUnit::Pixel;
+        s.mouse(&MouseEvent { kind, x, y, unit, modifiers: Modifiers::NONE }, Instant::now());
+    }
+
+    /// Answer the last command sent with `result`.
+    fn answer(s: &mut Session, sent: &Sent, result: Value) {
+        let id = sent.0.lock().unwrap().len() as u64;
+        s.webview_incoming(Incoming::Reply { id, result: Ok(result) });
+    }
+
+    fn magnify(s: &mut Session) -> ScriptValue {
+        s.run_command("webview.magnify", &[], Instant::now()).unwrap().0
+    }
+
+    #[test]
+    fn a_pinch_scales_the_last_frame_about_the_fingers_then_tells_chromium() {
+        let (mut s, _rx, sent, (w, h)) = shown_page();
+        assert_eq!(page_layer(&mut s).unwrap().src, Rect::new(0, 0, w, h));
+        // Twice as large about (200, 100): the frame's quarter there fills the pane.
+        pinch(&mut s, 0, PinchPhase::Begin, (200, 100));
+        pinch(&mut s, 10_000, PinchPhase::Change, (200, 100));
+        let l = page_layer(&mut s).unwrap();
+        assert_eq!(l.src, Rect::new(100, 50, w / 2, h / 2), "{l:?}");
+        assert_eq!((l.dst.w, l.dst.h), (w, h));
+        assert!(sent.of("Input.synthesizePinchGesture").is_empty(), "not while the fingers move");
+        // Leaving rounds it to hundredths (2.0006 is 2) and tells Chromium,
+        // about the same point.
+        pinch(&mut s, 3, PinchPhase::End, (200, 100));
+        assert_eq!(magnify(&mut s), ScriptValue::Num(2.0));
+        let told = sent.of("Input.synthesizePinchGesture");
+        assert_eq!(told.len(), 1);
+        assert_eq!((told[0]["x"].as_f64(), told[0]["y"].as_f64()), (Some(200.0), Some(100.0)));
+        assert_eq!(told[0]["scaleFactor"], 2.0);
+        // The page cancelled it: what Chromium shows is shown.
+        answer(&mut s, &sent, json!({}));
+        answer(&mut s, &sent, json!({ "cssVisualViewport": { "scale": 1.0, "pageX": 0.0, "pageY": 0.0 } }));
+        assert_eq!(page_layer(&mut s).unwrap().src, Rect::new(0, 0, w, h));
+        assert_eq!(magnify(&mut s), ScriptValue::Num(1.0));
+    }
+
+    #[test]
+    fn shrinking_leaves_blank_until_chromium_s_frame_shows_the_magnification() {
+        let (mut s, _rx, sent, (w, h)) = shown_page();
+        frame_of(&mut s, (w, h), View { scale: 2.0, x: 100.0, y: 50.0 });
+        // Half as large about (200, 100): the frame in a quarter of the pane.
+        pinch(&mut s, -5_000, PinchPhase::End, (200, 100));
+        let l = page_layer(&mut s).unwrap();
+        assert_eq!(l.src, Rect::new(0, 0, w, h));
+        let (c, cell) = (s.panes[&s.focus()].content(), s.geometry.cell);
+        let at = (c.x * cell.width as i32, c.y * cell.height as i32);
+        assert_eq!(l.dst, Rect::new(at.0 + 100, at.1 + 50, w / 2, h / 2), "about the fingers");
+        assert_eq!(sent.of("Input.synthesizePinchGesture")[0]["scaleFactor"], 0.5);
+        // Chromium's frame at the magnification is shown as it is.
+        frame_of(&mut s, (w, h), View { scale: 1.0, x: 0.0, y: 0.0 });
+        let l = page_layer(&mut s).unwrap();
+        assert_eq!((l.src, l.dst.w), (Rect::new(0, 0, w, h), w));
+    }
+
+    #[test]
+    fn set_magnify_is_about_the_middle_kept_to_chromium_s_limits_and_another_page_drops_it() {
+        let (mut s, _rx, sent, (w, h)) = shown_page();
+        let set =
+            |s: &mut Session, m: f64| s.run_command("webview.set-magnify", &[ScriptValue::Num(m)], Instant::now());
+        set(&mut s, 9.0).unwrap();
+        assert_eq!(magnify(&mut s), ScriptValue::Num(MAX_MAGNIFY));
+        let told = sent.of("Input.synthesizePinchGesture");
+        assert_eq!(told[0]["scaleFactor"], MAX_MAGNIFY);
+        assert_eq!(
+            (told[0]["x"].as_f64(), told[0]["y"].as_f64()),
+            (Some(f64::from(w) / 2.0), Some(f64::from(h) / 2.0))
+        );
+        assert!(set(&mut s, f64::NAN).is_err());
+        // Another page: unmagnified.
+        let nav = json!({ "frame": { "id": "F", "url": "http://x.test/other" } });
+        s.webview_incoming(Incoming::Event {
+            session: Some("S1".into()),
+            method: "Page.frameNavigated".into(),
+            params: nav,
+        });
+        assert_eq!(magnify(&mut s), ScriptValue::Num(1.0));
+        assert_eq!(page_layer(&mut s).unwrap().src, Rect::new(0, 0, w, h));
+    }
+
+    #[test]
+    fn the_wheel_shows_chromium_s_frames_again() {
+        let (mut s, _rx, sent, (w, h)) = shown_page();
+        pinch(&mut s, 10_000, PinchPhase::End, (200, 100));
+        answer(&mut s, &sent, json!({}));
+        assert_ne!(page_layer(&mut s).unwrap().src, Rect::new(0, 0, w, h), "the magnification waits for frames");
+        let (c, cell) = (s.panes[&s.focus()].content(), s.geometry.cell);
+        let kind = MouseEventKind::Scroll(ScrollDirection::Down);
+        let (x, y) = (c.x * cell.width as i32 + 5, c.y * cell.height as i32 + 5);
+        let unit = termpix_core::input::CoordUnit::Pixel;
+        s.mouse(&MouseEvent { kind, x, y, unit, modifiers: Modifiers::NONE }, Instant::now());
+        assert_eq!(page_layer(&mut s).unwrap().src, Rect::new(0, 0, w, h));
+        assert_eq!(sent.of("Input.dispatchMouseEvent").len(), 1, "the wheel is the page's");
     }
 
     #[test]

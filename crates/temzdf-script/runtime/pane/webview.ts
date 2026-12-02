@@ -4,7 +4,8 @@
 // Edge and Chrome install); the mode `webview`
 // scrolls it, zooms it (by webview.options.zoomLevels, also with
 // Ctrl+wheel: the CtrlWheel event), goes back and forward, and copies the
-// selection. The mouse goes to the page. Defined
+// selection. The mouse goes to the page; a pinch magnifies it (the server,
+// webview.setMagnify). Defined
 // when enabled: `import webview from "temzdf/pane/webview";
 // webview.enable();` (defaults.ts does).
 import { action, waitResolved } from "temzdf";

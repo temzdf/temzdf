@@ -517,7 +517,8 @@ Markdown viewer's graphics mode it magnifies the page as browsers do,
 without laying it out again (1 to 5 times; separate from the zoom, which
 lays it out again): two fingers then move it every way, the text is
 painted sharp at the magnification when the fingers leave, and it stays
-until pinched back.
+until pinched back. A web page's pane magnifies the page the same way, 1
+to 4 times (Chromium's limit; Web pages below).
 
 ### The visual mode
 
@@ -1440,8 +1441,22 @@ it stops drawing; deleted, its tab in the browser closes.
   drops what was gathered), in the pane under the pointer. The wheel with
   `Ctrl` is not the page's: it is the `CtrlWheel` event (Hooks), which
   `temzdf/pane/webview` hooks; without a hook it does nothing.
+- A pinch (`temzdf-gui` on macOS and Wayland) magnifies the page as
+  Chrome's trackpad pinch does: about the fingers, nothing laid out again,
+  1 to 4 times, separate from the zoom. While the fingers move the last
+  frame is scaled; when they leave the magnification is rounded to
+  hundredths and the browser draws the page sharp at it (within 100 CSS
+  pixels of an edge, it keeps that edge in place instead, as Chrome
+  does). The page hears the pinch then, as Chrome's `wheel` events with
+  `ctrlKey`, and may cancel it (maps zoom their map instead): the pane
+  then shows what the browser did. Magnified, the wheel and two fingers
+  move inside the magnified view first, then scroll the page; another
+  page is shown unmagnified; a new pane size keeps the magnification.
+  `webview.setMagnify(factor)` magnifies about the pane's middle (no key
+  does by default).
 - Actions: `webview.open(url, { executable, pane? })`,
   `webview.zoom({ pane? })`, `webview.setZoom(factor, { pane? })`,
+  `webview.magnify({ pane? })`, `webview.setMagnify(factor, { pane? })`,
   `webview.scroll(how, { pane? })` (`"down"`, `"up"`, `"halfDown"`,
   `"halfUp"`, `"pageDown"`, `"pageUp"`, `"top"`, `"bottom"`),
   `webview.back`, `webview.forward`, `webview.copy` (each `{ pane? }`).
