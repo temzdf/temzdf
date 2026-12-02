@@ -311,6 +311,28 @@ impl Viewer {
         Target { page, y: Some((y - b.y).clamp(0.0, b.h)) }
     }
 
+    /// The page and page-space y at the top of the screen once the
+    /// scrolling under way ends (where it is when nothing scrolls).
+    pub fn rest_top_position(&self) -> Target {
+        let y = self.rest_top();
+        let page = self.layout.page_at(y);
+        let b = self.layout.pages[page];
+        Target { page, y: Some((y - b.y).clamp(0.0, b.h)) }
+    }
+
+    /// Whether page-space `y` of `page` is on screen once the scrolling
+    /// under way ends.
+    pub fn in_sight_at_rest(&self, page: usize, y: f32) -> bool {
+        let Some(b) = self.layout.pages.get(page) else { return false };
+        let top = self.rest_top();
+        (top..top + self.view.screen_h / self.view.scale).contains(&(b.y + y))
+    }
+
+    /// The doc-space y at the top of the screen once the scrolling ends.
+    fn rest_top(&self) -> f32 {
+        self.viewport.y.target() as f32 / self.view.scale
+    }
+
     /// Where the view is, to show the document the same way in another pane
     /// later (see [`Viewer::restore`]).
     pub fn view_state(&self) -> ViewState {

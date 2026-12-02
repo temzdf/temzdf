@@ -3481,6 +3481,45 @@ fn the_markdown_graphics_status_line_says_the_file_search_and_zoom() {
 
 #[test]
 #[cfg_attr(miri, ignore = "the file system, Blitz")]
+fn markdown_search_next_goes_from_the_view_once_the_current_hit_is_out_of_sight() {
+    let words = "word ".repeat(30);
+    let mut src = String::new();
+    for i in 0..20 {
+        src.push_str(&format!("## Section {i}\n\n{words}\n\n"));
+    }
+    let (mut s, path) = markdown_session("n.md", &src, &[]);
+    let run = |s: &mut Session, name: &str, args: &[ScriptValue]| s.run_command(name, args, Instant::now());
+    let str = |v: &str| ScriptValue::Str(v.into());
+    let back = [ScriptValue::Num(-1.0)];
+    run(&mut s, "markdown.set-mode", &[str("graphics")]).unwrap();
+    // "Section 1" is in Section 1 and 10 to 19: 11 hits.
+    let count = |s: &mut Session| {
+        let line = screen_text(&s.frame(), GEOMETRY)[GEOMETRY.rows as usize - 1].clone();
+        line.split_whitespace().find(|w| w.ends_with("/11")).map(str::to_owned).unwrap_or(line)
+    };
+    run(&mut s, "markdown.goto", &[str("section-15")]).unwrap();
+    run(&mut s, "search-for", &[str("Section 1")]).unwrap();
+    assert_eq!(count(&mut s), "7/11", "Section 15, from where it was");
+
+    // `gg`, then `n`: the first hit from the top, not the one after Section 15.
+    run(&mut s, "markdown.top", &[]).unwrap();
+    run(&mut s, "markdown.search-next", &[]).unwrap();
+    assert_eq!(count(&mut s), "1/11");
+    // In sight: on from it.
+    run(&mut s, "markdown.search-next", &[]).unwrap();
+    assert_eq!(count(&mut s), "2/11");
+    run(&mut s, "markdown.search-next", &[]).unwrap();
+    assert_eq!(count(&mut s), "3/11");
+
+    // At Section 5, then `N`: the last hit before the top.
+    run(&mut s, "markdown.goto", &[str("section-5")]).unwrap();
+    run(&mut s, "markdown.search-next", &back).unwrap();
+    assert_eq!(count(&mut s), "1/11");
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "the file system, Blitz")]
 fn the_markdown_graphics_mode_selects_and_copies_with_the_mouse() {
     let mut src = String::from("First paragraph alpha.\n\nSecond paragraph beta.\n\n[jump](#section-3)\n\n");
     for i in 0..20 {

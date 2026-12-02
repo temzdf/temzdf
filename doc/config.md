@@ -455,7 +455,7 @@ panes and the Markdown graphics mode do not fire it.
 | `pdf` | `<C-o>` `<BS>` `<M-Left>` / `<M-Right>` | link history back / forward (counts) |
 | `pdf` | `+` `=` / `-` / `0` `w` | zoom in / out (counts) / fit width |
 | `pdf` | `/` | search: a prompt below the pane (typing shows the first hit; `<CR>` searches, `<Esc>` cancels) |
-| `pdf` | `n` / `N` | next / previous match of the search (`searchFor`; counts) |
+| `pdf` | `n` / `N` | next / previous match of the search (`searchFor`; counts): from the current match while it is in sight, else from the top of the view, as Vim's from the cursor |
 | `pdf` | `y` | copy the selection (into the copy history and the clipboard) |
 | `pdf` | `<Tab>` | outline |
 | `input` | `<BS>` `<C-h>` / `<Del>` `<C-d>` | delete the character before / after the caret; `<BS>` `<C-h>` on an empty `<C-b>:` command line cancels it, as the Vim mode's `:` does |
@@ -1390,7 +1390,8 @@ In the graphics mode, `markdown.scroll(rows)`, `markdown.page(n)`,
 `markdown.top()`, `markdown.bottom()`, `markdown.zoom("in" | "out" |
 "reset")`, and `searchFor` / `searchPreview` / `searchCancel` (the `/`
 prompt) mark the matches (plain text, case-insensitive with Unicode's
-case), `markdown.searchNext(dir)` goes through them.
+case), `markdown.searchNext(dir)` goes through them (from the current
+match while it is in sight, else from the top of the view, as `n` in a PDF).
 A drag from text selects it (past the top or bottom the page scrolls on)
 and its release copies it, as a PDF's selection; `markdown.copy()` copies
 it again, `markdown.clearSelection()` forgets it.

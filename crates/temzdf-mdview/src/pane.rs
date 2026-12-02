@@ -436,7 +436,8 @@ impl MdPane {
         }
     }
 
-    /// The next hit (`dir` > 0) or the one before; around the ends.
+    /// The next hit (`dir` > 0) or the one before, from the current hit
+    /// while it is in sight, else from the top of the view; around the ends.
     /// Whether there was one (else the session is asked to say so, when
     /// there is a search).
     pub fn search_next(&mut self, page: &Page, dir: i32) -> bool {
@@ -448,10 +449,18 @@ impl MdPane {
             }
             return false;
         }
+        // From the current hit while it is in sight (once the scrolling to
+        // it ends), else from the view, as Vim's `n` goes from the cursor:
+        // after `gg`, the first hit from the top.
+        let top = self.destination();
+        let bottom = top + f64::from(self.height) / self.magnify;
+        let hits = &self.search.hits;
+        let in_sight = |i: usize| (top..bottom).contains(&hits[i].y0);
         let i = match self.search.current {
-            Some(i) if dir >= 0 => (i + 1) % n,
-            Some(i) => (i + n - 1) % n,
-            None => 0,
+            Some(i) if in_sight(i) && dir >= 0 => (i + 1) % n,
+            Some(i) if in_sight(i) => (i + n - 1) % n,
+            _ if dir >= 0 => hits.iter().position(|r| r.y0 >= top).unwrap_or(0),
+            _ => hits.iter().rposition(|r| r.y0 < top).unwrap_or(n - 1),
         };
         self.search.current = Some(i);
         self.reveal(page, i);

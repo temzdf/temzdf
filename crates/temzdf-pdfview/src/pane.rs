@@ -1202,10 +1202,18 @@ impl PdfPane {
         if !self.search.is_active() {
             return;
         }
+        // From the current hit while it is in sight (once the scrolling to
+        // it ends), else from the view, as Vim's `n` goes from the cursor:
+        // after `gg`, the first hit from the top.
+        let in_sight = self
+            .search
+            .current
+            .and_then(|h| self.search.target(h))
+            .is_some_and(|t| self.viewer.in_sight_at_rest(t.page, t.y.unwrap_or(0.0)));
         let hit = match self.search.current {
-            Some(_) => self.search.step(forward),
-            None => {
-                let from = self.viewer.top_position();
+            Some(_) if in_sight => self.search.step(forward),
+            _ => {
+                let from = self.viewer.rest_top_position();
                 let h = self.search.find_from(from, forward);
                 // Wrapped while pages are still searched: wait instead.
                 let h = h.filter(|&h| self.search.is_complete() || !self.wrapped(from, h, forward));
@@ -1219,7 +1227,7 @@ impl PdfPane {
             // when it comes, as after Enter.
             None if !self.search.is_complete() => {
                 if forward {
-                    self.pending_first_hit = Some(self.viewer.top_position());
+                    self.pending_first_hit = Some(self.viewer.rest_top_position());
                 }
                 self.message = Some(format!("Searching: {}", self.search.query));
             }
@@ -1786,6 +1794,51 @@ mod tests {
         for p in 1..s.viewer.page_count() {
             s.search_hits(generation, p, Vec::new(), now);
         }
+        assert_eq!(s.search.current, Some((0, 0)));
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "Miri cannot spawn processes (fixtures, programs)")]
+    #[cfg_attr(not(unix), ignore = "the fixtures need TeX (none on Windows yet)")]
+    fn next_and_prev_match_go_from_the_view_once_the_current_hit_is_out_of_sight() {
+        let mut s = session();
+        let now = Instant::now();
+        assert!(s.viewer.page_count() > 2);
+        s.search_for("x");
+        let generation = match s.take_requests().last() {
+            Some(Request::Search { generation, .. }) => *generation,
+            other => panic!("{other:?}"),
+        };
+        s.pending_first_hit = None;
+        // Hits on page 0 and two on page 2; every page searched.
+        let hit = |y0: f32| PageRect { x0: 10.0, y0, x1: 50.0, y1: y0 + 10.0 }.into();
+        for p in 0..s.viewer.page_count() {
+            let hits = match p {
+                0 => vec![hit(100.0)],
+                2 => vec![hit(100.0), hit(200.0)],
+                _ => Vec::new(),
+            };
+            s.search_hits(generation, p, hits, now);
+        }
+        s.viewer.goto(Target { page: 2, y: None }, false, now);
+        s.search.current = Some((2, 1));
+
+        // `gg`, then `n`: the first hit from the top, not the one after (2, 1).
+        s.viewer.goto(Target { page: 0, y: None }, false, now);
+        s.command(Command::NextMatch, None, now);
+        assert_eq!(s.search.current, Some((0, 0)));
+
+        // `n` again while the view still scrolls to the hit it shows: from
+        // that hit, in sight once the scrolling ends.
+        s.command(Command::NextMatch, None, now);
+        assert_eq!(s.search.current, Some((2, 0)));
+        assert!(s.viewer.is_animating(), "the view still scrolls to it");
+        s.command(Command::NextMatch, None, now);
+        assert_eq!(s.search.current, Some((2, 1)), "the next on the same page");
+
+        // Up to page 1, then `N`: the last hit before the top.
+        s.viewer.goto(Target { page: 1, y: None }, false, now);
+        s.command(Command::PrevMatch, None, now);
         assert_eq!(s.search.current, Some((0, 0)));
     }
 
