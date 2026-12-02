@@ -166,9 +166,22 @@ fn a_page_in_chromium_shows_scrolls_copies_follows_links_and_zooms() {
     d.until("selection", |d| d.copied.is_some());
     assert_eq!(d.copied.as_deref(), Some("selected words"));
 
-    // Zoom lays it out narrower: 800 device px at 200% are 400 CSS px.
+    // Zoom lays it out narrower: 800 device px at 200% are 400 CSS px,
+    // drawn into frames of the pane's size (not the CSS viewport's).
     d.page.set_zoom(&d.browser, 2.0).unwrap();
+    // (The first frames after a zoom can be drawn before it settled: those
+    // that came meanwhile are handled before the value.)
+    std::thread::sleep(Duration::from_millis(300));
     assert_eq!(d.value("innerWidth"), "400");
+    d.eval("window.scrollBy(0, 1)");
+    let before = d.frame.clone().unwrap();
+    d.until("frame at 200%", |d| d.frame.as_ref() != Some(&before));
+    let f = d.frame.clone().unwrap();
+    assert_eq!((f.width, f.height), (800, 600), "a frame at 200% fills the pane");
+    // Drawn twice as large: the link (fixed, 300 by 120 CSS px at the top
+    // left) reaches device pixel (450, 180).
+    let px = |x: u32, y: u32| f.rgba[((y * f.width + x) * 4) as usize..][..3].to_vec();
+    assert_eq!(px(450, 180), [0xcc, 0xcc, 0xff], "the link drawn at 200%");
     d.page.set_zoom(&d.browser, 1.0).unwrap();
 
     // A link clicked goes to its page (the link is fixed at the top left).

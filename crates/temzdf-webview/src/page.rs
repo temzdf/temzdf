@@ -255,10 +255,13 @@ impl Page {
         self.send(conn, "Page.screencastFrameAck", json!({ "sessionId": ack }), Pending::Other)
     }
 
-    /// The viewport and its scale, for `size` and `zoom`.
+    /// The viewport and its scale, for `size` and `zoom`; the view (what
+    /// frames show) `size` device pixels.
     fn metrics(&mut self, conn: &dyn cdp::Send) -> io::Result<()> {
         let params = metrics(self.size, self.zoom);
-        self.send(conn, "Emulation.setDeviceMetricsOverride", params, Pending::Other)
+        self.send(conn, "Emulation.setDeviceMetricsOverride", params, Pending::Other)?;
+        let (width, height) = self.size;
+        self.send(conn, "Emulation.setVisibleSize", json!({ "width": width, "height": height }), Pending::Other)
     }
 
     fn start(&mut self, conn: &dyn cdp::Send) -> io::Result<()> {
@@ -333,14 +336,18 @@ impl Page {
 
 /// `Emulation.setDeviceMetricsOverride` for a viewport of `size` device
 /// pixels at `zoom`: the page is laid out `1 / zoom` as wide and drawn
-/// `zoom` times larger, as the browser's own zoom does.
+/// `zoom` times larger, as the browser's own zoom does. Screencast frames
+/// are the view's size in its own pixels, the CSS viewport's (a page at
+/// 200% came half the pane's size, drawn sharp then shrunk): `scale`
+/// scales that image back up to `size`, and the view keeps the size
+/// `Emulation.setVisibleSize` gives it (`dontSetVisibleSize`).
 pub fn metrics(size: (u32, u32), zoom: f64) -> Value {
     let z = if zoom.is_finite() && zoom > 0.0 { zoom } else { 1.0 };
     let w = (f64::from(size.0) / z).round().max(1.0);
     let h = (f64::from(size.1) / z).round().max(1.0);
     json!({
         "width": w, "height": h, "deviceScaleFactor": z, "mobile": false,
-        "screenWidth": w, "screenHeight": h,
+        "screenWidth": w, "screenHeight": h, "scale": z, "dontSetVisibleSize": true,
     })
 }
 
@@ -479,6 +486,7 @@ mod tests {
                 "Runtime.enable",
                 "Emulation.setScrollbarsHidden",
                 "Emulation.setDeviceMetricsOverride",
+                "Emulation.setVisibleSize",
                 "Page.navigate",
                 "Page.startScreencast",
             ]
@@ -507,7 +515,7 @@ mod tests {
         assert_eq!(
             metrics((800, 600), 2.0),
             json!({ "width": 400.0, "height": 300.0, "deviceScaleFactor": 2.0, "mobile": false,
-                "screenWidth": 400.0, "screenHeight": 300.0 })
+                "screenWidth": 400.0, "screenHeight": 300.0, "scale": 2.0, "dontSetVisibleSize": true })
         );
         assert_eq!(metrics((800, 600), 0.5)["width"], 1600.0);
         assert_eq!(metrics((800, 600), f64::NAN)["deviceScaleFactor"], 1.0, "a bad zoom is 100%");
@@ -515,6 +523,7 @@ mod tests {
         let mut p = attached(&rec);
         p.set_zoom(&rec, 1.25).unwrap();
         assert_eq!(rec.last("Emulation.setDeviceMetricsOverride").1["width"], 640.0);
+        assert_eq!(rec.last("Emulation.setVisibleSize").1, json!({ "width": 800, "height": 600 }), "the pane's size");
         assert_eq!(p.zoom(), 1.25);
     }
 

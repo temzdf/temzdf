@@ -97,7 +97,15 @@ is in `todo.md` ("Deferred").
 - **Zoom** **(user)**: the browser's own kind, laid out again:
   `Emulation.setDeviceMetricsOverride` with a CSS viewport `1 / zoom` as
   wide and a device scale factor of `zoom` (screen size to match, not
-  mobile, scrollbars hidden). CDP has no zoom command (Chrome's zoom steps
+  mobile, scrollbars hidden). Screencast frames come at the view's size
+  in its own pixels, the CSS viewport's: a page at 200% came half the
+  pane's size (drawn sharp, then shrunk) and filled a quarter of it
+  (found 2026-12-03, Chromium 158). So the override also scales the view's
+  image by `zoom` (`scale`) and keeps the view the pane's size in device
+  pixels (`dontSetVisibleSize`, then `Emulation.setVisibleSize`):
+  frames are the pane's size, sharp at every zoom. Without `scale` the
+  view is the pane's size but the page drawn at 100% in it; the first
+  frames after a zoom can still be of the zoom before. CDP has no zoom command (Chrome's zoom steps
   live in its UI, absent headless), so the steps are the scripts':
   `webview.options.zoomLevels`, Blink's `kPresetBrowserZoomFactors` by
   default; the server takes a factor. Per pane, kept across pages.
