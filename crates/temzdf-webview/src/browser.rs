@@ -50,8 +50,10 @@ impl Browser {
                 return Err(io::Error::new(e.kind(), format!("cannot start {}: {e}", exe.display())));
             }
         };
-        let reader = Reader::start(replies, sink)?;
-        let browser = Self { conn: cdp::Conn::new(commands), proc, profile, reader: Some(reader) };
+        // Made before its reader, so that if that cannot start, dropping it
+        // closes the browser (killed, reaped) and removes the profile.
+        let mut browser = Self { conn: cdp::Conn::new(commands), proc, profile, reader: None };
+        browser.reader = Some(Reader::start(replies, sink)?);
         // Targets' URLs come as Target.targetInfoChanged.
         cdp::Send::send(&browser, None, "Target.setDiscoverTargets", json!({ "discover": true }))?;
         Ok(browser)
