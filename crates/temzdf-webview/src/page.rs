@@ -47,6 +47,8 @@ pub enum Out {
 enum Pending {
     Create,
     Attach,
+    /// The target's window (`Browser.getWindowForTarget`).
+    Window,
     Selection,
     /// `document.title`, read after a load.
     Title,
@@ -106,6 +108,8 @@ impl Scroll {
 pub struct Page {
     target: Option<String>,
     session: Option<String>,
+    /// Its window's id, minimised while the page is hidden.
+    window: Option<i64>,
     /// Where it was asked to go; the URL it is at once it says.
     url: String,
     title: String,
@@ -125,6 +129,7 @@ impl Page {
         let mut page = Self {
             target: None,
             session: None,
+            window: None,
             url: url.to_owned(),
             title: String::new(),
             zoom,
@@ -209,8 +214,16 @@ impl Page {
             Pending::Create => {
                 let target = r.get("targetId").and_then(Value::as_str).unwrap_or_default().to_owned();
                 let id = conn.send(None, "Target.attachToTarget", json!({ "targetId": target, "flatten": true }))?;
-                self.target = Some(target);
                 self.pending.insert(id, Pending::Attach);
+                let id = conn.send(None, "Browser.getWindowForTarget", json!({ "targetId": target }))?;
+                self.pending.insert(id, Pending::Window);
+                self.target = Some(target);
+            }
+            Pending::Window => {
+                self.window = r.get("windowId").and_then(Value::as_i64);
+                if !self.shown {
+                    self.window_state(conn, "minimized")?;
+                }
             }
             Pending::Attach => {
                 self.session = r.get("sessionId").and_then(Value::as_str).map(str::to_owned);
@@ -379,13 +392,35 @@ impl Page {
         Ok(true)
     }
 
-    /// Show frames again, or stop them (no pane shows the page).
+    /// Show frames again, or stop them (no pane shows the page). Hidden,
+    /// its window is minimised too: with only the screencast stopped the
+    /// page still sees itself visible and goes on drawing (github.com took
+    /// more CPU so than shown), and minimised it is `hidden` and its
+    /// animations stop. Freezing it (`Page.setWebLifecycleState`) did not
+    /// come back: active again, it stayed hidden and sent no frames. The
+    /// window is restored before the screencast starts again.
     pub fn set_shown(&mut self, conn: &dyn cdp::Send, shown: bool) -> io::Result<()> {
         if shown == self.shown {
             return Ok(());
         }
         self.shown = shown;
-        if shown { self.start(conn) } else { self.send(conn, "Page.stopScreencast", json!({}), Pending::Other) }
+        if shown {
+            self.window_state(conn, "normal")?;
+            self.start(conn)
+        } else {
+            self.send(conn, "Page.stopScreencast", json!({}), Pending::Other)?;
+            self.window_state(conn, "minimized")
+        }
+    }
+
+    /// Minimise or restore its window, once known (a browser command, sent
+    /// without a session).
+    fn window_state(&mut self, conn: &dyn cdp::Send, state: &str) -> io::Result<()> {
+        let Some(w) = self.window else { return Ok(()) };
+        let params = json!({ "windowId": w, "bounds": { "windowState": state } });
+        let id = conn.send(None, "Browser.setWindowBounds", params)?;
+        self.pending.insert(id, Pending::Other);
+        Ok(())
     }
 
     pub fn scroll(&mut self, conn: &dyn cdp::Send, how: Scroll) -> io::Result<()> {
@@ -418,6 +453,7 @@ impl Page {
             conn.send(None, "Target.closeTarget", json!({ "targetId": t }))?;
         }
         self.session = None;
+        self.window = None;
         Ok(())
     }
 }
@@ -581,6 +617,7 @@ mod tests {
             [
                 "Target.createTarget",
                 "Target.attachToTarget",
+                "Browser.getWindowForTarget",
                 "Page.enable",
                 "Runtime.enable",
                 "Emulation.setScrollbarsHidden",
@@ -592,6 +629,7 @@ mod tests {
         );
         assert_eq!(rec.last("Target.createTarget").1["newWindow"], true, "a window of its own, not a tab");
         assert_eq!(rec.last("Target.attachToTarget").1, json!({ "targetId": "T1", "flatten": true }));
+        assert_eq!(rec.last("Browser.getWindowForTarget"), (None, json!({ "targetId": "T1" })), "a browser command");
         let (s, nav) = rec.last("Page.navigate");
         assert_eq!((s.as_deref(), nav), (Some("S1"), json!({ "url": "http://x.test/" })));
         assert_eq!(rec.last("Page.startScreencast").1["maxWidth"], 800);
@@ -767,6 +805,42 @@ mod tests {
         assert_eq!(rec.methods().last().unwrap(), "Page.startScreencast");
         p.resize(&rec, (400, 300)).unwrap();
         assert_eq!(rec.last("Page.startScreencast").1["maxWidth"], 400, "the frames follow the size");
+    }
+
+    #[test]
+    fn a_hidden_page_s_window_is_minimised_and_restored_before_frames_start() {
+        let rec = Rec::default();
+        let mut p = attached(&rec);
+        // The window's id (asked for third, after the attach).
+        assert!(p.reply(&rec, 3, Ok(json!({ "windowId": 7, "bounds": {} }))).unwrap().is_empty());
+        let sent = rec.len() as usize;
+        p.set_shown(&rec, false).unwrap();
+        assert_eq!(rec.methods()[sent..], ["Page.stopScreencast", "Browser.setWindowBounds"]);
+        let bounds = json!({ "windowId": 7, "bounds": { "windowState": "minimized" } });
+        assert_eq!(rec.last("Browser.setWindowBounds"), (None, bounds));
+        let sent = rec.len() as usize;
+        p.set_shown(&rec, true).unwrap();
+        assert_eq!(rec.methods()[sent..], ["Browser.setWindowBounds", "Page.startScreencast"], "restored first");
+        assert_eq!(rec.last("Browser.setWindowBounds").1["bounds"]["windowState"], "normal");
+        // A failed one is reported.
+        let id = rec.len() - 1;
+        assert_eq!(p.reply(&rec, id, Err("no window".into())).unwrap(), [Out::Failed("no window".into())]);
+    }
+
+    #[test]
+    fn a_page_hidden_before_its_window_is_known_is_minimised_when_it_is() {
+        let rec = Rec::default();
+        let mut p = attached(&rec);
+        p.set_shown(&rec, false).unwrap();
+        assert!(!rec.methods().contains(&"Browser.setWindowBounds".to_owned()), "no window yet");
+        p.reply(&rec, 3, Ok(json!({ "windowId": 7, "bounds": {} }))).unwrap();
+        let bounds = json!({ "windowId": 7, "bounds": { "windowState": "minimized" } });
+        assert_eq!(rec.last("Browser.setWindowBounds"), (None, bounds));
+        // Shown when it comes: left as it is.
+        let rec = Rec::default();
+        let mut p = attached(&rec);
+        p.reply(&rec, 3, Ok(json!({ "windowId": 7, "bounds": {} }))).unwrap();
+        assert!(!rec.methods().contains(&"Browser.setWindowBounds".to_owned()));
     }
 
     #[test]

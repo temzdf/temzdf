@@ -68,7 +68,9 @@ is in `todo.md` ("Deferred").
   messages told apart by `sessionId`, each in a window of its own
   (`Target.createTarget` with `newWindow`, 2026-12-03): as tabs of one
   window, Chromium stopped the ones not in front, and a second page
-  opened stopped the first one's frames even when it was shown again. A temporary profile
+  opened stopped the first one's frames even when it was shown again. A
+  window per page is also what lets a hidden page be minimised on its own
+  (below). A temporary profile
   (`--user-data-dir` in a new 0700 directory, removed at the end) keeps
   the user's own profile out; the sandbox stays on.
 - **The GPU** **(user, 2026-12-03)**: Chromium is started with
@@ -102,8 +104,16 @@ is in `todo.md` ("Deferred").
   error.
 - A page is a buffer of the kind `webview` **(user)**: replaced or closed,
   its pane's page stays hidden (`:b` shows it again) with its screencast
-  stopped (the page itself goes on running and drawing: about the same
-  CPU as shown, 2026-12-03, `todo.md`); deleting the buffer closes the target. Shown in two panes, both
+  stopped and its window minimised (`Browser.setWindowBounds`, the window
+  from `Browser.getWindowForTarget`; restored before the screencast
+  starts again): the page sees itself hidden (`document.visibilityState`)
+  and its animations stop. With only the screencast stopped it still saw
+  itself visible and went on drawing, `requestAnimationFrame` at about 60
+  a second: github.com took 89-91% CPU so against 62% shown; minimised,
+  1% (Chromium 158 on the GPU, 2026-12-03). Freezing it
+  (`Page.setWebLifecycleState` `frozen`, 2%) is not used: made `active`
+  again with the screencast restarted, the page stayed hidden and sent no
+  frames. Deleting the buffer closes the target. Shown in two panes, both
   show its frames, sized for the pane focused last. Its name is its title
   (read from `document.title` after each load: headless Chromium's target
   info keeps the host as the title), else its URL.

@@ -321,6 +321,38 @@ fn a_pinch_in_chromium_magnifies_the_page_moves_inside_it_first_and_clicks_hit_w
     d.value_becomes("window.at", "120,85");
 }
 
+/// A page no pane shows is hidden to itself (its window minimised) and
+/// stops animating; shown again it is visible and its frames come again.
+#[test]
+fn a_hidden_page_sees_itself_hidden_and_stops_animating() {
+    let Some(exe) = chromium() else {
+        eprintln!("skipped: no Chromium-based browser found");
+        return;
+    };
+    let url = format!("{}second", serve());
+    let (tx, rx) = mpsc::channel();
+    let tx = std::sync::Mutex::new(tx);
+    let browser = Browser::launch(&exe, std::sync::Arc::new(move |m| drop(tx.lock().unwrap().send(m)))).unwrap();
+    let page = Page::open(&browser, &url, (400, 300), 1.0).unwrap();
+    let mut d =
+        Driver { browser, page, rx, frame: None, frames: 0, copied: None, pinched: None, replies: Default::default() };
+    d.until("frame", |d| d.frame.is_some());
+    d.value_becomes("document.visibilityState", "visible");
+    d.eval("window.n = 0; (function f() { window.n++; requestAnimationFrame(f); })()");
+
+    d.page.set_shown(&d.browser, false).unwrap();
+    d.value_becomes("document.visibilityState", "hidden");
+    let n = d.value("window.n");
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(d.value("window.n"), n, "no animation frames while hidden");
+
+    d.page.set_shown(&d.browser, true).unwrap();
+    d.value_becomes("document.visibilityState", "visible");
+    let before = d.frames;
+    d.eval("document.body.style.background = 'rgb(255, 0, 0)'");
+    d.until("a frame shown again", |d| d.frames > before && d.pixel(395, 295) == [255, 0, 0]);
+}
+
 /// Two pages of one browser both draw: a page opened after another must
 /// not stop it (as tabs of one window, the one not in front stopped).
 #[test]
