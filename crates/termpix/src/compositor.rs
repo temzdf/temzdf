@@ -584,7 +584,17 @@ impl Compositor {
             let prev = self.placed.remove(&key).expect("key from map");
             self.encoder.delete(out, Delete::Placement { id: prev.image, placement_id: key });
         }
+        // Images shown at once were uploaded here, and only upload_ahead
+        // takes ids off the queue: keep the ones still waiting, once each.
+        let mut queued = HashSet::new();
+        let images = &self.images;
+        self.not_uploaded.retain(|id| images.get(id).is_some_and(|i| !i.uploaded) && queued.insert(*id));
         Ok(())
+    }
+
+    #[cfg(test)]
+    fn queued_uploads(&self) -> usize {
+        self.not_uploaded.len()
     }
 
     fn present_composited(
@@ -984,6 +994,27 @@ mod tests {
         c.present(&[layer(a, 0, 0)], &mut frame).unwrap();
         let text = String::from_utf8_lossy(&frame);
         assert!(text.contains("a=p,") && !text.contains("a=t,"), "{text}");
+    }
+
+    #[test]
+    fn images_shown_at_once_leave_nothing_queued_to_upload_ahead() {
+        let mut c = Compositor::new(Backend::Layered, Medium::Direct { compress: false }, geometry());
+        let a = c.add_image(30, 30, test_image());
+        let ahead = c.add_image(30, 30, test_image());
+        let mut out = Vec::new();
+        for _ in 0..50 {
+            c.replace_image(a, 30, 30, test_image());
+            c.replace_image(a, 30, 30, test_image());
+            c.replace_image(ahead, 30, 30, test_image());
+            out.clear();
+            c.present(&[layer(a, 0, 0)], &mut out).unwrap();
+        }
+        assert_eq!(c.queued_uploads(), 1, "only the image not shown yet waits");
+        assert!(c.has_pending_uploads());
+        c.remove_image(ahead);
+        c.present(&[layer(a, 0, 0)], &mut out).unwrap();
+        assert_eq!(c.queued_uploads(), 0);
+        assert!(!c.has_pending_uploads());
     }
 
     #[test]
