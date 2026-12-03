@@ -103,13 +103,26 @@ impl Images {
         debug_assert_eq!(pixels.len(), width as usize * height as usize * 4);
         let image = Image { width, height, pixels };
         self.images.insert(key, image.clone());
+        self.forget_update(key);
         self.updates.push(ImageUpdate::Set(key, image));
     }
 
     pub fn remove(&mut self, key: ImageKey) {
         if self.images.remove(&key).is_some() {
+            self.forget_update(key);
             self.updates.push(ImageUpdate::Remove(key));
         }
+    }
+
+    /// Drop an earlier update of `key` not taken yet: only the latest of a
+    /// key matters, and a frontend that takes them late (every client
+    /// awaiting an acknowledgement) would otherwise get every frame of a
+    /// moving image, pixels and all. Keys are never reused, so a `Set`
+    /// never follows a `Remove` of its key.
+    fn forget_update(&mut self, key: ImageKey) {
+        self.updates.retain(|u| match u {
+            ImageUpdate::Set(k, _) | ImageUpdate::Remove(k) => *k != key,
+        });
     }
 
     pub fn get(&self, key: ImageKey) -> Option<&Image> {
@@ -506,11 +519,35 @@ mod tests {
         images.remove(b);
         images.replace(b, 1, 1, vec![0; 4]);
         let updates = images.take_updates();
-        assert_eq!(updates.len(), 4, "{updates:?}");
-        assert!(matches!(&updates[2], ImageUpdate::Set(k, img) if *k == a && img.width == 2));
-        assert_eq!(updates[3], ImageUpdate::Remove(b));
+        assert_eq!(updates.len(), 2, "{updates:?}");
+        assert!(matches!(&updates[0], ImageUpdate::Set(k, img) if *k == a && img.width == 2));
+        assert_eq!(updates[1], ImageUpdate::Remove(b));
         assert!(images.take_updates().is_empty());
         assert_eq!(images.len(), 1);
         assert_eq!(images.get(a).unwrap().pixels.len(), 8);
+    }
+
+    #[test]
+    fn untaken_updates_keep_only_the_latest_of_each_image() {
+        let mut images = Images::new();
+        let a = images.add(1, 1, vec![0; 4]);
+        let b = images.add(1, 1, vec![0; 4]);
+        for i in 0..100u8 {
+            images.replace(a, 1, 1, vec![i; 4]);
+        }
+        let c = images.add(1, 1, vec![9; 4]);
+        let updates = images.take_updates();
+        let keys: Vec<_> = updates
+            .iter()
+            .map(|u| match u {
+                ImageUpdate::Set(k, _) | ImageUpdate::Remove(k) => *k,
+            })
+            .collect();
+        assert_eq!(keys, [b, a, c], "the other images and the order stay");
+        assert!(matches!(&updates[1], ImageUpdate::Set(_, img) if img.pixels[0] == 99), "the latest pixels");
+
+        images.replace(b, 1, 1, vec![1; 4]);
+        images.remove(b);
+        assert_eq!(images.take_updates(), [ImageUpdate::Remove(b)], "a removal drops the replacement before it");
     }
 }
