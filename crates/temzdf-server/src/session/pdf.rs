@@ -188,12 +188,19 @@ impl Session {
     /// Listen for forward searches about documents another viewer had the
     /// socket of, once it is free (that viewer closed the file or ended):
     /// else `temzdf --forward` would find nobody and start a new session.
-    /// The server asks every few seconds.
+    /// A socket of this session's whose file went is made again, or given
+    /// up to another viewer that made one at its path meanwhile
+    /// (`forward::Server::keep`). The server asks every few seconds.
     pub fn serve_free_forward_sockets(&mut self) {
         let Some(hub) = self.forward_hub.clone().filter(|_| self.settings.serve_forward) else { return };
-        for (&id, d) in self.docs.iter_mut().filter(|(_, d)| d.forward.is_none()) {
-            let events = self.events.clone();
-            d.forward = forward::serve_if_free(&hub, &d.path, move |req| events(SessionEvent::Forward(id, req)));
+        for (&id, d) in self.docs.iter_mut() {
+            if d.forward.as_mut().is_some_and(|s| !s.keep()) {
+                d.forward = None;
+            }
+            if d.forward.is_none() {
+                let events = self.events.clone();
+                d.forward = forward::serve_if_free(&hub, &d.path, move |req| events(SessionEvent::Forward(id, req)));
+            }
         }
     }
 

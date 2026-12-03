@@ -23,6 +23,7 @@ use termpix_core::input::MouseEventKind;
 use crate::accept::{Handoff, Hub};
 use crate::action::PaneSpec;
 use crate::session::{EventSink, Outcome, Session, SessionEvent, Settings};
+use crate::socket_file::{RemoveOnDrop, listen};
 
 const FRAME: Duration = Duration::from_millis(16);
 /// How long a due frame may wait while events already queued are handled
@@ -946,8 +947,7 @@ fn rebind(name: &str, socket: &Path, lock: &mut std::fs::File) -> Result<(Listen
         }
     }
     let _ = std::fs::remove_file(socket);
-    let listener = Listener::bind(socket).with_context(|| format!("cannot listen on {}", socket.display()))?;
-    Ok((listener, RemoveOnDrop::new(socket)))
+    listen(socket).with_context(|| format!("cannot listen on {}", socket.display()))
 }
 
 /// Lock a session's lock file, waiting a moment if it is held: clients
@@ -991,36 +991,8 @@ fn claim_socket(name: &str, socket: &Path) -> Result<(std::fs::File, Listener, R
         bail!("a session {name:?} of another temzdf version is running (end it with that version)");
     }
     let _ = std::fs::remove_file(socket);
-    let listener = Listener::bind(socket).with_context(|| format!("cannot listen on {}", socket.display()))?;
-    let cleanup = RemoveOnDrop::new(socket);
+    let (listener, cleanup) = listen(socket).with_context(|| format!("cannot listen on {}", socket.display()))?;
     Ok((lock, listener, cleanup))
-}
-
-/// Removes the socket when the server ends, unless another one replaced it
-/// meanwhile (a server that lost its socket must not take the new one's).
-#[derive(Debug)]
-struct RemoveOnDrop {
-    path: PathBuf,
-    id: Option<proto::FileId>,
-}
-
-impl RemoveOnDrop {
-    fn new(path: &Path) -> Self {
-        Self { path: path.to_owned(), id: proto::file_id(path) }
-    }
-
-    /// The socket is still there, and the one this server bound.
-    fn still_ours(&self) -> bool {
-        self.id.is_some() && proto::file_id(&self.path) == self.id
-    }
-}
-
-impl Drop for RemoveOnDrop {
-    fn drop(&mut self) {
-        if self.id.is_some() && proto::file_id(&self.path) == self.id {
-            let _ = std::fs::remove_file(&self.path);
-        }
-    }
 }
 
 #[cfg(test)]

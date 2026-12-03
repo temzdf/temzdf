@@ -12,4 +12,5 @@ pub mod keymap;
 pub mod layout;
 mod paths;
 pub mod session;
+mod socket_file;
 pub mod watchdog;

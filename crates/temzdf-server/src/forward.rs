@@ -15,9 +15,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 pub use temzdf_pdfview::host::Forward;
-use temzdf_protocol::{Listener, Stream};
+use temzdf_protocol::Stream;
 
 use crate::accept::{Handoff, HubHandle, ListenerId};
+use crate::socket_file::{RemoveOnDrop, listen};
 
 /// Parse `LINE[:COLUMN]:FILE` (the file may itself contain colons, not
 /// a line break: the request is one line).
@@ -71,17 +72,42 @@ fn send_to(socket: &Path, req: &Forward) -> std::io::Result<bool> {
 }
 
 /// A forward-search socket the session's accept hub listens on; dropped,
-/// the hub closes it and its file is removed.
+/// the hub closes it and its file is removed (if it is still this one).
 pub struct Server {
     hub: HubHandle,
     id: ListenerId,
-    path: PathBuf,
+    file: RemoveOnDrop,
 }
 
 impl Drop for Server {
     fn drop(&mut self) {
         self.hub.remove(self.id);
-        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+impl Server {
+    /// The periodic check (`Session::serve_free_forward_sockets`): a
+    /// socket whose file went (a cleaner of the runtime directory) is made
+    /// again, so that `temzdf --forward` finds it; false when it cannot
+    /// be, or another viewer made one there meanwhile: the socket is the
+    /// other's, this one is to be dropped and wait until it is free, as
+    /// [`serve_if_free`] does.
+    pub fn keep(&mut self) -> bool {
+        if self.file.still_ours() {
+            return true;
+        }
+        let path = self.file.path().to_owned();
+        if path.symlink_metadata().is_ok() {
+            return false;
+        }
+        let made = path.parent().map_or(Ok(()), temzdf_protocol::private_dir).and_then(|()| listen(&path));
+        match made.and_then(|(listener, file)| self.hub.replace(self.id, listener).map(|()| file)) {
+            Ok(file) => {
+                self.file = file;
+                true
+            }
+            Err(_) => false,
+        }
     }
 }
 
@@ -133,11 +159,11 @@ fn serve_at(hub: &HubHandle, path: PathBuf, deliver: Deliver) -> std::io::Result
         return Err(std::io::Error::new(std::io::ErrorKind::AddrInUse, "another viewer has this file open"));
     }
     let _ = std::fs::remove_file(&path);
-    let listener = Listener::bind(&path)?;
+    let (listener, file) = listen(&path)?;
     // On the hub's worker thread, one request after another.
     let handle = Arc::new(move |stream: Stream| answer(&stream, &*deliver));
     let id = hub.add(listener, "a forward-search socket", Handoff::Worker(handle))?;
-    Ok(Server { hub: hub.clone(), id, path })
+    Ok(Server { hub: hub.clone(), id, file })
 }
 
 /// Read one request from `stream`, hand it to `deliver` and answer.
@@ -203,6 +229,8 @@ mod tests {
         Arc::new(move |r| tx.send(r).is_ok())
     }
 
+    const WAIT: Duration = Duration::from_secs(10);
+
     #[test]
     #[cfg_attr(miri, ignore = "Miri has no Unix sockets")]
     fn round_trip_through_the_socket() {
@@ -252,6 +280,77 @@ mod tests {
         assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), req);
         drop(server);
         drop(hub);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "Miri has no Unix sockets")]
+    fn closing_never_touches_the_socket_another_viewer_made_at_the_path() {
+        let dir = test_dir("theirs");
+        let socket = dir.join("temzdf").join("doc.sock");
+        let hub = Hub::start().unwrap();
+        let ours = serve_at(&hub.handle(), socket.clone(), Arc::new(|_| true)).unwrap();
+        // A cleaner removed our file; another viewer listens there now.
+        std::fs::remove_file(&socket).unwrap();
+        let theirs = temzdf_protocol::Listener::bind(&socket).unwrap();
+        theirs.set_nonblocking(true).unwrap();
+        drop(ours);
+        assert_eq!(hub.handle().listeners(), 0, "ours is closed");
+        assert!(socket.symlink_metadata().is_ok(), "their file stays");
+        assert!(
+            matches!(theirs.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock),
+            "nobody connected to them"
+        );
+        drop(hub);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "Miri has no Unix sockets")]
+    fn a_socket_whose_file_went_is_made_again() {
+        let dir = test_dir("remade");
+        let socket = dir.join("temzdf").join("doc.sock");
+        let hub = Hub::start().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut server = serve_at(&hub.handle(), socket.clone(), into(tx)).unwrap();
+        assert!(server.keep(), "still ours");
+        let req = Forward { file: "main.tex".into(), line: 3, column: 0 };
+        for _ in 0..2 {
+            // A cleaner of the runtime directory removed it (the
+            // directory too).
+            std::fs::remove_dir_all(socket.parent().unwrap()).unwrap();
+            assert!(!send_to(&socket, &req).unwrap(), "unreachable");
+            assert!(server.keep(), "made again");
+            assert_eq!(hub.handle().listeners(), 1, "in place of the old one");
+            assert!(send_to(&socket, &req).unwrap());
+            assert_eq!(rx.recv_timeout(WAIT).unwrap(), req);
+        }
+        drop(server);
+        assert!(socket.symlink_metadata().is_err(), "the file made again is ours: removed");
+        drop(hub);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "Miri has no Unix sockets")]
+    fn a_socket_another_viewer_took_meanwhile_is_given_up() {
+        let dir = test_dir("given-up");
+        let socket = dir.join("temzdf").join("doc.sock");
+        let hub = Hub::start().unwrap();
+        let mut ours = serve_at(&hub.handle(), socket.clone(), Arc::new(|_| true)).unwrap();
+        std::fs::remove_file(&socket).unwrap();
+        // Another session saw the path free and took it.
+        let other = Hub::start().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let theirs = serve_if_free_at(&other.handle(), socket.clone(), into(tx)).expect("free");
+        assert!(!ours.keep(), "given up");
+        drop(ours);
+        assert_eq!(hub.handle().listeners(), 0);
+        let req = Forward { file: "main.tex".into(), line: 5, column: 0 };
+        assert!(send_to(&socket, &req).unwrap());
+        assert_eq!(rx.recv_timeout(WAIT).unwrap(), req, "requests reach the other");
+        drop(theirs);
+        drop((hub, other));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
