@@ -83,9 +83,22 @@ pub fn run(name: &str, first: &PaneSpec, log: Option<PathBuf>, settings: Setting
         bail!("invalid session name {name:?}");
     }
     let socket = proto::socket_path(name)?;
-    let (mut lock, listener, mut cleanup) = claim_socket(name, &socket)?;
+    let (lock, listener, cleanup) = claim_socket(name, &socket)?;
     eprintln!("temzdf server: session {name} on {} (pid {})", socket.display(), std::process::id());
+    serve(name, &socket, (lock, listener, cleanup), first, log, settings)
+}
 
+/// The session `name` on its claimed socket (`claim_socket`'s lock,
+/// listener and cleanup), until it ends.
+fn serve(
+    name: &str,
+    socket: &Path,
+    claimed: (std::fs::File, Listener, RemoveOnDrop),
+    first: &PaneSpec,
+    log: Option<PathBuf>,
+    settings: Settings,
+) -> Result<()> {
+    let (mut lock, listener, mut cleanup) = claimed;
     let (tx, rx) = mpsc::channel::<Event>();
     let events: EventSink = channel_sink(tx.clone(), Event::Session);
     accept(listener, tx.clone())?;
@@ -130,7 +143,7 @@ pub fn run(name: &str, first: &PaneSpec, log: Option<PathBuf>, settings: Setting
             socket_checked = Instant::now();
             session.serve_free_forward_sockets();
             let attached = clients.values().filter(|c| c.attached).count();
-            let answered = || Stream::connect(&socket).is_ok();
+            let answered = || Stream::connect(socket).is_ok();
             match socket_check(cleanup.still_ours(), attached, answered) {
                 SocketCheck::Fine => {}
                 SocketCheck::End => {
@@ -143,8 +156,12 @@ pub fn run(name: &str, first: &PaneSpec, log: Option<PathBuf>, settings: Setting
                 SocketCheck::Rebind => match rebind(name, &mut lock) {
                     Ok((listener, c)) => {
                         cleanup = c;
-                        accept(listener, tx.clone())?;
-                        eprintln!("temzdf server: the socket was gone; listening again on {}", socket.display());
+                        match accept(listener, tx.clone()) {
+                            Ok(()) => {
+                                eprintln!("temzdf server: the socket was gone; listening again on {}", socket.display())
+                            }
+                            Err(e) => eprintln!("temzdf server: the socket was gone; cannot listen again: {e:#}"),
+                        }
                     }
                     Err(e) => eprintln!("temzdf server: the socket is gone and cannot be made again: {e:#}"),
                 },
@@ -259,25 +276,7 @@ pub fn run(name: &str, first: &PaneSpec, log: Option<PathBuf>, settings: Setting
             Some(Event::Connected(stream)) => {
                 let id = next_client;
                 next_client += 1;
-                start_reader(id, &stream, tx.clone())?;
-                let (ctx, crx) = mpsc::channel::<ServerMsg>();
-                let shared_memory = Arc::new(AtomicBool::new(false));
-                start_writer(stream, crx, shared_memory.clone())?;
-                clients.insert(
-                    id,
-                    Client {
-                        tx: ctx,
-                        attached: false,
-                        pending: HashMap::new(),
-                        awaiting: None,
-                        shared_memory,
-                        shown: 0,
-                        geometry: None,
-                        hints: None,
-                        focused: None,
-                        inside: None,
-                    },
-                );
+                connected(&mut clients, id, stream, &tx, set_up);
             }
             Some(Event::Gone(id)) => {
                 clients.remove(&id);
@@ -742,6 +741,56 @@ fn detach(clients: &mut HashMap<ClientId, Client>, id: ClientId) -> Outcome {
     Outcome::Redraw
 }
 
+/// Take connection `stream` as client `id`, set up by `set_up` (its
+/// reader and writer threads). One that cannot be set up (no threads or
+/// descriptors to spare) is dropped, logged: the session and the other
+/// clients carry on. Returns whether it was taken.
+fn connected(
+    clients: &mut HashMap<ClientId, Client>,
+    id: ClientId,
+    stream: Stream,
+    tx: &Sender<Event>,
+    set_up: impl FnOnce(ClientId, &Stream, Sender<Event>) -> Result<Client>,
+) -> bool {
+    match set_up(id, &stream, tx.clone()) {
+        Ok(client) => {
+            clients.insert(id, client);
+            true
+        }
+        Err(e) => {
+            eprintln!("temzdf server: cannot take a connection: {e:#}");
+            // Closed for every handle on it: a reader thread already
+            // started holds one, and must not go on reading requests for a
+            // client that is not there. It ends and sends Gone for `id`,
+            // which is not in `clients`: nothing to do.
+            let _ = stream.shutdown(std::net::Shutdown::Both);
+            false
+        }
+    }
+}
+
+/// A new connection's threads: the reader sends its messages into the
+/// event loop, the writer sends what the returned client's `tx` gets.
+fn set_up(id: ClientId, stream: &Stream, tx: Sender<Event>) -> Result<Client> {
+    let out = stream.try_clone().context("cannot clone the socket")?;
+    start_reader(id, stream, tx)?;
+    let (ctx, crx) = mpsc::channel::<ServerMsg>();
+    let shared_memory = Arc::new(AtomicBool::new(false));
+    start_writer(out, crx, shared_memory.clone())?;
+    Ok(Client {
+        tx: ctx,
+        attached: false,
+        pending: HashMap::new(),
+        awaiting: None,
+        shared_memory,
+        shown: 0,
+        geometry: None,
+        hints: None,
+        focused: None,
+        inside: None,
+    })
+}
+
 fn start_reader(id: ClientId, stream: &Stream, tx: Sender<Event>) -> Result<()> {
     // A connection that says nothing goes after a while (each holds a
     // thread); once it spoke, it may stay quiet as long as it likes.
@@ -1002,6 +1051,77 @@ mod tests {
         let _theirs = Listener::bind(&socket).unwrap();
         drop((lock, listener, cleanup));
         assert!(socket.symlink_metadata().is_ok(), "the new socket stays");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A client not attached, its messages going nowhere.
+    fn idle_client() -> Client {
+        Client {
+            tx: mpsc::channel().0,
+            attached: false,
+            pending: HashMap::new(),
+            awaiting: None,
+            shared_memory: Default::default(),
+            shown: 0,
+            geometry: None,
+            hints: None,
+            focused: None,
+            inside: None,
+        }
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "Miri has no Unix sockets")]
+    fn a_connection_that_cannot_be_set_up_is_dropped_and_the_session_carries_on() {
+        use std::io::Read;
+        let (tx, _rx) = mpsc::channel();
+        let mut clients = HashMap::from([(1, idle_client())]);
+        let (ours, peer) = Stream::pair().unwrap();
+        // Out of threads after the reader started: it holds a handle on
+        // the socket.
+        let mut reader = None;
+        let taken = connected(&mut clients, 2, ours, &tx, |_, s, _| {
+            reader = Some(s.try_clone()?);
+            bail!("no thread to spare")
+        });
+        assert!(!taken);
+        assert_eq!(clients.keys().copied().collect::<Vec<_>>(), [1], "the others stay");
+        // Closed for that handle too: the client hears so at once.
+        peer.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        assert_eq!((&peer).read(&mut [0; 1]).unwrap(), 0);
+        drop(reader);
+        // One that can be set up is taken.
+        let (ours, _peer) = Stream::pair().unwrap();
+        assert!(connected(&mut clients, 3, ours, &tx, set_up));
+        assert!(clients.contains_key(&3));
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "Miri has no Unix sockets")]
+    fn a_session_outlives_connections_that_come_and_go() {
+        let dir = std::env::temp_dir().join(format!("temzdf-churn-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("t.txt");
+        std::fs::write(&file, "x\n").unwrap();
+        let socket = dir.join("c.sock");
+        let claimed = claim_socket("c", &socket).unwrap();
+        let server = {
+            let socket = socket.clone();
+            let settings = Settings { serve_forward: false, script: None };
+            std::thread::spawn(move || serve("c", &socket, claimed, &PaneSpec::File(file), None, settings))
+        };
+        // Connections closed at once, before saying anything (as from a
+        // probe that gave up, or a peer gone before the server set it up).
+        for _ in 0..100 {
+            drop(Stream::connect(&socket).unwrap());
+        }
+        let info = probe(&socket).expect("the session still answers");
+        assert_eq!(info.name, "c");
+        let mut s = Stream::connect(&socket).unwrap();
+        proto::send(&mut s, &ClientMsg::Kill).unwrap();
+        assert!(matches!(proto::recv::<ServerMsg>(&mut s), Ok(Some(ServerMsg::Done(Ok(()))))));
+        server.join().unwrap().unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
