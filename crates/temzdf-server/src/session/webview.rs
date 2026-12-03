@@ -224,7 +224,7 @@ impl Session {
         let size = self.webview_pixels(pane).unwrap_or((800, 600));
         // A browser that went is started again.
         if self.webviews.values().all(|e| e.gone.is_some()) {
-            self.browser = None;
+            self.drop_browser();
         }
         let page = Page::open(self.browser(exe)?, url, size, 1.0).map_err(|e| e.to_string())?;
         let buf = self.alloc_id();
@@ -267,18 +267,27 @@ impl Session {
         }
     }
 
-    /// A page's buffer goes: its target closes, and the browser with the
-    /// last page.
+    /// End the browser, and forget what it was to answer.
+    fn drop_browser(&mut self) {
+        self.browser = None;
+        self.webviews_closing.clear();
+    }
+
+    /// A page's buffer goes: its target closes (once made, if the browser
+    /// has not said yet), and the browser with the last page.
     pub(super) fn webview_remove(&mut self, buf: BufferId) {
         let Some(mut e) = self.webviews.remove(&buf) else { return };
         if let Some(b) = self.browser.as_ref() {
             let _ = e.page.close(b);
         }
+        if let Some(id) = e.page.creating() {
+            self.webviews_closing.insert(id);
+        }
         if let Some((key, _, _)) = e.image {
             self.images.remove(key);
         }
         if self.webviews.is_empty() {
-            self.browser = None;
+            self.drop_browser();
         }
     }
 
@@ -293,6 +302,13 @@ impl Session {
         match m {
             Incoming::Reply { id, result } => {
                 let Some(buf) = self.webviews.iter().find(|(_, e)| e.page.owns(id)).map(|(b, _)| *b) else {
+                    // A page closed before the browser made it: made now.
+                    if self.webviews_closing.remove(&id)
+                        && let Some(b) = self.browser.as_ref()
+                        && let Err(err) = temzdf_webview::page::close_created(b, result)
+                    {
+                        eprintln!("temzdf: webview: {err}");
+                    }
                     return Outcome::None;
                 };
                 let (Some(e), Some(b)) = (self.webviews.get_mut(&buf), self.browser.as_ref()) else {
@@ -700,6 +716,51 @@ pub(super) mod tests {
         s.mouse(&MouseEvent { kind, x, y, unit, modifiers: Modifiers::NONE }, Instant::now());
         assert_eq!(page_layer(&mut s).unwrap().src, Rect::new(0, 0, w, h));
         assert_eq!(sent.of("Input.dispatchMouseEvent").len(), 1, "the wheel is the page's");
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "Miri cannot spawn processes (fixtures, programs)")]
+    #[cfg_attr(not(unix), ignore = "the fixtures need TeX (none on Windows yet)")]
+    fn a_page_closed_before_the_browser_made_it_is_closed_once_made_and_nothing_else() {
+        let (mut s, _rx) = super::super::tests::session();
+        let pane = s.focus();
+        // Another page keeps the browser running.
+        let (_, sent) = s.fake_webview(pane);
+        let open = |s: &mut Session| {
+            let page = Page::open(&*sent, "http://y.test/", (800, 600), 1.0).unwrap();
+            let id = sent.0.lock().unwrap().len() as u64;
+            let buf = s.alloc_id();
+            s.webviews.insert(buf, WebviewEntry::new(page, pane));
+            s.buffer_created(buf);
+            (buf, id)
+        };
+        let delete = |s: &mut Session, buf: BufferId| {
+            s.run_command("delete-buffer", &[ScriptValue::Num(f64::from(buf))], Instant::now()).unwrap();
+        };
+        let (buf, create) = open(&mut s);
+        delete(&mut s, buf);
+        let before = sent.0.lock().unwrap().len();
+        s.webview_incoming(Incoming::Reply { id: create, result: Ok(json!({ "targetId": "T2" })) });
+        let methods: Vec<(String, Value)> =
+            sent.0.lock().unwrap()[before..].iter().map(|(_, m, p)| (m.clone(), p.clone())).collect();
+        assert_eq!(methods, [("Target.closeTarget".to_owned(), json!({ "targetId": "T2" }))]);
+        // Once: a reply taken is not answered again.
+        s.webview_incoming(Incoming::Reply { id: create, result: Ok(json!({ "targetId": "T2" })) });
+        assert_eq!(sent.0.lock().unwrap().len(), before + 1);
+        // A failed one made nothing to close.
+        let (buf, create) = open(&mut s);
+        delete(&mut s, buf);
+        let before = sent.0.lock().unwrap().len();
+        s.webview_incoming(Incoming::Reply { id: create, result: Err("no".into()) });
+        assert_eq!(sent.0.lock().unwrap().len(), before);
+        // Dropped with the browser.
+        let (buf, _) = open(&mut s);
+        delete(&mut s, buf);
+        assert_eq!(s.webviews_closing.len(), 1);
+        // (Its pane is the session's last: the buffer goes without it.)
+        let last = s.webviews.keys().copied().next().unwrap();
+        s.webview_remove(last);
+        assert!(s.browser.is_none() && s.webviews_closing.is_empty());
     }
 
     #[test]

@@ -447,7 +447,14 @@ impl Page {
         }
     }
 
-    /// Close its target.
+    /// The id of its `Target.createTarget` while the reply has not come:
+    /// closed meanwhile, it has no target to close yet, and the one the
+    /// browser then makes is closed by [`close_created`].
+    pub fn creating(&self) -> Option<u64> {
+        self.pending.iter().find(|(_, p)| matches!(p, Pending::Create)).map(|(id, _)| *id)
+    }
+
+    /// Close its target (see [`Page::creating`] for one not made yet).
     pub fn close(&mut self, conn: &dyn cdp::Send) -> io::Result<()> {
         if let Some(t) = self.target.take() {
             conn.send(None, "Target.closeTarget", json!({ "targetId": t }))?;
@@ -456,6 +463,16 @@ impl Page {
         self.window = None;
         Ok(())
     }
+}
+
+/// The reply to the `Target.createTarget` of a page closed before it came
+/// ([`Page::creating`]): the target made is closed, and nothing else is
+/// done (no attach, no window, no navigation); a failed one made none.
+pub fn close_created(conn: &dyn cdp::Send, result: Result<Value, String>) -> io::Result<()> {
+    let Ok(r) = result else { return Ok(()) };
+    let Some(target) = r.get("targetId").and_then(Value::as_str) else { return Ok(()) };
+    conn.send(None, "Target.closeTarget", json!({ "targetId": target }))?;
+    Ok(())
 }
 
 /// A zoom factor, 1 when it is not one.

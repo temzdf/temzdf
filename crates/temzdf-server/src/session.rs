@@ -350,6 +350,10 @@ pub struct Session {
     /// (started by the first, ended with the last).
     webviews: HashMap<BufferId, webview::WebviewEntry>,
     browser: Option<webview::Engine>,
+    /// Pages closed before the browser made them: their
+    /// `Target.createTarget`'s id, the target closed once the reply comes
+    /// (dropped with the browser).
+    webviews_closing: HashSet<u64>,
     /// Where swap files go (o.swapfile; tests set their own).
     swap_dir: Option<PathBuf>,
     /// The scripts' storage (`storage.*`).
@@ -462,6 +466,7 @@ impl Session {
             md_pool: None,
             webviews: HashMap::new(),
             browser: None,
+            webviews_closing: HashSet::new(),
             // (Unit tests set theirs: none in the user's state directory.)
             swap_dir: if cfg!(test) { None } else { swap::swap_dir() },
             // (Unit tests set theirs too.)
