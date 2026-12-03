@@ -131,7 +131,8 @@ fn run(link: Box<dyn Link>, limit: Duration, log: Box<dyn Fn(&str)>) -> Result<(
         unattended,
         interrupts_read: Cell::new(0),
         interrupts_used: Cell::new(0),
-        funcs: RefCell::new(Vec::new()),
+        funcs: RefCell::new(BTreeMap::new()),
+        next_func: Cell::new(0),
         timers: RefCell::new(BTreeMap::new()),
         tokens: RefCell::new(Vec::new()),
         open_atomic: RefCell::new(Vec::new()),
@@ -289,7 +290,10 @@ struct State {
     /// wait must not count again when its flag is found.
     interrupts_read: Cell<u64>,
     interrupts_used: Cell<u64>,
-    funcs: RefCell<Vec<Persistent<Function<'static>>>>,
+    /// The functions the session may call, by id; one let go
+    /// (`host.unregister`) is gone, and its id never comes again.
+    funcs: RefCell<BTreeMap<FuncId, Persistent<Function<'static>>>>,
+    next_func: Cell<FuncId>,
     timers: RefCell<BTreeMap<(Instant, u64), Persistent<Function<'static>>>>,
     /// The synchronous calls running, innermost last.
     tokens: RefCell<Vec<Token>>,
@@ -462,11 +466,23 @@ fn install<'js>(ctx: &Ctx<'js>, st: &Rc<State>) -> rquickjs::Result<()> {
     host.set(
         "register",
         Function::new(ctx.clone(), move |ctx: Ctx<'js>, f: Function<'js>| {
-            let mut funcs = s.funcs.borrow_mut();
-            funcs.push(Persistent::save(&ctx, f));
-            (funcs.len() - 1) as FuncId
+            let id = s.next_func.get();
+            s.next_func.set(id + 1);
+            s.funcs.borrow_mut().insert(id, Persistent::save(&ctx, f));
+            id
         })?,
     )?;
+    let s = st.clone();
+    host.set(
+        "unregister",
+        Function::new(ctx.clone(), move |id: FuncId| {
+            // Dropped once the map is free again.
+            let gone = s.funcs.borrow_mut().remove(&id);
+            drop(gone);
+        })?,
+    )?;
+    let s = st.clone();
+    host.set("liveFunctions", Function::new(ctx.clone(), move || s.funcs.borrow().len() as f64)?)?;
     let s = st.clone();
     host.set(
         "taskStart",
@@ -1067,11 +1083,23 @@ fn run_call(ctx: &Ctx<'_>, st: &Rc<State>, id: u64, func: FuncId, args: Vec<Scri
     st.unattended.clone().paused(|| run_call_now(ctx, st, id, func, args));
 }
 
-fn run_call_now(ctx: &Ctx<'_>, st: &Rc<State>, id: u64, func: FuncId, args: Vec<ScriptValue>) {
-    let f = st.funcs.borrow().get(func as usize).cloned();
-    let result = as_call(st, id, || match f {
+/// A registered function, `Ok(None)` when it was let go: the session may
+/// still call it (an event queued before its hook went off), and then it
+/// does nothing.
+fn func_of(st: &State, func: FuncId) -> Result<Option<Persistent<Function<'static>>>, ScriptError> {
+    match st.funcs.borrow().get(&func) {
+        Some(f) => Ok(Some(f.clone())),
+        None if func < st.next_func.get() => Ok(None),
         None => Err(ScriptError::new(format!("no function {func}"))),
-        Some(f) => f
+    }
+}
+
+fn run_call_now(ctx: &Ctx<'_>, st: &Rc<State>, id: u64, func: FuncId, args: Vec<ScriptValue>) {
+    let f = func_of(st, func);
+    let result = as_call(st, id, || match f {
+        Err(e) => Err(e),
+        Ok(None) => Ok(ScriptValue::Null),
+        Ok(Some(f)) => f
             .restore(ctx)
             .and_then(|f| f.call::<_, Option<String>>((args_json(&args),)))
             .map(|r| {
@@ -1094,13 +1122,11 @@ fn run_eval_now(ctx: &Ctx<'_>, st: &Rc<State>, id: u64, funcs: &[FuncId], args: 
     let results = as_call(st, id, || {
         funcs
             .iter()
-            .map(|&func| {
-                let f = st.funcs.borrow().get(func as usize).cloned();
-                match f {
-                    None => Err(ScriptError::new(format!("no function {func}"))),
-                    Some(f) => {
-                        f.restore(ctx).and_then(|f| f.call::<_, bool>((args.clone(),))).map_err(|e| error_of(ctx, e))
-                    }
+            .map(|&func| match func_of(st, func) {
+                Err(e) => Err(e),
+                Ok(None) => Ok(false),
+                Ok(Some(f)) => {
+                    f.restore(ctx).and_then(|f| f.call::<_, bool>((args.clone(),))).map_err(|e| error_of(ctx, e))
                 }
             })
             .collect()

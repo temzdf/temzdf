@@ -29,6 +29,11 @@ type Host = {
   request(token: string, op: string, payload: string): string;
   /** A function the session may call later, by the number returned. */
   register(fn: (argsJson: string) => unknown): number;
+  /** Let a registered function go: the session calling it later gets
+   * nothing done (null; false for a condition). Its id is not reused. */
+  unregister(id: number): void;
+  /** How many registered functions are not let go yet (for tests). */
+  liveFunctions(): number;
   /** A dispatched task starts: its number. */
   taskStart(): number;
   /** It ended: `error` is "null" or the error (JSON). */
@@ -223,10 +228,20 @@ g.__temzdfLoad = (envJson: string) => {
   commands(current, globalAction as unknown as Record<string, unknown>);
 };
 
-// Functions by the id they were registered under, for keymap.get.
+// Functions by the id they were registered under, for keymap.get, and
+// the ids by function (`funcId`), apart for conditions.
 // biome-ignore lint/suspicious/noExplicitAny: any function scripts register.
 type Fn = (...args: any[]) => unknown;
-const registered: ({ fn: Fn; condition: boolean } | undefined)[] = [];
+const registered = new Map<number, { fn: Fn; condition: boolean }>();
+const idsOf = { plain: new Map<Fn, number>(), condition: new Map<Fn, number>() };
+const idsFor = (condition: boolean) => (condition ? idsOf.condition : idsOf.plain);
+// How many functions are registered, here and in the host (for tests:
+// what is let go stays gone).
+g.__temzdfLiveFunctions = () => ({
+  registered: registered.size,
+  ids: idsOf.plain.size + idsOf.condition.size,
+  host: host.liveFunctions(),
+});
 
 // A Promise, or what awaits as one.
 // biome-ignore lint/suspicious/noThenProperty: the schema of a thenable, not one.
@@ -251,15 +266,25 @@ function register(fn: unknown, what: string, condition = false): number {
     // A hook's answer (`{ cancel: true, reason }`) goes back as JSON.
     return condition ? !!r : r === undefined ? undefined : JSON.stringify(r);
   });
-  registered[id] = { fn: f, condition };
+  registered.set(id, { fn: f, condition });
+  idsFor(condition).set(f, id);
   return id;
 }
 
+// Let a function go once the session will not call it any more (it may
+// still: then nothing runs).
+function unregister(id: number): void {
+  const r = registered.get(id);
+  if (r === undefined) return;
+  registered.delete(id);
+  const ids = idsFor(r.condition);
+  if (ids.get(r.fn) === id) ids.delete(r.fn);
+  host.unregister(id);
+}
+
 // A function keymap.get gave back: its id again, not a new one.
-const funcId = (f: unknown, what: string, condition: boolean): number => {
-  const id = registered.findIndex((r) => r !== undefined && r.fn === f && r.condition === condition);
-  return id >= 0 ? id : register(f, what, condition);
-};
+const funcId = (f: unknown, what: string, condition: boolean): number =>
+  idsFor(condition).get(f as Fn) ?? register(f, what, condition);
 
 function atomicWith<T>(token: Token, fn: () => T): T {
   check("atomic", func(), fn);
@@ -418,7 +443,7 @@ const temzdf: Temzdf = {
       const { lhs, ...rest } = parse("keymap.get", getFilter, filter, "filter");
       const answer = request(current(), "getMappings", { ...rest, keys: lhs });
       check("keymap.get", mappingAnswers, answer, "answer");
-      const back = (v: unknown) => (funcRef(v) ? registered[v.func]?.fn : v) as Rhs;
+      const back = (v: unknown) => (funcRef(v) ? registered.get(v.func)?.fn : v) as Rhs;
       return answer.map((m) => ({
         ...m,
         rhs: back(m.rhs),
@@ -478,6 +503,7 @@ const temzdf: Temzdf = {
       if (removed) return;
       request(current(), "off", { event, func: id });
       removed = true;
+      unregister(id);
     };
     const hook = (...args: unknown[]) => {
       if (gone) {
@@ -507,8 +533,30 @@ const temzdf: Temzdf = {
   },
   // Run `fn` at the safe point (after the invocation and its hooks), in
   // the order scheduled: what a hook does to change anything.
+  // A function registered already (one keymap.get gave back) runs as it
+  // is; another is registered for this once and let go when it ran.
   schedule(fn) {
-    request(current(), "schedule", { func: funcId(fn, "schedule", false) });
+    check("schedule", func(), fn);
+    const known = idsOf.plain.get(fn as Fn);
+    if (known !== undefined) {
+      request(current(), "schedule", { func: known });
+      return;
+    }
+    let id = -1;
+    const once = (...args: unknown[]) => {
+      try {
+        return (fn as Fn)(...args);
+      } finally {
+        unregister(id);
+      }
+    };
+    id = register(once, "schedule");
+    try {
+      request(current(), "schedule", { func: id });
+    } catch (e) {
+      unregister(id);
+      throw e;
+    }
   },
   // Start an asynchronous task without waiting for it. It issues commands
   // through its `ctx`.

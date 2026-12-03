@@ -1493,3 +1493,115 @@ dispatch(async (ctx) => {
         ]
     );
 }
+
+/// The functions registered here and in the host, as the configuration's
+/// mapping `l` reports them (`registered ids host`).
+fn live_functions(s: &mut Session, l: u32, id: u64) -> String {
+    let mut log = Vec::new();
+    s.send(ToHost::Call { id, func: user(l), args: vec![], nested: false });
+    assert!(matches!(s.serve(&mut log), FromHost::Done { result: Ok(ScriptValue::Null), .. }), "{log:?}");
+    let [line] = &log[..] else { panic!("{log:?}") };
+    line.strip_prefix(&format!("call{id} message(")).and_then(|l| l.strip_suffix(')')).expect("the count").to_owned()
+}
+
+const LIVE_FUNCTIONS: &str = r#"
+const live = () => {
+  const n = (globalThis as any).__temzdfLiveFunctions();
+  return `${n.registered} ${n.ids} ${n.host}`;
+};
+keymap.add("normal", "l", () => action.message(live()));
+"#;
+
+#[test]
+fn a_hook_taken_off_lets_its_function_go() {
+    let config = format!(
+        r#"import {{ action, keymap, on }} from "temzdf";
+{LIVE_FUNCTIONS}
+let stop = () => {{}};
+keymap.add("normal", "a", () => {{ stop = on("PaneOpened", () => action.message("hook")); }});
+keymap.add("normal", "b", () => stop());
+"#
+    );
+    let mut s = Session::start(&[("config.ts", &config)]);
+    s.load("config.ts");
+    ready_ok(s.serve(&mut Vec::new()));
+    let before = live_functions(&mut s, 0, 1);
+    let mut log = Vec::new();
+    s.send(ToHost::Call { id: 2, func: user(1), args: vec![], nested: false });
+    assert!(matches!(s.serve(&mut log), FromHost::Done { id: 2, result: Ok(ScriptValue::Null) }));
+    assert_eq!(log, ["call2 on PaneOpened f3 nested=false"]);
+    assert_ne!(live_functions(&mut s, 0, 3), before, "the hook is registered");
+    log.clear();
+    s.send(ToHost::Call { id: 4, func: user(2), args: vec![], nested: false });
+    assert!(matches!(s.serve(&mut log), FromHost::Done { id: 4, result: Ok(ScriptValue::Null) }));
+    assert_eq!(log, [format!("call4 Off {{ event: \"PaneOpened\", func: {} }}", user(3))]);
+    assert_eq!(live_functions(&mut s, 0, 5), before, "the hook's function is let go");
+    // An event queued before it went off: nothing runs, and no error.
+    log.clear();
+    s.send(ToHost::Call { id: 6, func: user(3), args: vec![], nested: false });
+    assert!(matches!(s.serve(&mut log), FromHost::Done { id: 6, result: Ok(ScriptValue::Null) }));
+    assert!(log.is_empty(), "{log:?}");
+    // A function never registered is still an error.
+    s.send(ToHost::Call { id: 7, func: user(1000), args: vec![], nested: false });
+    assert!(matches!(s.serve(&mut log), FromHost::Done { id: 7, result: Err(_) }));
+}
+
+#[test]
+fn scheduled_functions_are_let_go_once_they_ran() {
+    let config = format!(
+        r#"import {{ action, keymap, schedule }} from "temzdf";
+{LIVE_FUNCTIONS}
+const mapped = () => action.message("mapped");
+keymap.add("normal", "m", mapped);
+keymap.add("normal", "s", () => {{
+  for (let i = 0; i < 1000; i++) schedule(() => action.message(`ran ${{i}}`));
+}});
+keymap.add("normal", "k", () => schedule(mapped));
+"#
+    );
+    let mut s = Session::start(&[("config.ts", &config)]);
+    s.load("config.ts");
+    ready_ok(s.serve(&mut Vec::new()));
+    let before = live_functions(&mut s, 0, 1);
+    let scheduled = |log: &[String], call: u64| -> Vec<u32> {
+        log.iter()
+            .map(|l| {
+                l.strip_prefix(&format!("call{call} Schedule {{ func: "))
+                    .and_then(|l| l.strip_suffix(" }"))
+                    .unwrap_or_else(|| panic!("{l}"))
+                    .parse()
+                    .unwrap()
+            })
+            .collect()
+    };
+    let mut log = Vec::new();
+    s.send(ToHost::Call { id: 2, func: user(2), args: vec![], nested: false });
+    assert!(matches!(s.serve(&mut log), FromHost::Done { id: 2, result: Ok(ScriptValue::Null) }));
+    let funcs = scheduled(&log, 2);
+    assert_eq!(funcs.len(), 1000);
+    assert_ne!(live_functions(&mut s, 0, 3), before, "the scheduled functions are registered");
+    for (i, &f) in funcs.iter().enumerate() {
+        let id = 10 + i as u64;
+        log.clear();
+        s.send(ToHost::Call { id, func: f, args: vec![], nested: false });
+        assert!(matches!(s.serve(&mut log), FromHost::Done { result: Ok(ScriptValue::Null), .. }));
+        assert_eq!(log, [format!("call{id} message(ran {i})")]);
+    }
+    assert_eq!(live_functions(&mut s, 0, 4), before, "each was let go once it ran");
+    // Called again: nothing runs, and no error.
+    log.clear();
+    s.send(ToHost::Call { id: 5, func: funcs[0], args: vec![], nested: false });
+    assert!(matches!(s.serve(&mut log), FromHost::Done { id: 5, result: Ok(ScriptValue::Null) }));
+    assert!(log.is_empty(), "{log:?}");
+
+    // A mapped function scheduled runs as itself, and stays.
+    log.clear();
+    s.send(ToHost::Call { id: 6, func: user(3), args: vec![], nested: false });
+    assert!(matches!(s.serve(&mut log), FromHost::Done { id: 6, result: Ok(ScriptValue::Null) }));
+    assert_eq!(scheduled(&log, 6), [user(1)]);
+    log.clear();
+    s.send(ToHost::Call { id: 7, func: user(1), args: vec![], nested: false });
+    assert!(matches!(s.serve(&mut log), FromHost::Done { id: 7, result: Ok(ScriptValue::Null) }));
+    assert_eq!(log, ["call7 message(mapped)"]);
+    assert_eq!(live_functions(&mut s, 0, 8), before);
+}
