@@ -147,7 +147,7 @@ impl Drop for TempDir {
 /// What a test opens with the shipped defaults.
 #[derive(Clone, Copy, Debug)]
 enum Open {
-    /// A terminal running `sleep`.
+    /// A terminal running a program that idles until its terminal goes.
     Terminal,
     /// The fixture sample.pdf (three pages).
     Pdf,
@@ -157,7 +157,7 @@ enum Open {
 
 fn open(what: Open, dir: &Path) -> (Session, Receiver<SessionEvent>) {
     let spec = match what {
-        Open::Terminal => PaneSpec::Command(helper(&["sleep", "30000"]).into_iter().map(String::from).collect()),
+        Open::Terminal => PaneSpec::Command(helper(&["wait"]).into_iter().map(String::from).collect()),
         Open::Pdf => PaneSpec::File(temzdf_pdfcore::pdf::fixture("sample.pdf")),
         Open::MarkdownGraphics => {
             let words = "word ".repeat(30);
@@ -325,7 +325,7 @@ fn counts_choose_the_tab_page_and_the_pdf_page() {
     for _ in 0..2 {
         let what = ScriptValue::map([(
             "command",
-            ScriptValue::List(helper(&["sleep", "30000"]).into_iter().map(|a| ScriptValue::Str(a.into())).collect()),
+            ScriptValue::List(helper(&["wait"]).into_iter().map(|a| ScriptValue::Str(a.into())).collect()),
         )]);
         s.run_command("new-tab", &[what], Instant::now()).unwrap();
     }
@@ -516,7 +516,7 @@ fn copy_resolves_with_the_entry_once_pages_never_shown_are_read() {
 #[test]
 #[cfg_attr(miri, ignore = "the script host (WebAssembly)")]
 fn the_prefix_twice_reaches_the_program() {
-    let argv = helper(&["raw", "print", "ready\\r\\n", "read-line", "said", "sleep", "30000"]);
+    let argv = helper(&["raw", "print", "ready\\r\\n", "read-line", "said", "wait"]);
     let (mut s, rx) = host_session(PaneSpec::Command(argv.into_iter().map(String::from).collect()), None).unwrap();
     let rows = |s: &mut Session| super::tests::screen_text(&s.frame(), GEOMETRY);
     let wait = |s: &mut Session, what: &str| {
@@ -966,7 +966,13 @@ fn browser_opens_a_web_page_in_the_pane_and_it_scrolls_zooms_and_follows_links()
     // Its buffer deleted: both panes close, the browser ends with the last page.
     s.run_command("delete-buffer", &[ScriptValue::Num(f64::from(buf))], Instant::now()).unwrap();
     settle(&mut s, &rx, true, None);
-    assert!(s.browser.is_none() && s.webviews.is_empty());
+    assert!(
+        s.browser.is_none() && s.webviews.is_empty(),
+        "browser: {}, webviews: {:?}, panes: {:?}",
+        s.browser.is_some(),
+        s.webviews.keys().collect::<Vec<_>>(),
+        s.panes.keys().collect::<Vec<_>>()
+    );
 }
 
 #[test]

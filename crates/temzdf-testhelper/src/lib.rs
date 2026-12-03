@@ -21,6 +21,9 @@
 //!   on the same stdin, stdout and stderr (or terminal), and go on without
 //!   waiting for it (as `sh`'s `&`).
 //! - `sleep MS`: wait that many milliseconds.
+//! - `wait`: read stdin until it ends (or fails), discarding it: a program
+//!   that idles as long as its terminal is there and goes with it, even
+//!   when the test that started it was killed.
 //! - `exit CODE`: exit with that status.
 //!
 //! The lines `lines`, `size` and `said` write end with CR LF, so that they
@@ -150,6 +153,11 @@ impl Helper {
                 "sleep" => {
                     let ms: u64 = arg("MS")?.parse().map_err(|e| format!("sleep: {e}"))?;
                     std::thread::sleep(Duration::from_millis(ms));
+                }
+                "wait" => {
+                    let mut buf = [0u8; 4096];
+                    let mut stdin = std::io::stdin().lock();
+                    while matches!(stdin.read(&mut buf), Ok(n) if n > 0) {}
                 }
                 "exit" => {
                     let code: i32 = arg("CODE")?.parse().map_err(|e| format!("exit: {e}"))?;
