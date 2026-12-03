@@ -71,8 +71,12 @@ is in `todo.md` ("Deferred").
   opened stopped the first one's frames even when it was shown again. A
   window per page is also what lets a hidden page be minimised on its own
   (below). A temporary profile
-  (`--user-data-dir` in a new 0700 directory, removed at the end) keeps
-  the user's own profile out; the sandbox stays on.
+  (`--user-data-dir` in a new 0700 directory
+  `$TMPDIR/temzdf-webview-<pid>-<n>`, removed at the end) keeps the
+  user's own profile out; the sandbox stays on. Profiles a session left
+  behind (killed, crashed) are removed when a browser starts: those
+  owned by the user whose `<pid>` and whose Chromium (its
+  `SingletonLock`, a link to `<host>-<pid>` on Unix) no longer run.
 - **The GPU** **(user, 2026-12-03)**: Chromium is started with
   `--enable-gpu` (it was `--disable-gpu`, from the survey's setup, with no
   reason recorded). Headless Chromium on Linux forces SwiftShader, WebGL

@@ -136,14 +136,16 @@ fn args(profile: &Path) -> Vec<String> {
 }
 
 /// A new directory for the browser's profile (private on Unix; on Windows
-/// the user's temporary directory's ACL keeps others out).
+/// the user's temporary directory's ACL keeps others out). Those sessions
+/// left behind go first.
 fn new_profile() -> io::Result<PathBuf> {
     use std::sync::atomic::{AtomicU32, Ordering};
     static N: AtomicU32 = AtomicU32::new(0);
     let base = std::env::temp_dir();
+    remove_stale_profiles(&base, process_alive);
     loop {
         let n = N.fetch_add(1, Ordering::Relaxed);
-        let dir = base.join(format!("temzdf-webview-{}-{n}", std::process::id()));
+        let dir = base.join(format!("{PROFILE_PREFIX}{}-{n}", std::process::id()));
         #[cfg_attr(not(unix), allow(unused_mut))]
         let mut builder = std::fs::DirBuilder::new();
         #[cfg(unix)]
@@ -153,6 +155,88 @@ fn new_profile() -> io::Result<PathBuf> {
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e),
         }
+    }
+}
+
+/// The prefix of profiles' directory names: `temzdf-webview-<pid>-<n>`.
+const PROFILE_PREFIX: &str = "temzdf-webview-";
+
+/// The pid in a profile's directory name `temzdf-webview-<pid>-<n>`.
+fn profile_pid(name: &str) -> Option<u32> {
+    let (pid, n) = name.strip_prefix(PROFILE_PREFIX)?.split_once('-')?;
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    (digits(pid) && digits(n)).then(|| pid.parse().ok()).flatten()
+}
+
+/// Remove the profiles in `dir` that sessions which ended without
+/// cleaning up left behind (killed, crashed): those of a process that is
+/// not `alive` any more (nor this one), owned by this user, whose browser
+/// (the pid its `SingletonLock` names) is gone too. What cannot be removed
+/// (in use, on Windows) stays.
+fn remove_stale_profiles(dir: &Path, alive: impl Fn(u32) -> bool) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(pid) = name.to_str().and_then(profile_pid) else { continue };
+        if pid == std::process::id() || alive(pid) {
+            continue;
+        }
+        let path = entry.path();
+        // Not followed: a link in the shared temporary directory is not ours.
+        let Ok(meta) = path.symlink_metadata() else { continue };
+        if !meta.is_dir() || !owned_by_us(&meta) {
+            continue;
+        }
+        if browser_pid(&path).is_some_and(&alive) {
+            continue;
+        }
+        let _ = std::fs::remove_dir_all(&path);
+    }
+}
+
+#[cfg(unix)]
+fn owned_by_us(meta: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    meta.uid() == rustix::process::getuid().as_raw()
+}
+
+/// On Windows the user's temporary directory is the user's own.
+#[cfg(not(unix))]
+fn owned_by_us(_: &std::fs::Metadata) -> bool {
+    true
+}
+
+/// The pid of the Chromium that has `profile` open, as its
+/// `SingletonLock` names it (a link to `<host>-<pid>`; on Windows it is a
+/// file, held open while in use: none).
+fn browser_pid(profile: &Path) -> Option<u32> {
+    let target = std::fs::read_link(profile.join("SingletonLock")).ok()?;
+    target.to_str()?.rsplit_once('-')?.1.parse().ok()
+}
+
+/// Whether process `pid` exists (one of another user's counts).
+#[cfg(unix)]
+fn process_alive(pid: u32) -> bool {
+    let Some(pid) = i32::try_from(pid).ok().and_then(rustix::process::Pid::from_raw) else { return false };
+    !matches!(rustix::process::test_kill_process(pid), Err(rustix::io::Errno::SRCH))
+}
+
+/// Whether process `pid` exists and has not ended.
+#[cfg(windows)]
+fn process_alive(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ACCESS_DENIED, GetLastError, STILL_ACTIVE};
+    use windows_sys::Win32::System::Threading::{GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    // SAFETY: plain calls; the handle is closed before returning.
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            // Refused: it exists (another user's, or protected).
+            return GetLastError() == ERROR_ACCESS_DENIED;
+        }
+        let mut code = 0u32;
+        let got = GetExitCodeProcess(handle, &mut code);
+        CloseHandle(handle);
+        got != 0 && code == STILL_ACTIVE as u32
     }
 }
 
@@ -461,6 +545,47 @@ impl Drop for Browser {
 #[cfg(test)]
 mod tests {
     use super::{Reader, quote};
+
+    #[test]
+    #[cfg(unix)]
+    #[cfg_attr(miri, ignore = "processes and the file system")]
+    fn only_profiles_of_ended_sessions_and_browsers_are_removed() {
+        use std::process::Command;
+        let dir = std::env::temp_dir().join(format!("temzdf-profiles-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut ended = Command::new("true").spawn().unwrap();
+        ended.wait().unwrap();
+        let mut running = Command::new("sleep").arg("60").spawn().unwrap();
+        let profile = |name: String| {
+            let p = dir.join(name);
+            std::fs::create_dir(&p).unwrap();
+            p
+        };
+        let gone = profile(format!("temzdf-webview-{}-0", ended.id()));
+        let ours = profile(format!("temzdf-webview-{}-0", std::process::id()));
+        let alive = profile(format!("temzdf-webview-{}-1", running.id()));
+        // Its session ended, its browser still runs.
+        let in_use = profile(format!("temzdf-webview-{}-1", ended.id()));
+        std::os::unix::fs::symlink(format!("host-{}", running.id()), in_use.join("SingletonLock")).unwrap();
+        let other = profile(format!("temzdf-webview-{}", ended.id()));
+        super::remove_stale_profiles(&dir, super::process_alive);
+        let _ = running.kill();
+        let _ = running.wait();
+        assert!(!gone.exists());
+        for kept in [&ours, &alive, &in_use, &other] {
+            assert!(kept.exists(), "{}", kept.display());
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn profile_names_are_read_strictly() {
+        assert_eq!(super::profile_pid("temzdf-webview-12-3"), Some(12));
+        for name in ["temzdf-webview-12", "temzdf-webview--3", "temzdf-webview-12-", "temzdf-webview-1x-3", "x-12-3"] {
+            assert_eq!(super::profile_pid(name), None, "{name}");
+        }
+    }
     use crate::cdp::Incoming;
     use std::io::{self, Read, Write};
     use std::sync::{Arc, Mutex, mpsc};
