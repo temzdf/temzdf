@@ -41,11 +41,32 @@ fn heard(rx: &Receiver<()>, wait: Duration) -> bool {
 }
 
 impl Hub {
-    /// How many registrations use directory `dir` (none: not watched).
+    /// How many registrations hold directory `dir` (none: not watched).
     fn users(&self, dir: &Path) -> Option<usize> {
-        let id = temzdf_paths::file_id(dir)?;
-        self.lock().dirs.get(&id).map(|d| d.users)
+        let st = self.lock();
+        let key = st.key_of(&temzdf_paths::canonical(dir))?;
+        st.dirs.get(&key).map(|d| d.holders)
     }
+
+    /// Whether the directory at `dir` now is the one watched there.
+    fn watches_now(&self, dir: &Path) -> bool {
+        let dir = temzdf_paths::canonical(dir);
+        let st = self.lock();
+        st.by_path.get(&dir).and_then(|k| st.dirs.get(k)).is_some_and(|d| Some(d.id) == temzdf_paths::file_id(&dir))
+    }
+}
+
+/// Wait until `dir`, made again, is watched again: its file heard (the
+/// directory going, or the call after watching again), the directory now
+/// there watched, and nothing more heard for a while.
+fn settle(hub: &Hub, rx: &Receiver<()>, dir: &Path) {
+    assert!(heard(rx, HEARD), "the directory going was heard");
+    let deadline = std::time::Instant::now() + HEARD;
+    while !hub.watches_now(dir) {
+        assert!(std::time::Instant::now() < deadline, "{} was not watched again", dir.display());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    while rx.recv_timeout(QUIET).is_ok() {}
 }
 
 #[test]
@@ -59,7 +80,7 @@ fn files_in_one_directory_share_its_watch_until_the_last_is_dropped() {
     let (wa, ra) = watch(&hub, &a);
     let (wb, rb) = watch(&hub, &b);
     assert_eq!(hub.users(&dir), Some(2));
-    assert_eq!(hub.lock().dirs.len(), 1, "one watch for the directory");
+    assert_eq!(hub.lock().dirs.len(), 2, "one watch for the directory, one for its parent");
     drop(wa);
     assert_eq!(hub.users(&dir), Some(1));
     std::fs::write(&b, "b2").unwrap();
@@ -134,7 +155,7 @@ fn a_directory_through_a_symlink_is_watched_once() {
     let (_wa, ra) = watch(&hub, &real.join("a"));
     let (wb, rb) = watch(&hub, &alias.join("b"));
     assert_eq!(hub.users(&real), Some(2));
-    assert_eq!(hub.lock().dirs.len(), 1);
+    assert_eq!(hub.lock().dirs.len(), 2, "the directory and the parent of both paths");
     std::fs::write(alias.join("b"), "b2").unwrap();
     assert!(heard(&rb, HEARD));
     drop(wb);
@@ -232,4 +253,112 @@ fn watching_fails_under_a_directory_made_to_fail() {
     assert!(matches!(e.kind, ErrorKind::MaxFilesWatch), "{e:?}");
     drop(guard);
     watch_file(&dir.join("f"), || {}).unwrap();
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "inotify")]
+fn a_directory_removed_and_made_again_is_watched_again_and_no_watch_is_left_over() {
+    let base = scratch("remade");
+    let dir = base.join("build");
+    std::fs::create_dir(&dir).unwrap();
+    let f = dir.join("out.pdf");
+    std::fs::write(&f, "0").unwrap();
+    let hub = Hub::new();
+    let (_w, rx) = watch(&hub, &f);
+    for round in 1..=3 {
+        // `rm -rf build && mkdir build`, as a typesetter or `git checkout`.
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::create_dir(&dir).unwrap();
+        settle(&hub, &rx, &dir);
+        std::fs::write(&f, round.to_string()).unwrap();
+        assert!(heard(&rx, HEARD), "written after the directory was made again ({round})");
+    }
+    let st = hub.lock();
+    assert_eq!((st.dirs.len(), st.by_path.len(), st.by_id.len()), (2, 2, 2), "the directory and its parent");
+    drop(st);
+    assert_eq!((hub.users(&dir), hub.users(&base)), (Some(1), Some(1)));
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "inotify")]
+fn a_directory_renamed_away_and_made_again_is_watched_again_and_not_the_one_moved() {
+    let base = scratch("renamed");
+    let (dir, old) = (base.join("build"), base.join("build.old"));
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("out.pdf"), "0").unwrap();
+    let hub = Hub::new();
+    let (_w, rx) = watch(&hub, &dir.join("out.pdf"));
+    std::fs::rename(&dir, &old).unwrap();
+    std::fs::create_dir(&dir).unwrap();
+    settle(&hub, &rx, &dir);
+    std::fs::write(old.join("out.pdf"), "moved").unwrap();
+    assert!(!heard(&rx, QUIET), "the directory moved away is no longer watched");
+    std::fs::write(dir.join("out.pdf"), "new").unwrap();
+    assert!(heard(&rx, HEARD), "the new directory is watched");
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "inotify")]
+fn a_directory_made_again_with_its_parents_is_watched_again() {
+    let base = scratch("parents");
+    let dir = base.join("a").join("b");
+    std::fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("out.pdf");
+    let hub = Hub::new();
+    let (_w, rx) = watch(&hub, &f);
+    // `mkdir -p`: the next directory is there before it is waited for.
+    std::fs::remove_dir_all(base.join("a")).unwrap();
+    std::fs::create_dir_all(&dir).unwrap();
+    settle(&hub, &rx, &dir);
+    std::fs::write(&f, "1").unwrap();
+    assert!(heard(&rx, HEARD), "written after `mkdir -p`");
+    // One at a time, each waited for in the one above.
+    std::fs::remove_dir_all(base.join("a")).unwrap();
+    assert!(heard(&rx, HEARD), "the directories going were heard");
+    while rx.recv_timeout(QUIET).is_ok() {}
+    std::fs::create_dir(base.join("a")).unwrap();
+    while rx.recv_timeout(QUIET).is_ok() {}
+    std::fs::create_dir(&dir).unwrap();
+    settle(&hub, &rx, &dir);
+    std::fs::write(&f, "2").unwrap();
+    assert!(heard(&rx, HEARD), "written after the directories were made one at a time");
+    assert_eq!(hub.lock().dirs.len(), 2, "the directory and its parent, not the ones above");
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "inotify")]
+fn what_is_written_before_the_directory_is_watched_again_is_heard() {
+    let base = scratch("written-before");
+    let dir = base.join("build");
+    std::fs::create_dir(&dir).unwrap();
+    // Not there yet: removing the directory says nothing of it.
+    let f = dir.join("out.pdf");
+    let hub = Hub::new();
+    let (_w, rx) = watch(&hub, &f);
+    {
+        // The hub cannot watch the new directory before the file is written.
+        let _held = hub.lock();
+        std::fs::remove_dir(&dir).unwrap();
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(&f, "1").unwrap();
+    }
+    assert!(heard(&rx, HEARD), "called once the directory was watched again");
+}
+
+#[cfg(unix)]
+#[test]
+#[cfg_attr(miri, ignore = "the file system")]
+fn a_directory_reached_through_a_symlink_is_watched_again_by_both_names() {
+    let base = scratch("linked-dir");
+    let real = base.join("out");
+    std::fs::create_dir(&real).unwrap();
+    std::os::unix::fs::symlink(&real, base.join("build")).unwrap();
+    let base = temzdf_paths::canonical(&base);
+    let entries: Vec<(PathBuf, OsString)> = plan(&base.join("build").join("doc.pdf"))
+        .into_iter()
+        .filter(|w| w.kind == WantKind::Entry)
+        .map(|w| (w.dir, w.name))
+        .collect();
+    assert!(entries.contains(&(base.clone(), "out".into())), "{entries:?}");
+    assert!(entries.contains(&(base.clone(), "build".into())), "the link replaced: {entries:?}");
 }
