@@ -327,6 +327,41 @@ fn a_directory_made_again_with_its_parents_is_watched_again() {
 
 #[test]
 #[cfg_attr(miri, ignore = "inotify")]
+fn a_parent_removed_unheard_with_the_directory_is_watched_again_too() {
+    let base = scratch("parent-unheard");
+    let (parent, dir) = (base.join("a"), base.join("a").join("b"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("out.pdf");
+    let hub = Hub::new();
+    let (_w, rx) = watch(&hub, &f);
+    // As on Windows: the parent's own removal is not reported, only the
+    // directory's, by the parent's watch.
+    hub.lock().deaf_to.push(temzdf_paths::canonical(&parent));
+    {
+        // Both made again before the directory's removal is dispatched.
+        let _held = hub.lock();
+        if cfg!(windows) {
+            // A directory with a watched one in it cannot be renamed.
+            std::fs::remove_dir_all(&parent).unwrap();
+            std::fs::create_dir_all(&dir).unwrap();
+        } else {
+            // Made while the old ones are still there (moved aside), so
+            // that the new ones cannot have their inode numbers.
+            let aside = base.join("aside");
+            std::fs::rename(&parent, &aside).unwrap();
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::remove_dir_all(&aside).unwrap();
+        }
+    }
+    settle(&hub, &rx, &dir);
+    assert!(hub.watches_now(&parent), "the parent made again is watched, not the one removed");
+    std::fs::write(&f, "1").unwrap();
+    assert!(heard(&rx, HEARD), "written after the directories were made again");
+    assert_eq!(hub.lock().dirs.len(), 2, "the directory and its parent");
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "inotify")]
 fn what_is_written_before_the_directory_is_watched_again_is_heard() {
     let base = scratch("written-before");
     let dir = base.join("build");

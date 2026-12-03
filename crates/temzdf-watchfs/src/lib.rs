@@ -15,7 +15,11 @@
 //! made again, waited for in its nearest ancestor that is there when its
 //! parents went with it. It is always unwatched and watched again then,
 //! never kept for looking the same (a directory made again can have the
-//! inode number of the one removed).
+//! inode number of the one removed). Whenever that happens, the other
+//! directories the same files are watched through are looked at too, and
+//! those gone or with another identity are watched again as well: Windows
+//! does not report a watched directory's own removal, so a parent removed
+//! with the directory is heard of only through the directory.
 
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
@@ -136,6 +140,10 @@ struct State {
     next_dir: DirKey,
     regs: HashMap<u64, Reg>,
     next_id: u64,
+    /// Tests: the removals and renames naming these paths are dropped, as
+    /// Windows drops a watched directory's own.
+    #[cfg(test)]
+    deaf_to: Vec<PathBuf>,
 }
 
 /// A directory watched: one with watched files in it, or the parent of
@@ -356,10 +364,12 @@ impl State {
     }
 
     /// Watch again what registrations `regs` (and those holding `stale`)
-    /// want, after unwatching and forgetting the directories `stale`:
-    /// directories are watched again whether or not they look the same
-    /// (a directory made again may have the identity of the one removed,
-    /// and the watch may follow one renamed away). Planned from their
+    /// want, after unwatching and forgetting the directories `stale`, and
+    /// those of the directories they hold that are no longer there or have
+    /// another identity now: directories `stale` are watched again whether
+    /// or not they look the same (a directory made again may have the
+    /// identity of the one removed, and the watch may follow one renamed
+    /// away); another identity only adds to them. Planned from their
     /// paths: what is missing is waited for in its nearest ancestor, and
     /// after each watch the plan is made again, so that what was made
     /// meanwhile (a directory waited for, the next one of `mkdir -p`) is
@@ -367,14 +377,34 @@ impl State {
     /// and what could not be watched.
     fn rebind(&mut self, regs: &[u64], stale: &[DirKey]) -> (Vec<u64>, Vec<(PathBuf, Error)>) {
         let mut regs = regs.to_vec();
-        for (id, r) in &self.regs {
-            if r.bound.dirs.iter().any(|d| stale.contains(d)) {
-                regs.push(*id);
+        let mut stale = stale.to_vec();
+        loop {
+            for (id, r) in &self.regs {
+                if r.bound.dirs.iter().any(|d| stale.contains(d)) {
+                    regs.push(*id);
+                }
             }
+            regs.sort_unstable();
+            regs.dedup();
+            regs.retain(|id| self.regs.contains_key(id));
+            // A directory they hold that is gone or another one now went
+            // unheard (Windows does not report a watched directory's own
+            // removal, so its parent's watch can be the old one's): stale
+            // too, and so are the registrations holding it.
+            let mut more: Vec<DirKey> = regs
+                .iter()
+                .flat_map(|id| &self.regs[id].bound.dirs)
+                .copied()
+                .filter(|k| !stale.contains(k))
+                .filter(|k| self.dirs.get(k).is_some_and(|d| temzdf_paths::file_id(&d.path) != Some(d.id)))
+                .collect();
+            if more.is_empty() {
+                break;
+            }
+            more.sort_unstable();
+            more.dedup();
+            stale.extend(more);
         }
-        regs.sort_unstable();
-        regs.dedup();
-        regs.retain(|id| self.regs.contains_key(id));
         let mut unwatch: Vec<PathBuf> = stale.iter().filter_map(|k| self.forget(*k)).collect();
         let mut errors = Vec::new();
         let mut todo: Vec<(u64, Vec<Want>)> = regs.iter().map(|id| (*id, plan(&self.regs[id].abs))).collect();
@@ -546,6 +576,16 @@ impl Hub {
     fn dispatch(&self, res: Result<notify::Event>) {
         let calls: Vec<Callback> = {
             let mut st = self.lock();
+            #[cfg(test)]
+            if let Ok(ev) = &res
+                && matches!(
+                    ev.kind,
+                    notify::EventKind::Remove(_) | notify::EventKind::Modify(notify::event::ModifyKind::Name(_))
+                )
+                && ev.paths.iter().any(|p| st.deaf_to.contains(p))
+            {
+                return;
+            }
             let (mut call, rebind, stale) = match &res {
                 Err(e) => {
                     eprintln!("temzdf: file watcher: {e}");
