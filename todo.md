@@ -54,6 +54,19 @@ server on one `Session`). Next and open:
   there for scripts/e2e.sh (`complete frame written`, `incomplete frame
   shown`, geometry) and others only with variables (`TEMZDF_TIMING`); the
   frame lines could go below the default level (user, 2026-10-30).
+- [ ] An action that removes sessions' lock files nobody uses (user,
+  2026-12-04): a session's `NAME.lock` (`claim_socket` in
+  `crates/temzdf-server/src/daemon.rs`) stays after it ends, on purpose:
+  removing a lock file while holding it lets a server waiting on the old
+  file and one making a new file both think they hold the name. Asked for,
+  the action would remove only those no running server holds (a lock it
+  can take), saying which, the race above being the user's to accept then.
+- [ ] A long-running server's log is turned over only when a session starts
+  (`rotate_log` in `crates/temzdf-client/src/lib.rs`, over `LOG_LIMIT`), so a
+  session that runs for weeks and keeps logging grows its log without end.
+  The periodic socket check could look at its size too, rename it and put a
+  new file in place of stdout and stderr (`dup2`; `SetStdHandle` on
+  Windows). It logs little in normal use (errors, start and end).
 - [ ] User report (2026-10-26, deferred): after resizing the terminal window
   with split panes, the bottom-right pane's status bar (file name) stayed where
   it was. Not reproduced in kitty or WezTerm (standalone and session) nor

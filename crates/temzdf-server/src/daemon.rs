@@ -970,7 +970,10 @@ fn lock_held_briefly(file: &std::fs::File) -> Result<(), std::fs::TryLockError> 
 /// for the server's life, so two servers started at once cannot both
 /// think the name free and unlink each other's socket), refuse a socket
 /// something answers on (a live session, maybe of another version), and
-/// replace only a stale one.
+/// replace only a stale one. The lock file stays when the session ends, on
+/// purpose: removed while held, a server waiting on the old file and one
+/// making a new one could both take the name (todo.md: an action removing
+/// those nobody holds).
 fn claim_socket(name: &str, socket: &Path) -> Result<(std::fs::File, Listener, RemoveOnDrop)> {
     let lock_path = socket.with_extension("lock");
     let lock = std::fs::OpenOptions::new()
