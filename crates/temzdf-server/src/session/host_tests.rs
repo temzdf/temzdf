@@ -961,6 +961,7 @@ fn browser_opens_a_web_page_in_the_pane_and_it_scrolls_zooms_and_follows_links()
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "the script host (WebAssembly)")]
 fn ctrl_wheel_over_a_web_page_zooms_it_by_the_steps_and_is_not_the_page_s() {
     let dir = TempDir::new("ctrl-wheel");
     let (mut s, rx) = open(Open::Terminal, &dir.0);
