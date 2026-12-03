@@ -388,8 +388,16 @@ Besides the (decide) items above:
 - **Large textures**: PDF tiles are 512 px squares at most today, well under
   GPU limits; an image beyond the GPU's `max_texture_dimension_2d` (a
   program may show a 10000 px one) is scaled down to fit when uploaded
-  (`Renderer::set_image` in `crates/temzdf-gui/src/render.rs`).
+  (`Renderer::upload_pending` in `crates/temzdf-gui/src/render.rs`).
   Upload cost per frame needs a budget (staging belt).
+- **Uploads when drawn**: images that come are kept, the last of each key
+  (their pixels shared, not copied), and uploaded just before the next
+  draw; textures dropped meanwhile get an empty submit. wgpu frees an
+  upload's staging memory and dropped textures only at a submit, and a
+  hidden window (`Occluded`, which it acknowledges frames at once for)
+  draws nothing: uploading every frame of a web page that came kept them
+  all, about a gigabyte in seconds on macOS (2026-12-03; 300 frames of
+  4 MB: 1.2 GB before, 8 MB after, on lavapipe).
 - **Testing on GPUs we do not have**: CI has no GPU; pixel tests need a
   software adapter (Mesa lavapipe/llvmpipe), and its output differs from a
   real GPU in anti-aliasing, so comparisons need tolerance or must avoid

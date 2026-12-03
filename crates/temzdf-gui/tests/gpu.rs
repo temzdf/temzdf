@@ -44,7 +44,37 @@ fn main() {
     text_lands_in_its_cells(&mut r);
     images_beyond_the_limit_do_not_crash(&mut r);
     icons_spill_into_a_blank_cell(&mut r);
-    println!("gpu: 4 tests passed");
+    images_upload_when_drawn_the_last_of_each_only(&mut r);
+    println!("gpu: 5 tests passed");
+}
+
+/// Images are uploaded when drawn, the last set of each key only: a hidden
+/// window (no draws) keeps one image a key, not every frame that came
+/// (wgpu frees uploads only at a submit).
+fn images_upload_when_drawn_the_last_of_each_only(r: &mut Renderer) {
+    let mut images = Images::new();
+    let shown = images.add(1, 1, vec![0u8; 4]);
+    let gone = images.add(1, 1, vec![9u8, 9, 9, 255]);
+    let before = r.uploads();
+    for i in 0..50u8 {
+        images.replace(shown, 2, 2, [i, 100, 200 - i, 255].repeat(4));
+        r.set_image(shown, images.get(shown).unwrap());
+    }
+    r.set_image(gone, images.get(gone).unwrap());
+    r.remove_image(gone);
+    r.reclaim();
+    assert_eq!(r.uploads(), before, "nothing uploaded before a draw");
+    let layer = |key, image, x| Layer { key, image, src: Rect::new(0, 0, 1, 1), dst: Rect::new(x, 0, 8, 16), z: 0 };
+    let frame = Frame { layers: vec![layer(1, shown, 0), layer(2, gone, 8)], ..Frame::default() };
+    let colors = Colors::default();
+    let grid = Grid { cols: 2, rows: 1, cell_w: 8, cell_h: 16 };
+    let px =
+        r.draw_offscreen(&drawlist::build(&frame, grid, &colors, GlyphOverflow::default()), grid, (16, 16)).unwrap();
+    assert_eq!(r.uploads(), before + 1, "one upload: the last image of the key set 50 times");
+    assert_eq!(&px[..4], &[49, 100, 151, 255], "the last image drawn");
+    let bg = colors.background;
+    assert_eq!(&px[8 * 4..8 * 4 + 4], &[bg[0], bg[1], bg[2], 255], "the removed image never drawn");
+    println!("gpu: images upload when drawn, the last of each key only");
 }
 
 /// A program in a terminal pane may show an image wider than the GPU takes:

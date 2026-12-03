@@ -98,8 +98,7 @@ server on one `Session`). Next and open:
 
 - Webview panes (`doc/design/webview.md`, a prototype, on `dev` since 2026-12-02),
   left for later by the user's decision (2026-11-29): choosing the browser
-  in the configuration (`o.browser`) and looking in macOS's application
-  folders; opening another URL in the same page; links opening new tabs or windows
+  in the configuration (`o.browser`); opening another URL in the same page; links opening new tabs or windows
   (perhaps a handler the user's scripts decide with: a new pane, the same
   page, nothing); typing into the page (input fields); sending only what
   changed and smoother scrolling (shifting the last frame, or rendering
@@ -114,6 +113,11 @@ server on one `Session`). Next and open:
   nothing); telling the page about a pinch while the fingers move (it
   hears it, and may cancel it, only once they leave, as Chromium plays
   the whole pinch then).
+- A hidden GUI window (`Occluded`) acknowledges frames as they come, so
+  the session goes on making them at full speed for it (a web page: the
+  browser drawing, PNG frames decoded, messages sent): pacing it, as
+  long as no other client waits on it, is for later (2026-12-03; it keeps
+  only the last image of each key since, `doc/design/gui-client.md`).
 - Moving the PDF and Markdown panes' `Ctrl`+wheel zoom onto the
   `CtrlWheel` event (the webview pane's since 2026-12-03), so that scripts
   decide it there too.

@@ -115,6 +115,15 @@ pub struct Renderer {
     screen_bind: wgpu::BindGroup,
     white: Texture,
     textures: HashMap<ImageKey, Texture>,
+    /// Images set since the last draw, the last of each key: uploaded when
+    /// drawn. A hidden window draws nothing, and wgpu frees an upload's
+    /// staging memory and the textures dropped only at a submit, so
+    /// uploading every frame that came would keep them all.
+    pending: HashMap<ImageKey, Image>,
+    /// Textures dropped since the last submit (`reclaim`).
+    dropped: bool,
+    /// Images uploaded so far (tests, timing).
+    uploads: u64,
     fonts: FontSystem,
     swash: SwashCache,
     atlas: TextAtlas,
@@ -250,6 +259,9 @@ impl Renderer {
             screen,
             screen_bind,
             textures: HashMap::new(),
+            pending: HashMap::new(),
+            dropped: false,
+            uploads: 0,
             fonts,
             swash: SwashCache::new(),
             atlas,
@@ -318,23 +330,51 @@ impl Renderer {
         Texture { _texture: texture, bind, size: (width, height) }
     }
 
-    /// An image of the scene's store, uploaded (again when replaced).
+    /// An image of the scene's store, new or replaced: uploaded at the next
+    /// draw, if no other replaces it first (its pixels are shared, not
+    /// copied, meanwhile).
     pub fn set_image(&mut self, key: ImageKey, image: &Image) {
-        if image.width == 0 || image.height == 0 {
-            self.textures.remove(&key);
-            return;
-        }
-        // Beyond the GPU's limit (a program may show a 10000 px image):
-        // scaled down; layers still address it in the image's own pixels.
-        let limit = self.device.limits().max_texture_dimension_2d;
-        let (w, h, pixels) = fit_within(image.width, image.height, &image.pixels, limit);
-        let mut t = self.texture(w, h, &pixels);
-        t.size = (image.width, image.height);
-        self.textures.insert(key, t);
+        self.pending.insert(key, image.clone());
     }
 
     pub fn remove_image(&mut self, key: ImageKey) {
-        self.textures.remove(&key);
+        self.pending.remove(&key);
+        self.drop_texture(key);
+    }
+
+    fn drop_texture(&mut self, key: ImageKey) {
+        self.dropped |= self.textures.remove(&key).is_some();
+    }
+
+    /// Let wgpu free the textures dropped since the last submit (it does at
+    /// a submit, and a hidden window draws none): after a message's images.
+    pub fn reclaim(&mut self) {
+        if std::mem::take(&mut self.dropped) {
+            self.queue.submit([]);
+        }
+    }
+
+    /// Images uploaded so far.
+    pub fn uploads(&self) -> u64 {
+        self.uploads
+    }
+
+    /// Upload the images set since the last draw.
+    fn upload_pending(&mut self) {
+        let limit = self.device.limits().max_texture_dimension_2d;
+        for (key, image) in std::mem::take(&mut self.pending) {
+            if image.width == 0 || image.height == 0 {
+                self.drop_texture(key);
+                continue;
+            }
+            // Beyond the GPU's limit (a program may show a 10000 px image):
+            // scaled down; layers still address it in the image's own pixels.
+            let (w, h, pixels) = fit_within(image.width, image.height, &image.pixels, limit);
+            let mut t = self.texture(w, h, &pixels);
+            t.size = (image.width, image.height);
+            self.textures.insert(key, t);
+            self.uploads += 1;
+        }
     }
 
     /// The shaped buffer for a glyph (cached).
@@ -367,6 +407,7 @@ impl Renderer {
         size: (u32, u32),
         target: &wgpu::TextureView,
     ) {
+        self.upload_pending();
         bound(&mut self.glyphs, MAX_GLYPHS);
         let mut quads: Vec<Quad> = Vec::new();
         let mut steps: Vec<Step> = Vec::new();

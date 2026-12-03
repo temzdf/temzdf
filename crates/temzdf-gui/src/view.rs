@@ -64,9 +64,13 @@ impl View {
                         ImageUpdate::Remove(k) => self.renderer.remove_image(k),
                     }
                 }
+                self.renderer.reclaim();
                 if uploads > 0 && temzdf_protocol::timing() {
                     let ms = temzdf_protocol::ms(start.elapsed());
-                    eprintln!("timing: uploaded the images of frame {seq} in {ms:.2} ms");
+                    let total = self.renderer.uploads();
+                    eprintln!(
+                        "timing: took the {uploads} image updates of frame {seq} in {ms:.2} ms (uploaded when drawn; {total} uploads so far)"
+                    );
                 }
                 self.frame = Some((seq, frame));
                 Applied::Frame(seq, complete)
