@@ -12,7 +12,8 @@ use std::time::{Duration, Instant};
 
 use temzdf_protocol::Stream;
 use temzdf_protocol::script::{
-    Code, CodeResult, CodeStep, FromHost, HostEnv, HostOp, PathStyle, Printed, ScriptValue, StdPaths, ToHost, Token,
+    Code, CodeResult, CodeStep, FromHost, HostEnv, HostOp, PathStyle, Platform, Printed, ScriptValue, StdPaths, ToHost,
+    Token,
 };
 
 pub(crate) struct Session {
@@ -64,7 +65,7 @@ impl Session {
     fn load_as(&mut self, file: &str, paths: PathStyle) {
         let config = Some(self.dir.join(file));
         let commands = command_names().into_iter().collect();
-        self.send(ToHost::Load { config, commands, paths, env: test_env() });
+        self.send(ToHost::Load { config, commands, paths, env: Box::new(test_env()) });
     }
 
     /// Answer requests with `null` until the host sends something else.
@@ -750,15 +751,16 @@ fn test_env() -> HostEnv {
             home: Some("/home/me".into()),
             ..StdPaths::default()
         },
+        platform: Platform { os: "plan9".into(), arch: "mips".into(), family: "unix".into() },
     }
 }
 
-/// `startDir` and `stdpath()` are what the session sent with `Load`.
+/// `startDir`, `stdpath()` and `platform` are what the session sent with `Load`.
 #[test]
-fn start_dir_and_stdpath_come_from_the_session() {
-    let config = r#"import { action, startDir, stdpath } from "temzdf";
+fn start_dir_stdpath_and_platform_come_from_the_session() {
+    let config = r#"import { action, platform, startDir, stdpath } from "temzdf";
 import * as temzdf from "temzdf";
-action.message(`${startDir} ${temzdf.startDir} ${stdpath("config")} ${stdpath("state")} ${stdpath("home")} ${stdpath("cache")}`);
+action.message(`${startDir} ${temzdf.startDir} ${stdpath("config")} ${stdpath("state")} ${stdpath("home")} ${stdpath("cache")} ${platform.os}/${platform.arch}/${platform.family} ${Object.isFrozen(temzdf.platform)}`);
 try { stdpath("runtime" as never); } catch (e) { action.message(String(e)); }
 "#;
     let mut s = Session::start(&[("config.ts", config)]);
@@ -766,7 +768,7 @@ try { stdpath("runtime" as never); } catch (e) { action.message(String(e)); }
     let mut log = Vec::new();
     ready_ok(s.serve(&mut log));
     assert_eq!(log.len(), 2, "{log:?}");
-    assert_eq!(log[0], "load message(/start /start /c/temzdf /s/temzdf /home/me undefined)");
+    assert_eq!(log[0], "load message(/start /start /c/temzdf /s/temzdf /home/me undefined plan9/mips/unix true)");
     assert!(log[1].starts_with("load message(TypeError: stdpath"), "{log:?}");
 }
 

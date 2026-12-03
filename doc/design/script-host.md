@@ -93,7 +93,8 @@ dependencies are cached apart from the server.
 - **Startup**: the session always starts the host (the default mappings are
   JavaScript) and sends it the configuration's path (none with `--clean`),
   the command list and where the session is (`HostEnv`: its working
-  directory and temzdf's standard directories, `startDir` and `stdpath()`;
+  directory, temzdf's standard directories and what the server was
+  built for (`std::env::consts`), `startDir`, `stdpath()` and `platform`;
   the guest has no environment of its own); the host evaluates the shipped defaults, then the
   configuration. The configuration's top level should only
   register things; a top-level `await` that does not settle at once is an

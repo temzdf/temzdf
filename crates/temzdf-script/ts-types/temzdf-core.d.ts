@@ -470,6 +470,38 @@ declare module "temzdf" {
   export function stdpath(kind: StdpathKind): string | undefined;
   /** The directory the session was started in (the session server's working directory, which never changes): what relative paths are taken from when no working directory is set (temzdf/pwd). */
   export const startDir: string;
+  /** What the session server was built for, as Rust's std::env::consts says (frozen). The server's, not a client's: where pages, programs and paths are. */
+  export interface Platform {
+    /** std::env::consts::OS. */
+    readonly os:
+      | "linux"
+      | "macos"
+      | "windows"
+      | "freebsd"
+      | "netbsd"
+      | "openbsd"
+      | "dragonfly"
+      | "solaris"
+      | "illumos"
+      | "android"
+      | "ios"
+      | (string & {});
+    /** std::env::consts::ARCH. */
+    readonly arch:
+      | "x86_64"
+      | "aarch64"
+      | "x86"
+      | "arm"
+      | "riscv64"
+      | "loongarch64"
+      | "powerpc64"
+      | "s390x"
+      | (string & {});
+    /** std::env::consts::FAMILY. */
+    readonly family: "unix" | "windows";
+  }
+  /** The session server's OS, CPU and OS family (Platform). */
+  export const platform: Platform;
   /** Start an asynchronous task without waiting for it. */
   export function dispatch(fn: (ctx: TaskContext) => Promise<void> | void): void;
   /** Start an asynchronous task, as dispatch does, holding the user's input (keys, the mouse, pastes, other clients, `temzdf action`) until it is done: what was typed meanwhile is handled after it, as after a synchronous mapped function (Vim's `:r !cmd`). Other tasks, timers and hooks go on meanwhile. <C-c> gives it up: the held input is dropped, `ctx.signal` aborted and its further commands refused. No time limit. */

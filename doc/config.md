@@ -198,11 +198,19 @@ directory), `"cache"` (`$XDG_CACHE_HOME/temzdf`, else `~/.cache/temzdf`),
 `"home"` (the home directory). On Windows the state, cache and data
 directories are `%LOCALAPPDATA%\temzdf\state`, `cache` and `data` unless
 the XDG variable is set.
+`platform` is what the session server was built for, as Rust's
+`std::env::consts` says: `platform.os` (`"linux"`, `"macos"`,
+`"windows"`, ...), `platform.arch` (`"x86_64"`, `"aarch64"`, ...) and
+`platform.family` (`"unix"` or `"windows"`). It is the server's, not a
+client's: where pages, programs and paths are.
 
 ```ts
-import { startDir, stdpath } from "temzdf";
+import { platform, startDir, stdpath } from "temzdf";
 import { join } from "temzdf/path";
 const notes = join(stdpath("data") ?? startDir, "notes.md");
+if (platform.os === "macos") {
+  // ...
+}
 ```
 
 Storage: `temzdf/storage` keeps keys and values for scripts, in the

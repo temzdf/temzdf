@@ -1,10 +1,10 @@
-// `stdpath()` and `startDir` (src/prelude.ts, from the session's
+// `stdpath()`, `startDir` and `platform` (src/prelude.ts, from the session's
 // ToHost::Load): what a test session's environment makes them. `temzdf
 // test` points every XDG_* directory and TEMZDF_LOG_DIR into the run's
 // temporary directory, where the scratch buffer's file is too.
-import { startDir, stdpath } from "temzdf";
+import { platform, startDir, stdpath } from "temzdf";
 import { realPath, stat } from "temzdf/fs";
-import { dirname, isAbsolute, join } from "temzdf/path";
+import { dirname, isAbsolute, join, SEPARATOR } from "temzdf/path";
 import { test } from "temzdf/test";
 import type { TestContext } from "temzdf/test";
 
@@ -38,4 +38,11 @@ test("stdpath: the XDG directories of the run, temzdf's in them", async (assert,
 test("startDir: the session's working directory, absolute", async (assert) => {
   assert.true(isAbsolute(startDir), startDir);
   assert.true((await stat(startDir)).isDirectory);
+});
+
+test("platform: the server's, frozen, Windows where paths are", (assert) => {
+  for (const key of ["os", "arch", "family"] as const) assert.true(platform[key] !== "", key);
+  assert.equal(platform.family === "windows", SEPARATOR === "\\", platform.family);
+  assert.equal(platform.os === "windows", platform.family === "windows", platform.os);
+  assert.true(Object.isFrozen(platform));
 });

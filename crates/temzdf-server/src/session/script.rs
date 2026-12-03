@@ -20,8 +20,8 @@ use std::time::{Duration, Instant};
 
 use temzdf_protocol::StdDirs;
 use temzdf_protocol::script::{
-    CallId, Code, CodeResult, FromHost, FuncId, HostEnv, HostOp, ScriptError, ScriptValue, StdPaths, TaskId, ToHost,
-    Token,
+    CallId, Code, CodeResult, FromHost, FuncId, HostEnv, HostOp, Platform, ScriptError, ScriptValue, StdPaths, TaskId,
+    ToHost, Token,
 };
 use temzdf_script_runner::{Event, Options, ScriptHost};
 use termpix_core::input::{KeyCode, KeyEvent, Modifiers, MouseEvent, MouseEventKind};
@@ -183,6 +183,7 @@ pub(super) fn host_env(dirs: &StdDirs, cwd: Option<PathBuf>) -> HostEnv {
             data: text(&dirs.data),
             home: text(&dirs.home),
         },
+        platform: Platform::native(),
     }
 }
 
@@ -344,7 +345,7 @@ impl Session {
             config: s.config.clone(),
             commands: super::commands::action_names().iter().map(|n| (*n).to_owned()).collect(),
             paths: temzdf_protocol::script::PathStyle::native(),
-            env,
+            env: Box::new(env),
         })
     }
 
@@ -1420,7 +1421,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn scripts_are_told_the_working_directory_and_the_standard_directories() {
+    fn scripts_are_told_the_working_directory_the_standard_directories_and_the_platform() {
         let p = |s: &str| Some(PathBuf::from(s));
         let dirs = StdDirs {
             config: p("/c/temzdf"),
@@ -1432,6 +1433,7 @@ mod tests {
         };
         let env = host_env(&dirs, p("/work"));
         assert_eq!(env.start_dir, "/work");
+        assert_eq!(env.platform, Platform::native(), "what the server was built for");
         let s = |s: &str| Some(s.to_owned());
         assert_eq!(
             env.stdpath,

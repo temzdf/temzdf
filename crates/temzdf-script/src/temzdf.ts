@@ -26,6 +26,7 @@ export const {
   promptOrigin,
   stdpath,
   startDir,
+  platform,
 } = t;
 
 // Exactly the exports (and types) the declarations give `temzdf`: one

@@ -207,14 +207,18 @@ const hostEnvSchema = z.object({
     data: optionalPath,
     home: optionalPath,
   }),
+  platform: z.object({ os: z.string(), arch: z.string(), family: z.string() }),
 });
-let hostEnv: z.output<typeof hostEnvSchema> = { startDir: "", stdpath: {} };
+let hostEnv: z.output<typeof hostEnvSchema> = { startDir: "", stdpath: {}, platform: { os: "", arch: "", family: "" } };
+// platform, frozen once the session has said it (the same object each time).
+let platform: Temzdf["platform"] = Object.freeze({ ...hostEnv.platform }) as Temzdf["platform"];
 
 // Filled once the session has said which commands it has and where it is
 // (before the configuration runs).
 const globalAction = {} as Actions;
 g.__temzdfLoad = (envJson: string) => {
   hostEnv = parse("the session's env", hostEnvSchema, fromSession(envJson));
+  platform = Object.freeze({ ...hostEnv.platform }) as Temzdf["platform"];
   if (Object.isFrozen(globalAction)) return;
   commands(current, globalAction as unknown as Record<string, unknown>);
 };
@@ -374,6 +378,9 @@ const temzdf: Temzdf = {
   // (A getter: the session says it after this object is made.)
   get startDir() {
     return hostEnv.startDir;
+  },
+  get platform() {
+    return platform;
   },
   stdpath(kind) {
     check("stdpath", stdpathKind, kind, "kind");

@@ -133,6 +133,28 @@ pub struct HostEnv {
     /// started (the server never changes it).
     pub start_dir: String,
     pub stdpath: StdPaths,
+    pub platform: Platform,
+}
+
+/// What the session server was built for (`platform` of the `temzdf`
+/// module): Rust's `std::env::consts`, read by the server (the guest's
+/// would say WebAssembly).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Platform {
+    /// `std::env::consts::OS`: `linux`, `macos`, `windows`, ...
+    pub os: String,
+    /// `std::env::consts::ARCH`: `x86_64`, `aarch64`, ...
+    pub arch: String,
+    /// `std::env::consts::FAMILY`: `unix` or `windows`.
+    pub family: String,
+}
+
+impl Platform {
+    /// This program's.
+    pub fn native() -> Self {
+        use std::env::consts;
+        Self { os: consts::OS.into(), arch: consts::ARCH.into(), family: consts::FAMILY.into() }
+    }
 }
 
 /// temzdf's standard directories (`stdpath(kind)`).
@@ -157,8 +179,9 @@ pub enum ToHost {
         /// How the session's OS writes paths (the guest is one build for
         /// every OS).
         paths: PathStyle,
-        /// Where the session is (the same for every host it starts).
-        env: HostEnv,
+        /// Where the session is (the same for every host it starts; boxed:
+        /// the largest of the messages otherwise).
+        env: Box<HostEnv>,
     },
     /// Run a registered function; answered by [`FromHost::Done`].
     Call {
@@ -401,10 +424,11 @@ mod tests {
             config: Some("config.ts".into()),
             commands: vec!["split".into()],
             paths: PathStyle::Windows,
-            env: HostEnv {
+            env: Box::new(HostEnv {
                 start_dir: "/w".into(),
                 stdpath: StdPaths { home: Some("/h".into()), ..StdPaths::default() },
-            },
+                platform: Platform { os: "macos".into(), arch: "aarch64".into(), family: "unix".into() },
+            }),
         });
         round_trip(&FromHost::Request {
             req: 1,
