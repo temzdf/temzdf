@@ -236,6 +236,10 @@ fn run(link: Box<dyn Link>, limit: Duration, log: Box<dyn Fn(&str)>) -> Result<(
     st.funcs.borrow_mut().clear();
     st.timers.borrow_mut().clear();
     st.waits.borrow_mut().clear();
+    st.promises.borrow_mut().clear();
+    st.fs_waiting.borrow_mut().clear();
+    // The resolver and loader keep them, and the runtime keeps those.
+    st.module_hooks.borrow_mut().take();
     st.rejections.unhandled.borrow_mut().clear();
     Ok(())
 }
