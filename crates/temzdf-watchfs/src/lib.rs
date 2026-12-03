@@ -41,7 +41,10 @@ impl Drop for FileWatcher {
 
 /// Watch `path` for changes: `on_change` hears each change (not accesses),
 /// several for one write, and is called on a thread of the watcher's own
-/// (it may watch other files, or drop watchers). Tools rewrite the file in
+/// (it may watch other files, or drop watchers). That thread calls every
+/// watched file's `on_change`, one after another: return at once (send
+/// the news on, as the session's callbacks do) and never panic, or every
+/// file's watching stops with it. Tools rewrite the file in
 /// place or replace it (write a new file, rename over the old one), so the
 /// parent directory is watched and events are filtered by directory and
 /// file name; that survives the inode changing. Symlinks are resolved and
