@@ -188,7 +188,9 @@ pub fn spawn_server(temzdf: &Path, name: &str, pane: &[String], config_path: Opt
     }
     let mut child = cmd.stdin(std::process::Stdio::null()).stdout(out).stderr(err).spawn()?;
     for _ in 0..200 {
-        match proto::discovery::probe(&socket) {
+        // Never removing anything: the server may be bound and not answer
+        // yet.
+        match proto::discovery::probe_without_cleanup(&socket) {
             Some(info) if started(&info, child.id()) => return Ok(()),
             // Another server started at the same time won the name.
             Some(_) => {

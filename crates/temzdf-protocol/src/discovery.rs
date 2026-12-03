@@ -16,6 +16,17 @@ pub fn probe(socket: &Path) -> Option<SessionInfo> {
     }
 }
 
+/// [`probe`] that never removes anything: for a client waiting for the
+/// server it started, which does not answer until it has set up (another
+/// client's [`probe`] holds the session's lock while it removes a socket,
+/// so that server's is kept; this one keeps out of the way all the same).
+pub fn probe_without_cleanup(socket: &Path) -> Option<SessionInfo> {
+    match ask(socket, Duration::from_secs(2)) {
+        Probe::Info(info) => Some(info),
+        _ => None,
+    }
+}
+
 /// What a session's socket said to [`probe_detail`].
 #[derive(Debug)]
 pub enum Probe {
@@ -287,6 +298,21 @@ mod tests {
     #[cfg_attr(miri, ignore = "Miri has no Unix sockets")]
     fn a_stale_socket_is_removed_only_while_its_sessions_lock_is_held() {
         a_server_starting_during_a_probe("lock", true);
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "Miri has no Unix sockets")]
+    fn probing_without_cleanup_removes_nothing() {
+        let dir = std::env::temp_dir().join(format!("temzdf-probe-only-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let socket = dir.join("s.sock");
+        // Stale, its lock file there and free: `probe` would remove it.
+        drop(crate::Listener::bind(&socket).unwrap());
+        std::fs::File::create(socket.with_extension("lock")).unwrap();
+        assert!(probe_without_cleanup(&socket).is_none());
+        assert!(there(&socket));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
