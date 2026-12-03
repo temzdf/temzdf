@@ -468,7 +468,13 @@ fn write_temp_file(data: &[u8]) -> io::Result<PathBuf> {
         let file = create_private(&path)?;
         Ok((path, file))
     })?;
-    file.write_all(data)?;
+    // A file half written goes, as an object that cannot be filled does
+    // (`shm_create`): nothing else would remove it.
+    if let Err(e) = file.write_all(data) {
+        drop(file);
+        let _ = std::fs::remove_file(&path);
+        return Err(e);
+    }
     Ok(path)
 }
 
