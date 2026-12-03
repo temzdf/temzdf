@@ -12,7 +12,11 @@ works.
   mapping is longer than the image; we write only the image's bytes and `S=`
   gives the terminal the real length. Names are limited to 31 characters (ours:
   `/termpix-<pid>-<n>`), and an object can be sized only once (`ftruncate`, not
-  `fallocate`).
+  `fallocate`). Shared memory objects cannot be listed, so what a killed
+  client left in shared memory stays until the Mac restarts: a client
+  starting removes only the temporary files dead clients left
+  (`termpix::graphics::remove_dead_leftovers`; Linux also clears
+  `/dev/shm`).
 - SyncTeX socket: there is no `$XDG_RUNTIME_DIR`, and `$TMPDIR` is not stable
   (`nix develop` sets a per-shell directory), so the socket lives in the
   per-user directory from `confstr(_CS_DARWIN_USER_TEMP_DIR)`:

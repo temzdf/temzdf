@@ -309,6 +309,12 @@ server on one `Session`). Next and open:
   open, grows without end. For the user to decide: limits like Vim's
   `undolevels` (steps kept) and `undoreload` (a file longer than this many
   lines is reloaded without an undo step), and their defaults.
+- Temporary files a terminal client that died left behind on Windows
+  (`termpix::graphics::remove_dead_leftovers`, 2026-12-04): Unix clients
+  remove those of dead clients as they start, Windows clients nothing yet,
+  although temporary files are their medium. It needs whether a process
+  lives (`OpenProcess` and its exit code) and whether a file is ours (its
+  owner's SID) there, and a run in the VM.
 - Functions of mappings removed (`keymap.remove`, `keymap.clear`) or
   overwritten stay registered in the script host for good (the prelude's
   `registered` and the host's functions; hooks taken off and functions

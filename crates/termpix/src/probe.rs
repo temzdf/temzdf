@@ -218,6 +218,8 @@ impl Capabilities {
 
 /// Query the terminal. Must run before the input thread starts (it reads the tty).
 pub fn probe(tty: &mut Tty, timeout: Duration) -> io::Result<Capabilities> {
+    // Once as a client starts, before it makes any of its own.
+    graphics::remove_dead_leftovers();
     let env = Env::from_process();
     let mut q = Vec::new();
     q.extend_from_slice(b"\x1b[>0q"); // XTVERSION

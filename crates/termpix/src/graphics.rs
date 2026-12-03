@@ -488,6 +488,63 @@ fn create_private(path: &std::path::Path) -> io::Result<File> {
     options.open(path)
 }
 
+/// Remove the shared-memory objects and temporary files that clients that
+/// died left behind (killed, crashed, the machine powered off before the
+/// terminal read them; a client that ends normally removes its own). Run
+/// once as a client starts ([`crate::probe::probe`] does).
+///
+/// Removed are only those under termpix's names whose process is gone
+/// (`kill(pid, 0)` fails with `ESRCH`; `EPERM` is a live process), that
+/// are ours (our uid), and not of this process. On Linux that is
+/// `/dev/shm` and the temporary directory; on macOS POSIX shared memory
+/// cannot be listed, so only temporary files are (what a client killed
+/// there left in shared memory stays until the machine restarts). A
+/// client in another PID namespace sharing the temporary directory looks
+/// dead: one frame of its could go missing. Windows: nothing yet
+/// (`todo.md`).
+pub fn remove_dead_leftovers() {
+    #[cfg(target_os = "linux")]
+    remove_dead_leftovers_in(std::path::Path::new("/dev/shm"), "termpix-");
+    #[cfg(unix)]
+    remove_dead_leftovers_in(&std::env::temp_dir(), "tty-graphics-protocol-termpix-");
+}
+
+/// Remove the files in `dir` named `<prefix><pid>-<n>` that
+/// [`remove_dead_leftovers`] removes; errors only leave files.
+#[cfg(unix)]
+fn remove_dead_leftovers_in(dir: &std::path::Path, prefix: &str) {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let me = std::process::id();
+    let uid = rustix::process::geteuid().as_raw();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(pid) = name.to_str().and_then(|n| n.strip_prefix(prefix)).and_then(leftover_pid) else {
+            continue;
+        };
+        if pid.as_raw_nonzero().get() as u32 == me {
+            continue;
+        }
+        let path = entry.path();
+        let ours = std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file() && m.uid() == uid);
+        if ours && rustix::process::test_kill_process(pid) == Err(rustix::io::Errno::SRCH) {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+}
+
+/// The PID in `<pid>-<n>` (termpix's names past their prefix), digits
+/// only.
+#[cfg(unix)]
+fn leftover_pid(rest: &str) -> Option<rustix::process::Pid> {
+    let (pid, n) = rest.split_once('-')?;
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    if !digits(pid) || !digits(n) {
+        return None;
+    }
+    rustix::process::Pid::from_raw(pid.parse().ok()?)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -752,5 +809,80 @@ mod tests {
         let file = file.expect("a free name");
         assert_eq!(std::fs::read(&file).unwrap(), data);
         let _ = std::fs::remove_file(file);
+    }
+
+    /// What clients that died left is removed, nothing else: not this
+    /// process's, nor a live one's (PID 1 answers `EPERM` unless we are
+    /// root), nor names of other shapes. The names here are the test's own
+    /// (shared memory under a prefix of its own, files in a directory of
+    /// its own), never ones `UNIQUE` hands out, so this needs no
+    /// `NAMES_FOR_TESTS`.
+    #[cfg(unix)]
+    #[test]
+    #[cfg_attr(miri, ignore = "Miri cannot start processes")]
+    fn what_dead_clients_left_is_removed() {
+        let mut gone = std::process::Command::new("true").spawn().unwrap();
+        let dead = gone.id();
+        gone.wait().unwrap();
+        let live = Child(std::process::Command::new("sleep").arg("1000").spawn().unwrap());
+        let alive = live.0.id();
+        let me = std::process::id();
+        let names = |prefix: &str| {
+            [
+                format!("{prefix}{dead}-0"),
+                format!("{prefix}{me}-0"),
+                format!("{prefix}{alive}-0"),
+                format!("{prefix}1-0"),
+                format!("{prefix}x{dead}-0"),
+                format!("{prefix}{dead}"),
+                format!("{prefix}{dead}-0-x"),
+                format!("{prefix}{dead}-"),
+            ]
+        };
+        let dir = std::env::temp_dir().join(format!("termpix-leftovers-test-{me}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir(&dir).unwrap();
+        let files: Vec<_> = names("tty-graphics-protocol-termpix-").iter().map(|n| dir.join(n)).collect();
+        for f in &files {
+            create_private(f).unwrap();
+        }
+        // A directory under a dead client's name is not its.
+        let not_a_file = dir.join(format!("tty-graphics-protocol-termpix-{dead}-1"));
+        std::fs::create_dir(&not_a_file).unwrap();
+        remove_dead_leftovers_in(&dir, "tty-graphics-protocol-termpix-");
+        let left: Vec<_> = files.iter().map(|f| f.exists()).collect();
+        let kept_dir = not_a_file.exists();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(left, [false, true, true, true, true, true, true, true]);
+        assert!(kept_dir);
+        #[cfg(target_os = "linux")]
+        {
+            let prefix = format!("termpix-leftovers-test-{me}-");
+            let objects: Vec<_> = names(&prefix).iter().map(|n| std::path::Path::new("/dev/shm").join(n)).collect();
+            for o in &objects {
+                let name = format!("/{}", o.file_name().unwrap().to_str().unwrap());
+                let flags = rustix::shm::OFlags::CREATE | rustix::shm::OFlags::EXCL | rustix::shm::OFlags::RDWR;
+                drop(rustix::shm::open(name.as_str(), flags, rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR).unwrap());
+            }
+            remove_dead_leftovers_in(std::path::Path::new("/dev/shm"), &prefix);
+            let left: Vec<_> = objects.iter().map(|o| o.exists()).collect();
+            for o in &objects {
+                let _ = std::fs::remove_file(o);
+            }
+            assert_eq!(left, [false, true, true, true, true, true, true, true]);
+        }
+        drop(live);
+    }
+
+    /// A child killed and reaped when the test ends, also when it fails.
+    #[cfg(unix)]
+    struct Child(std::process::Child);
+
+    #[cfg(unix)]
+    impl Drop for Child {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
     }
 }
