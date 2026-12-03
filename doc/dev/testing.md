@@ -772,6 +772,17 @@ vitro, ssh or QMP used directly pass. `status` shows the holder.
   `test` is for a new VM, or for not building in the guest at all. It
   does not try MSYS2's native build (its GCC, its libraries): `check` and
   CI do.
+- One test program run many times (a flaky test, 2026-12-04): cross-build
+  only it (`scripts/windows-cross.sh cargo test --no-run -p CRATE --test
+  NAME --target x86_64-pc-windows-gnu`, with
+  `CARGO_TARGET_DIR=target/windows-cross`), `cp-in` it with a PowerShell
+  script that loops over it and writes a log, run the script, and
+  `cp-out` the log. `run` is poor for anything longer: it prints only
+  strings (PowerShell objects come out empty; pipe them through
+  `Out-String`), and quoting through it breaks easily.
+- After failing runs the guest's SSH stopped answering for 180 s (vitro's
+  "no SSH answer") a few times; `screenshot` brought it back each time
+  (2026-12-04, cause not known).
 - A VM `start` starts gets Defender exclusions for the build
   (`C:\t`, `C:\msys64`, `.cargo`, Temp; cargo, rustc, the linkers and
   compilers) and no search indexer: during a build Defender had used
