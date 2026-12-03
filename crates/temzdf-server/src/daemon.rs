@@ -952,8 +952,9 @@ fn rebind(name: &str, socket: &Path, lock: &mut std::fs::File) -> Result<(Listen
 
 /// Lock a session's lock file, waiting a moment if it is held: clients
 /// probing a session that does not answer yet take the lock for an instant
-/// to see whether a server holds it (`discovery::probe`), and a server
-/// starting then must not take that for another server.
+/// to see whether a server holds it, holding it while they remove a stale
+/// socket (`discovery::probe`), and a server starting then must not take
+/// that for another server.
 fn lock_held_briefly(file: &std::fs::File) -> Result<(), std::fs::TryLockError> {
     let deadline = Instant::now() + Duration::from_millis(200);
     loop {
