@@ -61,6 +61,20 @@ server on one `Session`). Next and open:
   file and one making a new file both think they hold the name. Asked for,
   the action would remove only those no running server holds (a lock it
   can take), saying which, the race above being the user's to accept then.
+  It would remove a stale socket beside such a lock first: clients leave
+  a socket without a lock file alone (`discovery.rs`, 2026-12-04).
+- [ ] A session started again right after `kill-session` can fail with
+  "session NAME already exists" (seen once in the gate under load, 2026-12-04:
+  `undo_goes_back_past_a_restart_with_undo_files` in
+  `crates/temzdf/tests/tui.rs`): the client is told the session was killed
+  before the old server has stopped answering and let go of `NAME.lock`
+  (probably; the new server waits only 200 ms for the lock,
+  `lock_held_briefly` in `crates/temzdf-server/src/daemon.rs`, and
+  `spawn_server` in `crates/temzdf-client/src/lib.rs` reports a lock
+  still held as the name taken). Not investigated: whether the
+  server answers `Kill` before its slow part (saving undo files, ending
+  programs), and whether the new server should wait for a lock whose
+  holder is ending.
 - [ ] A long-running server's log is turned over only when a session starts
   (`rotate_log` in `crates/temzdf-client/src/lib.rs`, over `LOG_LIMIT`), so a
   session that runs for weeks and keeps logging grows its log without end.

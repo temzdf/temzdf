@@ -158,11 +158,12 @@ fn serve(
     let mut by_signal = false;
 
     loop {
-        // A session nobody can reach (its socket removed, or replaced by
-        // another server's) ends: tests' temporary directories go, and
-        // orphans must not live on. One in use carries on (a cleaner of
-        // /tmp or of the runtime directory must not kill its programs),
-        // listening again where it can.
+        // A session whose socket went (a cleaner of /tmp or of the
+        // runtime directory, a client that took it for stale) listens
+        // again where it was, attached clients or not: its programs must
+        // not die with a file. One nobody is attached to ends when another
+        // server answers there (the name is that server's now) or when it
+        // cannot listen again (nobody could reach it).
         if socket_checked.elapsed() >= SOCKET_CHECK {
             socket_checked = Instant::now();
             session.serve_free_forward_sockets();
@@ -178,16 +179,35 @@ fn serve(
                     break;
                 }
                 // In place of the old one, which the hub closes.
-                SocketCheck::Rebind => match rebind(name, socket, &mut lock) {
-                    Ok((listener, c)) => match hub.handle().replace(session_socket, listener) {
-                        Ok(()) => {
-                            cleanup = c;
-                            eprintln!("temzdf server: the socket was gone; listening again on {}", socket.display())
+                SocketCheck::Rebind => {
+                    let listening = match rebind(name, socket, &mut lock) {
+                        Ok((listener, c)) => match hub.handle().replace(session_socket, listener) {
+                            Ok(()) => {
+                                cleanup = c;
+                                eprintln!(
+                                    "temzdf server: the socket was gone; listening again on {}",
+                                    socket.display()
+                                );
+                                true
+                            }
+                            Err(e) => {
+                                eprintln!("temzdf server: the socket was gone; cannot listen again: {e:#}");
+                                false
+                            }
+                        },
+                        Err(e) => {
+                            eprintln!("temzdf server: the socket is gone and cannot be made again: {e:#}");
+                            false
                         }
-                        Err(e) => eprintln!("temzdf server: the socket was gone; cannot listen again: {e:#}"),
-                    },
-                    Err(e) => eprintln!("temzdf server: the socket is gone and cannot be made again: {e:#}"),
-                },
+                    };
+                    if !listening && attached == 0 {
+                        eprintln!("temzdf server: nobody can reach it; ending session {name}");
+                        for c in clients.values() {
+                            let _ = c.tx.send(ServerMsg::Exit(ExitReason::SessionEnded));
+                        }
+                        break;
+                    }
+                }
             }
         }
         // A new frame when something changed and a client can take it; clients
@@ -906,18 +926,19 @@ enum SocketCheck {
     End,
 }
 
-/// The socket check: a session nobody is attached to ends when its socket
-/// is not its own any more; one in use carries on, and listens again unless
-/// something else answers at the path.
+/// The socket check, once the socket is not the session's own any more:
+/// where something else answers at the path (another server), a session
+/// in use carries on and one nobody is attached to ends; where nothing
+/// answers, the session listens there again, attached clients or not.
 fn socket_check(still_ours: bool, attached: usize, answered: impl FnOnce() -> bool) -> SocketCheck {
     if still_ours {
         SocketCheck::Fine
+    } else if !answered() {
+        SocketCheck::Rebind
     } else if attached == 0 {
         SocketCheck::End
-    } else if answered() {
-        SocketCheck::Fine
     } else {
-        SocketCheck::Rebind
+        SocketCheck::Fine
     }
 }
 
@@ -1086,12 +1107,86 @@ mod tests {
     }
 
     #[test]
-    fn a_session_in_use_outlives_its_socket() {
+    fn a_session_outlives_its_socket_unless_another_server_answers_there() {
         let never = || -> bool { panic!("not asked") };
         assert_eq!(socket_check(true, 0, never), SocketCheck::Fine);
-        assert_eq!(socket_check(false, 0, never), SocketCheck::End, "nobody can reach it");
+        assert_eq!(socket_check(false, 0, || false), SocketCheck::Rebind, "nobody attached: listen again");
         assert_eq!(socket_check(false, 1, || false), SocketCheck::Rebind, "in use: listen again");
+        assert_eq!(socket_check(false, 0, || true), SocketCheck::End, "another server there, nobody attached");
         assert_eq!(socket_check(false, 2, || true), SocketCheck::Fine, "another server there: carry on");
+    }
+
+    /// A session nobody is attached to, serving at `socket` in this
+    /// process: its thread.
+    fn idle_session(name: &str, dir: &Path, socket: &Path) -> std::thread::JoinHandle<Result<()>> {
+        let file = dir.join(format!("{name}.txt"));
+        std::fs::write(&file, "x\n").unwrap();
+        let claimed = claim_socket(name, socket).unwrap();
+        let (name, socket) = (name.to_owned(), socket.to_owned());
+        let settings = Settings { serve_forward: false, script: None };
+        std::thread::spawn(move || serve(&name, &socket, claimed, &PaneSpec::File(file), None, settings, false))
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "Miri has no Unix sockets")]
+    fn a_session_nobody_is_attached_to_listens_again_where_its_socket_went() {
+        let dir = std::env::temp_dir().join(format!("temzdf-rebind-idle-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let socket = dir.join("i.sock");
+        let server = idle_session("i", &dir, &socket);
+        assert!(wait_until(|| probe(&socket).is_some()), "started");
+        let first = proto::file_id(&socket);
+        std::fs::remove_file(&socket).unwrap();
+        assert!(wait_until(|| proto::file_id(&socket).is_some_and(|id| Some(id) != first)), "made again");
+        let info = probe(&socket).expect("the new socket answers");
+        assert_eq!((info.name.as_str(), info.clients), ("i", 0));
+        let mut s = Stream::connect(&socket).unwrap();
+        proto::send(&mut s, &ClientMsg::Kill).unwrap();
+        assert!(matches!(proto::recv::<ServerMsg>(&mut s), Ok(Some(ServerMsg::Done(Ok(()))))));
+        server.join().unwrap().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "Miri has no Unix sockets")]
+    fn a_session_nobody_is_attached_to_ends_when_it_cannot_listen_again() {
+        let dir = std::env::temp_dir().join(format!("temzdf-unreachable-idle-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let socket = dir.join("u.sock");
+        let server = idle_session("u", &dir, &socket);
+        assert!(wait_until(|| probe(&socket).is_some()), "started");
+        // Socket and lock file gone, a new lock file held by another
+        // server starting (not listening yet).
+        std::fs::remove_file(&socket).unwrap();
+        std::fs::remove_file(socket.with_extension("lock")).unwrap();
+        let theirs = std::fs::File::create(socket.with_extension("lock")).unwrap();
+        theirs.lock().unwrap();
+        assert!(wait_until(|| server.is_finished()), "ended");
+        server.join().unwrap().unwrap();
+        assert!(socket.symlink_metadata().is_err(), "nothing made at the path");
+        drop(theirs);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "Miri has no Unix sockets")]
+    fn a_session_nobody_is_attached_to_ends_when_another_server_answers_where_its_socket_was() {
+        let dir = std::env::temp_dir().join(format!("temzdf-replaced-idle-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let socket = dir.join("o.sock");
+        let server = idle_session("o", &dir, &socket);
+        assert!(wait_until(|| probe(&socket).is_some()), "started");
+        std::fs::remove_file(&socket).unwrap();
+        // Takes connections (the kernel's backlog).
+        let other = Listener::bind(&socket).unwrap();
+        assert!(wait_until(|| server.is_finished()), "ended");
+        server.join().unwrap().unwrap();
+        assert!(socket.symlink_metadata().is_ok(), "the other server's socket stays");
+        drop(other);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

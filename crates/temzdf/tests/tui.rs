@@ -1502,7 +1502,7 @@ fn action_detach_detaches_the_operating_client_only() {
 }
 
 #[test]
-fn a_server_whose_socket_is_gone_ends() {
+fn a_server_nobody_is_attached_to_listens_again_until_another_server_answers_there() {
     let env = Env::new("orphan");
     // Killed however the test ends; its output kept out of the test's.
     struct Kill(std::process::Child);
@@ -1526,9 +1526,19 @@ fn a_server_whose_socket_is_gone_ends() {
         assert!(std::time::Instant::now() < deadline, "the server never listened");
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
-    // Removed (a test's temporary directory going, another server taking
-    // the name): nobody can reach the session any more.
+    // Removed (a cleaner, a client that took it for stale): made again.
+    let first = temzdf_protocol::file_id(&socket);
     std::fs::remove_file(&socket).unwrap();
+    let deadline = std::time::Instant::now() + tuitest::TIMEOUT;
+    while temzdf_protocol::file_id(&socket).is_none_or(|id| Some(id) == first) {
+        assert!(std::time::Instant::now() < deadline, "never listening again");
+        assert!(server.0.try_wait().unwrap().is_none(), "the server ended");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    // Replaced by another server's: the name is that one's now, and
+    // nobody can reach this session.
+    std::fs::remove_file(&socket).unwrap();
+    let _other = temzdf_protocol::Listener::bind(&socket).unwrap();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     loop {
         if server.0.try_wait().unwrap().is_some() {

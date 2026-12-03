@@ -321,6 +321,31 @@ git log), and why:
   image's own buffer, smaller ones inside it (`temzdf-protocol`'s
   `send_server`, `recv_server`, `shared.rs`; numbers in
   `doc/dev/performance.md`).
+- **A session's socket file.** A server holds its session's lock
+  (`NAME.lock` beside `NAME.sock`) for its whole life, from before it
+  binds. A client removes a socket nothing answers on only while it holds
+  that lock itself, checking again that nothing accepts first, so a
+  server starting meanwhile waits and binds after; it removes nothing
+  when the lock file is missing, as a live server may hold the lock of a
+  file removed since (the next server of that name removes the socket),
+  and the client that started a server waits for it without removing
+  anything (`crates/temzdf-protocol/src/discovery.rs`). Every 2 s the
+  server checks that the file at its path is still the one it made; when
+  it is not: where nothing answers it listens there again (taking the
+  lock again if its file went too), whether or not a client is attached,
+  so a cleaner of `/tmp` or of the runtime directory never kills its
+  programs; where another server answers, a session in use carries on
+  (unreachable for new clients) and one nobody is attached to ends; one
+  nobody is attached to that cannot listen again ends too
+  (`socket_check` in `crates/temzdf-server/src/daemon.rs`). History: from
+  ad59640 a session ended when its socket went; d64bc48 (2026-10-28)
+  kept sessions in use alive but still ended those nobody was attached
+  to; on 2026-12-04 the user decided that those listen again as well,
+  after a client probing a starting server removed its new socket (it
+  let go of the lock between checking and removing) and sessions not
+  attached yet ended under load. Consequence: a server whose whole
+  directory went (a test's temporary directory) makes it again and lives
+  on until it is killed.
 - **Windows (2026-11-23, transport only, the server not yet run
   there).** Sessions and forward search use Unix domain sockets there
   too: `temzdf-protocol`'s `Stream` and `Listener` (`transport.rs`) wrap
