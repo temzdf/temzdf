@@ -3,6 +3,7 @@
 //! terminal, so the standalone viewer, headless rendering and the session
 //! server share it. See doc/design/session-server.md.
 
+mod accept;
 pub mod action;
 mod clip;
 pub mod daemon;

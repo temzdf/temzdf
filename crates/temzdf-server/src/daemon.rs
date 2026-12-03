@@ -842,11 +842,12 @@ fn start_writer(stream: Stream, rx: mpsc::Receiver<ServerMsg>, shared_memory: Ar
 /// Accept connections on `listener` into the event loop.
 fn accept(listener: Listener, tx: Sender<Event>) -> Result<()> {
     std::thread::Builder::new().name("temzdf-accept".into()).spawn(move || {
-        for stream in listener.incoming().flatten() {
-            if tx.send(Event::Connected(stream)).is_err() {
-                return;
-            }
-        }
+        crate::accept::accept_loop(
+            listener.incoming(),
+            |stream| tx.send(Event::Connected(stream)).is_ok(),
+            std::thread::sleep,
+            crate::accept::log_accept_error("the session's socket"),
+        );
     })?;
     Ok(())
 }

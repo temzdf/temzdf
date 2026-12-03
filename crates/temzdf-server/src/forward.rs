@@ -125,11 +125,9 @@ fn serve_at(path: PathBuf, deliver: impl Fn(Forward) -> bool + Send + 'static) -
     let stop = Arc::new(AtomicBool::new(false));
     let stopped = stop.clone();
     std::thread::Builder::new().name("temzdf-ipc".into()).spawn(move || {
-        for stream in listener.incoming() {
-            if stopped.load(Ordering::SeqCst) {
-                return;
-            }
-            let Ok(mut stream) = stream else { continue };
+        // Stopped: checked before each accept's result, a failed one too.
+        let incoming = listener.incoming().take_while(|_| !stopped.load(Ordering::SeqCst));
+        let handle = |mut stream: Stream| {
             // A client that sends nothing must not hold the others up.
             let _ = stream.set_read_timeout(Some(REQUEST_TIMEOUT));
             let _ = stream.set_write_timeout(Some(REQUEST_TIMEOUT));
@@ -138,14 +136,17 @@ fn serve_at(path: PathBuf, deliver: impl Fn(Forward) -> bool + Send + 'static) -
             let reply = match decode(&line).filter(|_| ok) {
                 Some(req) => {
                     if !deliver(req) {
-                        return;
+                        return false;
                     }
                     "ok\n"
                 }
                 None => "error\n",
             };
             let _ = stream.write_all(reply.as_bytes());
-        }
+            true
+        };
+        let log = crate::accept::log_accept_error("a forward-search socket");
+        crate::accept::accept_loop(incoming, handle, std::thread::sleep, log);
     })?;
     Ok(Server { path, stop })
 }
