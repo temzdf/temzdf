@@ -367,6 +367,10 @@ impl Session {
                 for e in self.webviews.values_mut() {
                     e.gone = Some(why.clone());
                 }
+                // Let go at once (reaped, its profile removed), not when
+                // the next page opens or the last one closes; the pages
+                // keep saying it went.
+                self.drop_browser();
                 Outcome::Redraw
             }
         }
@@ -761,6 +765,23 @@ pub(super) mod tests {
         let last = s.webviews.keys().copied().next().unwrap();
         s.webview_remove(last);
         assert!(s.browser.is_none() && s.webviews_closing.is_empty());
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "Miri cannot spawn processes (fixtures, programs)")]
+    #[cfg_attr(not(unix), ignore = "the fixtures need TeX (none on Windows yet)")]
+    fn a_browser_that_went_is_let_go_at_once_its_pages_saying_so() {
+        let (mut s, _rx, _sent, _) = shown_page();
+        let buf = s.pane_buffer(s.focus()).unwrap();
+        s.webviews_closing.insert(99);
+        s.webview_incoming(Incoming::Closed("it crashed".into()));
+        assert!(s.browser.is_none(), "let go");
+        assert!(s.webviews_closing.is_empty());
+        let text = super::super::tests::screen_text(&s.frame(), s.geometry);
+        assert!(text.iter().any(|r| r.contains("the browser exited: it crashed")), "{text:#?}");
+        // The page goes with nothing to tell.
+        s.webview_remove(buf);
+        assert!(s.webviews.is_empty() && s.browser.is_none());
     }
 
     #[test]
