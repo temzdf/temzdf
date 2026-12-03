@@ -126,6 +126,27 @@ planned work stays in `todo.md`.
   kill too). A fix: the session waits for the storage worker's queue
   before it ends.
 
+## Webview panes
+
+- **On Windows a change's screencast frame is sometimes never sent**
+  (2026-12-04, Edge in the Windows VM; about 1% of runs of
+  `two_pages_of_one_browser_both_draw`, never on Linux). After a
+  `Runtime.evaluate` that changes the page succeeds, the browser sends
+  nothing on the pipe for 15 s and more, while temzdf's reader keeps
+  reading other messages; the page has the change (it is visible, loaded,
+  coloured); only a further change to the page brings a frame, already
+  showing it. So a still page can stay drawn as it was until it changes
+  again. Measured with every message logged as read from the pipe: no
+  frame limit (none were un-acked) and no capture interval tells the lost
+  ones apart. Not known: whether Chrome on Windows does it too (only Edge
+  was tried), and which recovery works (`Page.stopScreencast` and
+  `startScreencast` again, or `Page.captureScreenshot`, are untried; a
+  change to the page works but is not ours to make). A fix would ask for
+  a frame when none came some hundreds of milliseconds after input or a
+  script; the tests that wait for one frame after one change (that one,
+  the hidden page's last step, the first test's scroll and zoom) fail on
+  Windows meanwhile.
+
 ## GUI client
 
 - **A DPI set after `temzdf-gui` started on X11 without one is not
