@@ -249,7 +249,14 @@ request and routes it to the panes showing that PDF.
   best in Ghostty among the tested terminals: layered kitty placements work
   there, while WezTerm needed whole-frame compositing); the pty itself comes
   from `portable-pty` (or `rustix`), since libghostty-vt does not spawn
-  processes.
+  processes. Deleting a terminal hangs its program up and nothing more
+  (the user, 2026-12-04): on Unix SIGHUP to the program's process group,
+  as terminal emulators, tmux and zellij do, so programs started with
+  `nohup` or `setsid` go on (a kill a second later, kept from
+  portable-pty's `kill` until then, is gone); the pty's waiter thread
+  stays until such a program ends and reaps it, and when the session
+  ends it is left to init. On Windows closing ConPTY is the hang-up
+  ("Windows" below).
 
 ## Tab pages (decided 2026-10-27, with the user)
 

@@ -1275,21 +1275,53 @@ fn a_terminal_closes_when_its_program_exits_although_jobs_hold_the_pty() {
 #[cfg(target_os = "linux")]
 #[test]
 #[cfg_attr(miri, ignore = "Miri cannot open a pty")]
-fn deleting_a_terminal_ends_a_program_that_ignores_hangups_without_waiting() {
+fn deleting_a_terminal_hangs_its_program_up_and_no_more() {
     let (mut s, rx) = terminal_session(&["sh", "-c", "trap '' HUP; echo ready; exec sleep 1000"]);
     wait_text(&mut s, &rx, |r| r[0] == "ready");
-    let buf = s.panes[&s.focus()].buffer();
-    let pid = s.terms[&buf].term.pid().unwrap();
+    let ignoring = s.panes[&s.focus()].buffer();
+    let survivor = Survivor(s.terms[&ignoring].term.pid().unwrap());
+    // A pane stays when both go.
     cmd(&mut s, "split", &["right"]).unwrap();
+    float(&mut s, &["sleep", "1000"], &[]);
+    let ordinary = s.panes[&s.focus()].buffer();
+    let ended = s.terms[&ordinary].term.pid().unwrap();
     let start = Instant::now();
-    s.run_command("delete-buffer", &[ScriptValue::Num(buf as f64)], Instant::now()).unwrap();
+    for buf in [ignoring, ordinary] {
+        s.run_command("delete-buffer", &[ScriptValue::Num(buf as f64)], Instant::now()).unwrap();
+    }
     assert!(start.elapsed() < Duration::from_millis(100), "the session waited {:?}", start.elapsed());
-    // Hung up, then killed a second later, and reaped (no zombie).
-    let proc = std::path::PathBuf::from(format!("/proc/{pid}"));
+    // An ordinary program ends on the hang-up, and is reaped (no zombie).
+    let gone = |pid: i32| !std::path::Path::new(&format!("/proc/{pid}")).exists();
     let deadline = Instant::now() + Duration::from_secs(5);
-    while proc.exists() {
-        assert!(Instant::now() < deadline, "{pid} is still there");
+    while !gone(ended) {
+        assert!(Instant::now() < deadline, "{ended} is still there");
         std::thread::sleep(Duration::from_millis(50));
+    }
+    // One ignoring SIGHUP goes on (as nohup'd programs do in terminal
+    // emulators), past the second after which it was killed before.
+    std::thread::sleep(Duration::from_millis(1500).saturating_sub(start.elapsed()));
+    let stat = std::fs::read_to_string(format!("/proc/{}/stat", survivor.0)).unwrap_or_default();
+    let state = stat.rsplit_once(") ").map(|(_, rest)| &rest[..1]);
+    assert!(matches!(state, Some(s) if s != "Z"), "{} ended: {stat:?}", survivor.0);
+    // Once it ends, the waiter reaps it.
+    let pid = survivor.0;
+    drop(survivor);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !gone(pid) {
+        assert!(Instant::now() < deadline, "{pid} was not reaped");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// A program a test left running on purpose, killed when the test ends
+/// (also when it fails).
+#[cfg(target_os = "linux")]
+struct Survivor(i32);
+
+#[cfg(target_os = "linux")]
+impl Drop for Survivor {
+    fn drop(&mut self) {
+        let _ = std::process::Command::new("kill").args(["-KILL", &self.0.to_string()]).status();
     }
 }
 

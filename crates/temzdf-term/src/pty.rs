@@ -11,8 +11,10 @@
 //! - A waiter thread reaps the program and reports its exit (not the pty's
 //!   end-of-file: jobs left in the background may keep the pty open, and
 //!   ConPTY keeps its output open until it is closed).
-//! - Dropping [`Pty`] hangs the program's process group up and kills it a
-//!   second later if it is still there; the threads end on their own.
+//! - Dropping [`Pty`] hangs the program's process group up and nothing
+//!   more, as terminal emulators, tmux and zellij do: programs ignoring
+//!   SIGHUP (`nohup`, `setsid`) go on, and the waiter reaps them whenever
+//!   they end. The other threads end on their own.
 //!
 //! On Windows the pty is the in-box ConPTY (portable-pty's; terminal panes
 //! need Windows 10 1809 or later, [`supported`]), whose pipes block: the
@@ -48,9 +50,6 @@ const OUTPUT_LIMIT: usize = 4 << 20;
 const POLL: Duration = Duration::from_millis(200);
 /// After the program exits, how long its last output may take to arrive.
 const LAST_OUTPUT: Duration = Duration::from_millis(300);
-/// From the hang-up to the kill, for programs ignoring SIGHUP.
-#[cfg(unix)]
-const KILL_AFTER: Duration = Duration::from_secs(1);
 
 pub(crate) struct Pty {
     /// `None` only while dropped (Windows closes it on a thread of its own).
@@ -59,7 +58,8 @@ pub(crate) struct Pty {
     backlog: Arc<Backlog>,
     /// The terminal is gone: threads stop.
     stop: Arc<AtomicBool>,
-    /// The program was reaped (for Unix's kill after the hang-up).
+    /// The program was reaped: its PID may be someone else's now, so no
+    /// hang-up goes to it (Unix), and nothing is ended (Windows).
     #[cfg_attr(not(unix), allow(dead_code))]
     reaped: Arc<AtomicBool>,
     pid: Option<i32>,
@@ -146,8 +146,8 @@ pub(crate) fn before_spawn() {}
 impl Pty {
     /// Drive `child` on `master`; events go to `sink`. If it cannot be set
     /// up (a thread that cannot start), what was made goes: the program
-    /// ended as dropping [`Pty`] ends it, and reaped, the threads started
-    /// stopped.
+    /// hung up as dropping [`Pty`] hangs it up, and reaped once it ends
+    /// ([`reap`]), the threads started stopped.
     pub(crate) fn start(
         master: Box<dyn MasterPty + Send>,
         child: Box<dyn Child + Send + Sync>,
@@ -170,11 +170,10 @@ impl Pty {
         match pty.start_threads(&mut child, sink) {
             Ok(()) => Ok(pty),
             Err(e) => {
-                let (pid, reaped) = (pty.pid, pty.reaped.clone());
                 // The threads stop, the program is hung up.
                 drop(pty);
                 if let Some(child) = child {
-                    reap(child, pid, &reaped);
+                    reap(child);
                 }
                 Err(e)
             }
@@ -276,8 +275,10 @@ fn streams(master: &dyn MasterPty) -> io::Result<(Box<dyn Read + Send>, Box<dyn 
 
 impl Drop for Pty {
     fn drop(&mut self) {
-        // Deleting the terminal ends its program, as closing a terminal
-        // window does: hang its process group up, kill it if it stays.
+        // Deleting the terminal hangs its program up, as closing a terminal
+        // window does, and nothing more: a program ignoring SIGHUP stays
+        // (the user's choice, 2026-12-04), and the waiter reaps it once it
+        // ends.
         self.stop.store(true, Ordering::SeqCst);
         self.input.close();
         self.backlog.wake();
@@ -285,13 +286,6 @@ impl Drop for Pty {
         {
             let Some(pid) = self.pid.filter(|_| !self.reaped.load(Ordering::SeqCst)) else { return };
             signal(pid, rustix::process::Signal::HUP);
-            let reaped = self.reaped.clone();
-            let _ = std::thread::Builder::new().name("temzdf-pty-kill".into()).spawn(move || {
-                std::thread::sleep(KILL_AFTER);
-                if !reaped.load(Ordering::SeqCst) {
-                    signal(pid, rustix::process::Signal::KILL);
-                }
-            });
         }
         #[cfg(windows)]
         {
@@ -319,34 +313,33 @@ impl Drop for Pty {
 }
 
 /// Reap the program of a terminal that could not be set up (no waiter
-/// took it), once hung up (dropping [`Pty`]): killed if it is still there
-/// [`KILL_AFTER`] later (waited for here: the kill's thread may not start
-/// either).
+/// took it), once hung up (dropping [`Pty`]): on a thread of its own that
+/// waits for it however long it stays, as the waiter would have. Should
+/// that thread not start either, it is reaped if it ended already, and
+/// otherwise let go: a zombie until the server ends, rather than a kill
+/// or a session held up.
 #[cfg(unix)]
-fn reap(mut child: Box<dyn Child + Send + Sync>, pid: Option<i32>, reaped: &AtomicBool) {
-    let deadline = std::time::Instant::now() + KILL_AFTER;
-    while matches!(child.try_wait(), Ok(None)) {
-        if std::time::Instant::now() >= deadline {
-            match pid {
-                Some(pid) => signal(pid, rustix::process::Signal::KILL),
-                None => {
-                    let _ = child.kill();
-                }
-            }
+fn reap(mut child: Box<dyn Child + Send + Sync>) {
+    // Handed over once the thread runs: if it cannot start, the program is
+    // still here.
+    let (give, take) = std::sync::mpsc::sync_channel::<Box<dyn Child + Send + Sync>>(1);
+    let started = std::thread::Builder::new().name("temzdf-pty-reap".into()).spawn(move || {
+        if let Ok(mut child) = take.recv() {
             let _ = child.wait();
-            break;
         }
-        std::thread::sleep(Duration::from_millis(10));
+    });
+    if started.is_ok() {
+        let _ = give.send(child);
+    } else {
+        let _ = child.try_wait();
     }
-    reaped.store(true, Ordering::SeqCst);
 }
 
 /// On Windows nothing is left to reap: dropping [`Pty`] ended what it
 /// ends, and the process handle closes.
 #[cfg(windows)]
-fn reap(child: Box<dyn Child + Send + Sync>, _: Option<i32>, reaped: &AtomicBool) {
+fn reap(child: Box<dyn Child + Send + Sync>) {
     drop(child);
-    reaped.store(true, Ordering::SeqCst);
 }
 
 /// Send `sig` to the program's process group (the pty's session leader

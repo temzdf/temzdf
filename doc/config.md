@@ -648,7 +648,10 @@ cursor and scroll.
   extension, anything else as text); `terminal({ pane? })` starts a new
   shell in a pane (the focused one) instead of what it shows (`:terminal`);
   `deleteBuffer(id?)`
-  ends a terminal's program or closes a document and closes its panes.
+  hangs a terminal's program up (SIGHUP to its process group on Unix,
+  its console closed on Windows) or closes a document, and closes its
+  panes; a program that ignores the hang-up (`nohup`, `setsid`) goes on,
+  as when a terminal emulator's window closes.
   A Markdown viewer's buffer is its document (kind `markdown`) in either
   mode, and its panes are of kind `markdown` in either mode: switching
   modes keeps it, `deleteBuffer` closes its panes in both modes, and
