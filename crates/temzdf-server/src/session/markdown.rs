@@ -584,10 +584,17 @@ impl Session {
         let mtime = std::fs::metadata(&canonical).and_then(|m| m.modified()).ok();
         let id = self.alloc_id();
         let events = self.events.clone();
-        let watcher = temzdf_watchfs::watch_file(&canonical, move || {
+        let watcher = match temzdf_watchfs::watch_file(&canonical, move || {
             events(SessionEvent::Markdown(id));
-        })
-        .ok();
+        }) {
+            Ok(w) => Some(w),
+            Err(e) => {
+                if let Some(m) = super::text::watch_failed(&canonical, &e) {
+                    self.message(&m);
+                }
+                None
+            }
+        };
         let name = crate::paths::display_name(&canonical);
         self.md_docs.insert(
             id,

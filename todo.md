@@ -122,6 +122,12 @@ server on one `Session`). Next and open:
   browser drawing, PNG frames decoded, messages sent): pacing it, as
   long as no other client waits on it, is for later (2026-12-03; it keeps
   only the last image of each key since, `doc/design/gui-client.md`).
+- Watching files (`crates/temzdf-watchfs`, one watcher per process since
+  2026-12-04), left out of that change: watching again when a watched
+  directory itself is removed and made again (auto-reload stops then, as
+  before); Windows' finer points of case (`ß` and `ẞ`) and 8.3 short
+  names when names are compared; falling back to polling (notify's
+  `PollWatcher`) where inotify cannot be used.
 - Moving the PDF and Markdown panes' `Ctrl`+wheel zoom onto the
   `CtrlWheel` event (the webview pane's since 2026-12-03), so that scripts
   decide it there too.

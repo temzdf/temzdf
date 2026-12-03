@@ -145,6 +145,24 @@ fn a_directory_through_a_symlink_is_watched_once() {
 
 #[test]
 #[cfg_attr(miri, ignore = "inotify")]
+fn lost_events_and_errors_reach_every_file() {
+    let (d1, d2) = (scratch("rescan-1"), scratch("rescan-2"));
+    let hub = Hub::new();
+    let (_w1, r1) = watch(&hub, &d1.join("one"));
+    let (_w2, r2) = watch(&hub, &d2.join("two"));
+    let overflow = notify::Event::new(notify::EventKind::Other).set_flag(notify::event::Flag::Rescan);
+    hub.dispatch(Ok(overflow));
+    assert!(heard(&r1, Duration::ZERO) && heard(&r2, Duration::ZERO));
+    hub.dispatch(Err(Error::generic("test")));
+    assert!(heard(&r1, Duration::ZERO) && heard(&r2, Duration::ZERO));
+    // An event about another file reaches neither.
+    let other = notify::Event::new(notify::EventKind::Any).add_path(d1.join("three"));
+    hub.dispatch(Ok(other));
+    assert!(!heard(&r1, Duration::ZERO) && !heard(&r2, Duration::ZERO));
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "inotify")]
 fn a_callback_may_watch_and_drop_watchers() {
     let dir = scratch("reentrant");
     let (a, b) = (dir.join("a"), dir.join("b"));
@@ -191,4 +209,27 @@ fn a_missing_directory_is_an_error() {
     let dir = std::env::temp_dir().join(format!("temzdf-watchfs-{}-missing", std::process::id()));
     let e = Hub::new().register(&dir.join("f"), Box::new(|| {})).unwrap_err();
     assert!(matches!(e.kind, ErrorKind::PathNotFound), "{e:?}");
+}
+
+#[test]
+fn a_limit_reached_names_the_setting_to_raise() {
+    let full = describe(&Error::new(ErrorKind::MaxFilesWatch));
+    assert!(full.starts_with("auto-reload is off: "), "{full}");
+    if cfg!(target_os = "linux") {
+        assert!(full.contains("fs.inotify.max_user_watches"), "{full}");
+        let instances = describe(&Error::io(std::io::Error::from_raw_os_error(24)));
+        assert!(instances.contains("fs.inotify.max_user_instances"), "{instances}");
+    }
+    assert_eq!(limit_setting(&Error::path_not_found()), None);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "the file system")]
+fn watching_fails_under_a_directory_made_to_fail() {
+    let dir = scratch("injected");
+    let guard = testing::fail_under(&dir);
+    let e = watch_file(&dir.join("f"), || {}).unwrap_err();
+    assert!(matches!(e.kind, ErrorKind::MaxFilesWatch), "{e:?}");
+    drop(guard);
+    watch_file(&dir.join("f"), || {}).unwrap();
 }

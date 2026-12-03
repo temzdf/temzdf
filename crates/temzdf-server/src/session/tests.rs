@@ -2827,6 +2827,37 @@ fn text_session(name: &str, content: &str) -> (Session, PathBuf) {
 
 #[test]
 #[cfg_attr(miri, ignore = "the file system")]
+fn a_text_file_that_cannot_be_watched_is_said_once() {
+    let dir = std::env::temp_dir().join(format!("temzdf-text-{}-unwatched", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("unwatched.txt");
+    std::fs::write(&path, "x\n").unwrap();
+    let _failing = temzdf_watchfs::testing::fail_under(&dir);
+    let sink: EventSink = Arc::new(|_| true);
+    let settings = Settings { serve_forward: false, script: None };
+    let mut s = Session::new("test".into(), GEOMETRY, Hints::default(), settings, sink);
+    default_mappings(&mut s.modes);
+    s.start(PaneSpec::File(path.clone()), None).unwrap();
+    let said = |s: &Session| {
+        s.notices
+            .iter()
+            .filter(|n| n.text.starts_with("unwatched.txt: auto-reload is off: "))
+            .map(|n| n.text.clone())
+            .collect::<Vec<_>>()
+    };
+    let notes = said(&s);
+    assert_eq!(notes.len(), 1, "{:?}", s.notices.iter().map(|n| &n.text).collect::<Vec<_>>());
+    if cfg!(target_os = "linux") {
+        assert!(notes[0].contains("fs.inotify.max_user_watches"), "the setting to raise: {}", notes[0]);
+    }
+    // Writing watches again: it fails alike, and is not said again.
+    s.run_command("write", &[], Instant::now()).unwrap();
+    assert_eq!(said(&s).len(), 1);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "the file system")]
 fn panes_record_when_they_were_focused_and_new_panes_where_they_came_from() {
     let (mut s, path) = text_session("from.txt", "x\n");
     let num = |n: PaneId| ScriptValue::Num(f64::from(n));

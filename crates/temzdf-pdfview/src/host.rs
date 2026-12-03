@@ -71,7 +71,7 @@ impl Opening {
     pub fn finish(self, info: DocInfo, doc: SharedDocument, options: HostOptions) -> DocumentHost {
         let (watcher, watcher_error) = match self.watcher {
             Ok(w) => (Some(w), None),
-            Err(e) => (None, Some(format!("auto-reload disabled: {e}"))),
+            Err(e) => (None, Some(temzdf_watchfs::describe(&e))),
         };
         DocumentHost {
             path: self.path,

@@ -37,6 +37,8 @@ pub(super) struct TextEntry {
     pub basemode: Option<String>,
     /// Watches its file (kept alive here).
     watcher: Option<temzdf_watchfs::FileWatcher>,
+    /// Why watching its file failed last, said once.
+    watch_error: Option<String>,
     /// The modification time last told in FileChangedOnDisk (once per
     /// change, however many events it makes).
     disk_seen: Option<std::time::SystemTime>,
@@ -60,6 +62,16 @@ pub(super) const BUFFER_ATTRS: &[(&str, &str)] = &[
         "its text cannot be changed: edits, undo and reload fail (Vim's 'nomodifiable'; the Markdown viewer's text)",
     ),
 ];
+
+/// What to tell the user when watching `path` failed: auto-reload is off
+/// and why. Nothing when its directory is not there (a new file in a
+/// directory still to make): it is watched again once written.
+pub(super) fn watch_failed(path: &std::path::Path, e: &temzdf_watchfs::Error) -> Option<String> {
+    if matches!(e.kind, temzdf_watchfs::ErrorKind::PathNotFound) {
+        return None;
+    }
+    Some(format!("{}: {}", crate::paths::display_name(path), temzdf_watchfs::describe(e)))
+}
 
 /// The error an edit of a `nomodifiable` buffer gets (Vim's E21).
 pub(super) const NOT_MODIFIABLE: &str = "the buffer is not modifiable";
@@ -416,6 +428,7 @@ impl Session {
                 invocation: 0,
                 basemode: None,
                 watcher: None,
+                watch_error: None,
                 disk_seen: None,
                 attrs: Vec::new(),
                 swap: None,
@@ -704,12 +717,23 @@ impl Session {
     fn watch_text(&mut self, buf: BufferId) {
         let events = self.events.clone();
         let Some(t) = self.texts.get_mut(&buf) else { return };
-        t.watcher = t.file.as_ref().and_then(|f| {
-            temzdf_watchfs::watch_file(&f.path, move || {
-                events(super::SessionEvent::TextFile(buf));
-            })
-            .ok()
-        });
+        let Some(f) = &t.file else {
+            t.watcher = None;
+            return;
+        };
+        let (watcher, error) = match temzdf_watchfs::watch_file(&f.path, move || {
+            events(super::SessionEvent::TextFile(buf));
+        }) {
+            Ok(w) => (Some(w), None),
+            Err(e) => (None, watch_failed(&f.path, &e)),
+        };
+        t.watcher = watcher;
+        // Said once, not again at each write while it keeps failing alike.
+        let say = error.is_some() && error != t.watch_error;
+        t.watch_error = error.clone();
+        if say && let Some(m) = error {
+            self.message(&m);
+        }
     }
 
     /// A watcher saw `buf`'s file change: when it differs from what was

@@ -47,12 +47,43 @@ impl Drop for FileWatcher {
 /// file name; that survives the inode changing. Symlinks are resolved and
 /// their target is watched as well. Where the file system ignores the case
 /// of names, names are compared ignoring it ([`temzdf_paths::fold`]):
-/// events may name the file in another case than `path`.
+/// events may name the file in another case than `path`. When the system
+/// dropped events (they overflowed) or the watcher reported an error,
+/// every watched file's `on_change` is called: compare what you know of
+/// the file (its modification time) before reloading.
 pub fn watch_file(path: &Path, on_change: impl Fn() + Send + 'static) -> Result<FileWatcher> {
     let abs = std::path::absolute(path)?;
+    if let Some(e) = testing::injected_failure(&abs) {
+        return Err(e);
+    }
     let hub = global();
     let id = hub.register(&abs, Box::new(on_change))?;
     Ok(FileWatcher { hub: hub.clone(), id })
+}
+
+/// Why watching failed, for the user: auto-reload is off, the reason, and
+/// the system's setting to raise when a limit was reached.
+pub fn describe(e: &Error) -> String {
+    let hint = limit_setting(e).map(|s| format!(" (raise {s})")).unwrap_or_default();
+    format!("auto-reload is off: {e}{hint}")
+}
+
+/// The system's setting whose limit `e` says was reached, if it is one.
+pub fn limit_setting(e: &Error) -> Option<&'static str> {
+    // EMFILE and ENOSPC are 24 and 28 on Linux, the BSDs and macOS.
+    const EMFILE: i32 = 24;
+    const ENOSPC: i32 = 28;
+    let linux = cfg!(any(target_os = "linux", target_os = "android"));
+    match &e.kind {
+        ErrorKind::MaxFilesWatch if linux => Some("fs.inotify.max_user_watches"),
+        ErrorKind::Io(io) if linux && io.raw_os_error() == Some(ENOSPC) => Some("fs.inotify.max_user_watches"),
+        // inotify_init: too many instances (or too many open files).
+        ErrorKind::Io(io) if linux && io.raw_os_error() == Some(EMFILE) => {
+            Some("fs.inotify.max_user_instances, or the limit of open files")
+        }
+        ErrorKind::Io(io) if io.raw_os_error() == Some(EMFILE) => Some("the limit of open files"),
+        _ => None,
+    }
 }
 
 /// The process's hub.
@@ -214,13 +245,18 @@ impl Hub {
         drop(reg);
     }
 
-    /// Call the callbacks of the files `res` is about, with the hub
-    /// unlocked.
+    /// Call the callbacks of the files `res` is about (all of them when
+    /// events were lost or the watcher failed), with the hub unlocked.
     fn dispatch(&self, res: Result<notify::Event>) {
         let calls: Vec<Callback> = {
             let st = self.lock();
+            let all = || st.regs.values().map(|r| r.on_change.clone()).collect();
             match &res {
-                Err(_) => Vec::new(),
+                Err(e) => {
+                    eprintln!("temzdf: file watcher: {e}");
+                    all()
+                }
+                Ok(ev) if ev.need_rescan() => all(),
                 Ok(ev) if ev.kind.is_access() => Vec::new(),
                 Ok(ev) => {
                     let about: Vec<(FileId, &OsStr)> = ev
@@ -274,6 +310,41 @@ fn add_dirs(watcher: &mut notify::RecommendedWatcher, dirs: &[&Path]) -> Result<
     }
     let _ = paths.commit();
     Err(e)
+}
+
+/// For other crates' tests: make watching fail.
+#[doc(hidden)]
+pub mod testing {
+    use std::path::{Path, PathBuf};
+    use std::sync::{Mutex, PoisonError};
+
+    use crate::{Error, ErrorKind};
+
+    static FAILING: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+    /// While the guard lives, watching a file under `dir` fails as if the
+    /// system's limit of watches was reached.
+    pub fn fail_under(dir: &Path) -> FailGuard {
+        let dir = std::path::absolute(dir).unwrap_or_else(|_| dir.to_owned());
+        FAILING.lock().unwrap_or_else(PoisonError::into_inner).push(dir.clone());
+        FailGuard(dir)
+    }
+
+    pub struct FailGuard(PathBuf);
+
+    impl Drop for FailGuard {
+        fn drop(&mut self) {
+            FAILING.lock().unwrap_or_else(PoisonError::into_inner).retain(|d| *d != self.0);
+        }
+    }
+
+    pub(crate) fn injected_failure(abs: &Path) -> Option<Error> {
+        let failing = FAILING.lock().unwrap_or_else(PoisonError::into_inner);
+        failing
+            .iter()
+            .any(|d| abs.starts_with(d))
+            .then(|| Error::new(ErrorKind::MaxFilesWatch).add_path(abs.to_owned()))
+    }
 }
 
 #[cfg(test)]
