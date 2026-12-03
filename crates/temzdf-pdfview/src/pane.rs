@@ -814,7 +814,13 @@ impl PdfPane {
         {
             return;
         }
-        self.back.push(here);
+        self.push_back(here);
+    }
+
+    /// Put a place on the back history (the oldest goes past
+    /// `HISTORY_LIMIT`); the forward history is gone.
+    fn push_back(&mut self, place: (Target, f32)) {
+        self.back.push(place);
         if self.back.len() > HISTORY_LIMIT {
             self.back.remove(0);
         }
@@ -1187,8 +1193,7 @@ impl PdfPane {
     fn submit_search(&mut self) {
         let origin = self.search_origin.take();
         if let Some((pos, sx, _)) = origin {
-            self.back.push((pos, sx));
-            self.forward.clear();
+            self.push_back((pos, sx));
         }
         if self.search.is_active() && self.search.current.is_none() {
             self.pending_first_hit = Some(origin.map_or_else(|| self.viewer.top_position(), |o| o.0));
@@ -1840,6 +1845,17 @@ mod tests {
         s.viewer.goto(Target { page: 1, y: None }, false, now);
         s.command(Command::PrevMatch, None, now);
         assert_eq!(s.search.current, Some((0, 0)));
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "Miri cannot spawn processes (fixtures, programs)")]
+    #[cfg_attr(not(unix), ignore = "the fixtures need TeX (none on Windows yet)")]
+    fn searches_keep_the_back_history_bounded() {
+        let mut s = session();
+        for i in 0..HISTORY_LIMIT + 20 {
+            s.search_for(&format!("q{i}"));
+        }
+        assert_eq!(s.back.len(), HISTORY_LIMIT);
     }
 
     #[test]

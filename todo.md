@@ -285,6 +285,20 @@ server on one `Session`). Next and open:
 - A way to turn undo off for a buffer (Vim's `undolevels=-1` for one
   buffer): the ff list's buffer gets an undo step for every write, kept
   for nothing.
+- The text undo history has no limit (found looking for memory that only
+  grows, 2026-12-04): every edit stays, and so does every reload of a file
+  changed on disk (`Buffer::reload`, `crates/temzdf-texteditor/src/buffer.rs`,
+  one undoable step each), so a file another program rewrites often, kept
+  open, grows without end. For the user to decide: limits like Vim's
+  `undolevels` (steps kept) and `undoreload` (a file longer than this many
+  lines is reloaded without an undo step), and their defaults.
+- Functions of mappings removed (`keymap.remove`, `keymap.clear`) or
+  overwritten stay registered in the script host for good (the prelude's
+  `registered` and the host's functions; hooks taken off and functions
+  `schedule()` registered are let go since 2026-12-04). One may still be
+  in use: `keymap.get` gives it back, and it can be mapped again or
+  scheduled. Letting them go needs a count of the mappings, modes
+  (`fallback`, `keepalive`) and conditions using each.
 - The Windows port (`doc/survey/windows-port.md`, 2026-11-22). Work
   happens on the branch `windows-port`. On Windows the GUI client is the
   frontend; the terminal frontend comes last. Order:

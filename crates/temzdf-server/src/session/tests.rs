@@ -2931,6 +2931,24 @@ fn the_markdown_viewer_draws_text_that_cannot_be_edited() {
 
 #[test]
 #[cfg_attr(miri, ignore = "the file system")]
+fn a_markdown_viewer_s_way_back_is_bounded_and_goes_with_its_pane() {
+    let (mut s, _path) = markdown_session("one.md", "[two](two.md)\n", &[("two.md", "[one](one.md)\n")]);
+    let run = |s: &mut Session, name: &str, args: &[ScriptValue]| s.run_command(name, args, Instant::now());
+    let pane = s.focus();
+    for _ in 0..super::markdown::HISTORY_LIMIT + 20 {
+        run(&mut s, "text.set-cursor", &[pos(0, 1)]).unwrap();
+        assert_eq!(run(&mut s, "markdown.follow", &[]).unwrap().0, ScriptValue::Bool(true));
+    }
+    assert_eq!(s.md_history[&pane].len(), super::markdown::HISTORY_LIMIT, "the oldest went");
+    run(&mut s, "split", &[ScriptValue::Str("right".into())]).unwrap();
+    assert_ne!(s.focus(), pane);
+    run(&mut s, "close-pane", &[ScriptValue::Num(f64::from(pane))]).unwrap();
+    assert!(!s.panes.contains_key(&pane));
+    assert!(!s.md_history.contains_key(&pane), "gone with its pane");
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "the file system")]
 fn markdown_links_go_to_anchors_urls_and_files_with_a_way_back() {
     let src = "[down](#far) [web](https://example.com) [other](other.md#end)\n\n# Far\n";
     let (mut s, path) = markdown_session("links.md", src, &[("other.md", "# Other\n\n# End\n")]);

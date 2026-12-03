@@ -254,6 +254,7 @@ impl Session {
             }
             self.hide(e.kind);
         }
+        self.md_history.remove(&id);
         self.event("PaneClosed", vec![ScriptValue::Num(id as f64)]);
         for p in [&mut self.hovered, &mut self.captured] {
             if *p == Some(id) {

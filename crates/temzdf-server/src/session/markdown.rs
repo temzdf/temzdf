@@ -26,6 +26,10 @@ pub(super) type MdId = u32;
 /// wide page, about).
 const STRIP_BUDGET: usize = 64 << 20;
 
+/// Files a viewer pane remembers to go back to (`markdown.back`), as a PDF
+/// pane remembers places: the oldest go.
+pub(super) const HISTORY_LIMIT: usize = 100;
+
 /// A Markdown file shown in panes.
 pub(super) struct MdDoc {
     pub path: PathBuf,
@@ -978,7 +982,11 @@ impl Session {
                 let _ = self.md_goto(pane, a);
             }
         }
-        self.md_history.entry(pane).or_default().push((here, line));
+        let history = self.md_history.entry(pane).or_default();
+        history.push((here, line));
+        if history.len() > HISTORY_LIMIT {
+            history.remove(0);
+        }
         self.md_collect(md);
         Ok(())
     }
