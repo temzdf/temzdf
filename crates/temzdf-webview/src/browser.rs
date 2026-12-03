@@ -2,7 +2,8 @@
 //! two pipes (`--remote-debugging-pipe`: it reads commands on its fd 3 and
 //! writes on its fd 4), so no port is opened that other local users could
 //! reach. Its profile is a temporary directory, removed when it ends; its
-//! sandbox stays on. On Unix the pipes become fds 3 and 4 in `pre_exec`; on
+//! sandbox stays on. On Unix the pipes become fds 3 and 4 in `pre_exec`
+//! (on macOS, with nothing else: `close_inherited`); on
 //! Windows Chromium takes them as the C runtime's descriptors 3 and 4,
 //! which a parent passes in `STARTUPINFOW.lpReserved2` (as libuv does for
 //! Puppeteer and Playwright), so it is started with `CreateProcessW`,
@@ -257,16 +258,21 @@ fn spawn(exe: &Path, args: &[String]) -> io::Result<(Proc, File, File)> {
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
-    // SAFETY: only async-signal-safe calls (fcntl, dup2) between fork and
-    // exec, on descriptors this process owns until `spawn` returns. The
-    // copies first go above 4, so neither dup2 overwrites the other's
-    // source; dup2's copies are not close-on-exec, the temporary ones are.
+    let end = fd_table_end();
+    // SAFETY: only async-signal-safe calls (fcntl, dup2, close) between
+    // fork and exec, on descriptors this process owns until `spawn`
+    // returns. The copies first go above 4, so neither dup2 overwrites the
+    // other's source; dup2's copies are not close-on-exec, the temporary
+    // ones are (and so are left by `close_inherited`).
     unsafe {
         command.pre_exec(move || {
             let a = libc::fcntl(from, libc::F_DUPFD_CLOEXEC, 10);
             let b = libc::fcntl(to, libc::F_DUPFD_CLOEXEC, 10);
             if a < 0 || b < 0 || libc::dup2(a, 3) < 0 || libc::dup2(b, 4) < 0 {
                 return Err(io::Error::last_os_error());
+            }
+            if cfg!(target_os = "macos") {
+                close_inherited(5, end);
             }
             Ok(())
         });
@@ -275,6 +281,44 @@ fn spawn(exe: &Path, args: &[String]) -> io::Result<(Proc, File, File)> {
     // Ours no longer: the child holds its copies.
     drop((cmd_read, reply_write));
     Ok((Proc(child), File::from(OwnedFd::from(cmd_write)), File::from(OwnedFd::from(reply_read))))
+}
+
+/// Where descriptors end (`getdtablesize`), for [`close_inherited`]:
+/// taken in the parent, so the child has nothing to ask but `fcntl`.
+#[cfg(unix)]
+fn fd_table_end() -> libc::c_int {
+    // SAFETY: no arguments, nothing shared.
+    unsafe { libc::getdtablesize() }
+}
+
+/// In a child between fork and exec: close each descriptor from `first`
+/// up to `end` that exec would pass on (not close-on-exec), so it starts
+/// with only those it is given. For macOS, which has no `pipe2`,
+/// `SOCK_CLOEXEC` or `accept4`: a pipe or socket is made, then marked
+/// close-on-exec (by std too), and a command another thread starts in
+/// between gets it; holding another command's pipe, it keeps that one's
+/// output from ending (Rust #95584), and descriptors libraries leave
+/// unmarked go along too. Linux and the BSDs mark them as they are made,
+/// so they keep `posix_spawn`, which `pre_exec` gives up. Those marked
+/// are left for exec to close, std's own that tells a failed exec among
+/// them. Only async-signal-safe calls (`fcntl`, `close`), as in
+/// `temzdf-script`'s commands.
+///
+/// # Safety
+///
+/// Only in `pre_exec`: it closes descriptors other code owns.
+#[cfg(unix)]
+unsafe fn close_inherited(first: libc::c_int, end: libc::c_int) {
+    for fd in first..end {
+        // SAFETY: plain calls on a number, whether open or not; the caller
+        // is about to exec.
+        unsafe {
+            let flags = libc::fcntl(fd, libc::F_GETFD);
+            if flags >= 0 && flags & libc::FD_CLOEXEC == 0 {
+                libc::close(fd);
+            }
+        }
+    }
 }
 
 /// A pipe, its ends owned; `inherit_read`: which end a child gets (made
@@ -585,6 +629,42 @@ mod tests {
             assert!(kept.exists(), "{}", kept.display());
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    #[cfg(unix)]
+    #[cfg_attr(miri, ignore = "processes")]
+    fn closing_what_the_browser_inherits_leaves_its_pipes_and_streams() {
+        use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+        use std::os::unix::process::CommandExt;
+        let null = std::fs::File::open("/dev/null").unwrap();
+        // Not close-on-exec; a file's, so that the processes other tests
+        // start meanwhile are not held up by it.
+        // SAFETY: a copy of a descriptor we own, owned from here.
+        let leaked = unsafe { OwnedFd::from_raw_fd(libc::fcntl(null.as_raw_fd(), libc::F_DUPFD, 100)) };
+        let (n, src) = (leaked.as_raw_fd(), null.as_raw_fd());
+        let seen = |closing: bool| {
+            let mut c = std::process::Command::new("sh");
+            c.args(["-c", &format!("for f in 0 1 2 3 4 {n}; do test -e /dev/fd/$f && printf '%s ' $f; done")]);
+            let end = super::fd_table_end();
+            // SAFETY: as in `spawn`, whose steps these are (`src` may be
+            // 3 or 4 itself: copied above them first).
+            unsafe {
+                c.pre_exec(move || {
+                    let a = libc::fcntl(src, libc::F_DUPFD_CLOEXEC, 10);
+                    if a < 0 || libc::dup2(a, 3) < 0 || libc::dup2(a, 4) < 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                    if closing {
+                        super::close_inherited(5, end);
+                    }
+                    Ok(())
+                });
+            }
+            String::from_utf8(c.stdin(std::process::Stdio::null()).output().unwrap().stdout).unwrap()
+        };
+        assert_eq!(seen(false), format!("0 1 2 3 4 {n} "), "it would get it otherwise");
+        assert_eq!(seen(true), "0 1 2 3 4 ");
     }
 
     #[test]

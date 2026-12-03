@@ -283,6 +283,19 @@ pub fn run_with(id: u64, spec: &RunSpec, children: &Children, limit: u64) -> FsR
         // A process group of its own, its descendants in it.
         std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
     }
+    #[cfg(unix)]
+    if cfg!(target_os = "macos") {
+        // Its standard streams and nothing else (`close_inherited`).
+        let end = fd_table_end();
+        // SAFETY: `close_inherited` makes only async-signal-safe calls,
+        // in the child between fork and exec as it asks.
+        unsafe {
+            std::os::unix::process::CommandExt::pre_exec(&mut cmd, move || {
+                close_inherited(3, end);
+                Ok(())
+            });
+        }
+    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -621,6 +634,44 @@ mod job {
     }
 }
 
+/// Where descriptors end (`getdtablesize`), for [`close_inherited`]:
+/// taken in the parent, so the child has nothing to ask but `fcntl`.
+#[cfg(unix)]
+fn fd_table_end() -> libc::c_int {
+    // SAFETY: no arguments, nothing shared.
+    unsafe { libc::getdtablesize() }
+}
+
+/// In a child between fork and exec: close each descriptor from `first`
+/// up to `end` that exec would pass on (not close-on-exec), so it starts
+/// with only those it is given. For macOS, which has no `pipe2`,
+/// `SOCK_CLOEXEC` or `accept4`: a pipe or socket is made, then marked
+/// close-on-exec (by std too), and a command another thread starts in
+/// between gets it; holding another command's pipe, it keeps that one's
+/// output from ending (Rust #95584), and descriptors libraries leave
+/// unmarked go along too. Linux and the BSDs mark them as they are made,
+/// so they keep `posix_spawn`, which `pre_exec` gives up. Those marked
+/// are left for exec to close, std's own that tells a failed exec among
+/// them. Only async-signal-safe calls (`fcntl`, `close`), as in
+/// `temzdf-webview`'s browser.
+///
+/// # Safety
+///
+/// Only in `pre_exec`: it closes descriptors other code owns.
+#[cfg(unix)]
+unsafe fn close_inherited(first: libc::c_int, end: libc::c_int) {
+    for fd in first..end {
+        // SAFETY: plain calls on a number, whether open or not; the caller
+        // is about to exec.
+        unsafe {
+            let flags = libc::fcntl(fd, libc::F_GETFD);
+            if flags >= 0 && flags & libc::FD_CLOEXEC == 0 {
+                libc::close(fd);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -663,6 +714,80 @@ mod tests {
     #[cfg(unix)]
     fn sh(script: &str) -> RunSpec {
         RunSpec { program: "sh".into(), args: vec!["-c".into(), script.into()], ..RunSpec::default() }
+    }
+
+    /// A descriptor not close-on-exec (a file's, so that the commands
+    /// other tests start meanwhile are not held up by it).
+    #[cfg(unix)]
+    fn unmarked_fd() -> std::os::fd::OwnedFd {
+        use std::os::fd::{AsRawFd, FromRawFd};
+        let null = std::fs::File::open("/dev/null").unwrap();
+        // SAFETY: a plain call on a descriptor we own.
+        let fd = unsafe { libc::fcntl(null.as_raw_fd(), libc::F_DUPFD, 100) };
+        assert!(fd >= 0, "{}", std::io::Error::last_os_error());
+        // SAFETY: the copy just made, nobody else's.
+        unsafe { std::os::fd::OwnedFd::from_raw_fd(fd) }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[cfg_attr(miri, ignore = "Miri cannot run commands")]
+    fn closing_what_a_child_inherits_leaves_its_standard_streams_and_std_s_own() {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::process::CommandExt;
+        let leaked = unmarked_fd();
+        let n = leaked.as_raw_fd();
+        let command = |closing: bool| {
+            let mut c = Command::new("sh");
+            c.args(["-c", &format!("echo out; echo err >&2; test -e /dev/fd/{n} && echo leaked")]);
+            if closing {
+                let end = fd_table_end();
+                // SAFETY: as in `run`.
+                unsafe {
+                    c.pre_exec(move || {
+                        close_inherited(3, end);
+                        Ok(())
+                    });
+                }
+            }
+            c.stdin(Stdio::null()).output().unwrap()
+        };
+        let out = |o: &std::process::Output| {
+            (String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned())
+        };
+        assert_eq!(out(&command(false)), ("out\nleaked\n".into(), "err\n".into()), "it would get it otherwise");
+        assert_eq!(out(&command(true)), ("out\n".into(), "err\n".into()));
+        // A failed exec is still told (through std's pipe, left open).
+        let dir = Scratch::new("cloexec");
+        let file = dir.path().join("not-executable");
+        std::fs::write(&file, "").unwrap();
+        let end = fd_table_end();
+        let mut c = Command::new(&file);
+        // SAFETY: as in `run`.
+        unsafe {
+            c.pre_exec(move || {
+                close_inherited(3, end);
+                Ok(())
+            });
+        }
+        let err = c.spawn().expect_err("cannot be run");
+        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied, "{err}");
+    }
+
+    /// On macOS through `run` itself (elsewhere a descriptor not marked
+    /// close-on-exec is passed on, as std does).
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[cfg_attr(miri, ignore = "Miri cannot run commands")]
+    fn commands_start_with_only_their_standard_streams() {
+        use std::os::fd::AsRawFd;
+        let leaked = unmarked_fd();
+        let e = exited(run(
+            1,
+            &sh(&format!("test -e /dev/fd/{} && echo leaked; echo done", leaked.as_raw_fd())),
+            &Children::default(),
+        ));
+        assert_eq!(String::from_utf8_lossy(&e.stdout), "done\n");
     }
 
     #[cfg(unix)]
