@@ -19,8 +19,10 @@ is in `todo.md` ("Deferred").
 - **The user's own Chromium-based browser** **(user)**: temzdf neither
   bundles nor downloads one. The script side looks for it on `PATH`
   (`chromium`, `chromium-browser`, `google-chrome-stable`, `google-chrome`,
-  `msedge`, `chrome`, through `temzdf/process`'s `exepath`; on Windows
-  then where Edge and Chrome install, as they are not on `PATH`) and hands
+  `msedge`, `chrome`, through `temzdf/process`'s `exepath`; then where
+  Windows installs Edge and Chrome, or where macOS installs Chromium,
+  Chrome and Edge (`/Applications/*.app`), as they are not on `PATH`,
+  told apart by `platform.os`) and hands
   the path to the server:
   which browser is a policy, kept in the scripts. Choosing it in the
   configuration is for later.

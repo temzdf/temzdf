@@ -1430,8 +1430,10 @@ closes).
 `:browser URL` (`temzdf/pane/webview`) shows an `http://` or `https://`
 page in the focused pane, instead of what it shows, drawn by a headless
 Chromium-based browser found on `PATH` (`chromium`, `chromium-browser`,
-`google-chrome-stable`, `google-chrome`, `msedge`, `chrome`; on Windows
-then Edge's and Chrome's install folders; none: an error), started with
+`google-chrome-stable`, `google-chrome`, `msedge`, `chrome`; then, on
+Windows, Edge's and Chrome's install folders and, on macOS, Chromium,
+Google Chrome and Microsoft Edge in `/Applications`, by `platform.os`;
+none: an error), started with
 the first page and ended with the last (`doc/design/webview.md`). A page is a buffer of the kind `webview` named by its title; hidden,
 it stops drawing; deleted, its tab in the browser closes.
 

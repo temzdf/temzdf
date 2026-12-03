@@ -8,11 +8,10 @@
 // webview.setMagnify). Defined
 // when enabled: `import webview from "temzdf/pane/webview";
 // webview.enable();` (defaults.ts does).
-import { action, waitResolved } from "temzdf";
+import { action, platform, waitResolved } from "temzdf";
 import type { MapContext } from "temzdf";
 import { keyset } from "temzdf/keyset";
 import { exists } from "temzdf/fs";
-import { SEPARATOR } from "temzdf/path";
 import { exepath } from "temzdf/process";
 import { prefix } from "../lib/prefix";
 
@@ -28,14 +27,22 @@ const WINDOWS_BROWSERS = [
   "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
 ];
 
-/** The first browser found: on PATH, then (on Windows) where it installs them. */
+/** Where macOS installs Chromium, Chrome and Edge (not on PATH), looked at after it. */
+const MAC_BROWSERS = [
+  "/Applications/Chromium.app/Contents/MacOS/Chromium",
+  "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+  "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+];
+
+/** The first browser found: on PATH, then where Windows or macOS installs them. */
 async function findBrowser(): Promise<string | undefined> {
   for (const name of BROWSERS) {
     const exe = await exepath(name);
     if (exe !== undefined) return exe;
   }
-  if (SEPARATOR === "\\") {
-    for (const path of WINDOWS_BROWSERS) if (await exists(path, { isFile: true })) return path;
+  const installed = platform.os === "windows" ? WINDOWS_BROWSERS : platform.os === "macos" ? MAC_BROWSERS : [];
+  for (const path of installed) {
+    if (await exists(path, { isFile: true })) return path;
   }
   return undefined;
 }

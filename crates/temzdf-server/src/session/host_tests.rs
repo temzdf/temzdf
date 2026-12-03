@@ -814,7 +814,7 @@ fn the_prompt_history_comes_back_after_a_reload() {
 }
 
 /// A Chromium-based browser, as `:browser` looks for one: on PATH, then
-/// (on Windows) where Edge and Chrome install.
+/// where Windows or macOS installs them.
 fn browser_found() -> Option<std::path::PathBuf> {
     let names = ["chromium", "chromium-browser", "google-chrome-stable", "google-chrome", "msedge", "chrome"];
     let ext = if cfg!(windows) { ".exe" } else { "" };
@@ -822,14 +822,22 @@ fn browser_found() -> Option<std::path::PathBuf> {
     let on_path = names
         .iter()
         .find_map(|n| std::env::split_paths(&path).map(|d| d.join(format!("{n}{ext}"))).find(|p| p.is_file()));
-    let installed = [
-        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
-        r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
-        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
-    ];
-    on_path.or_else(|| {
-        cfg!(windows).then(|| installed.iter().map(std::path::PathBuf::from).find(|p| p.is_file())).flatten()
-    })
+    let installed: &[&str] = if cfg!(windows) {
+        &[
+            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+            r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+        ]
+    } else if cfg!(target_os = "macos") {
+        &[
+            "/Applications/Chromium.app/Contents/MacOS/Chromium",
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+            "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+        ]
+    } else {
+        &[]
+    };
+    on_path.or_else(|| installed.iter().map(std::path::PathBuf::from).find(|p| p.is_file()))
 }
 
 /// Serve `pages` (path, HTML) from 127.0.0.1 until the test ends.
