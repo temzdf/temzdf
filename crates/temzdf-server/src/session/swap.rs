@@ -246,12 +246,22 @@ impl Session {
         }
     }
 
-    /// The session ends normally: every swap file goes (a crash leaves them
-    /// for recovering).
-    pub fn end_swaps(&mut self) {
+    /// The session ends: every swap file goes (a crash leaves them for
+    /// recovering). With `keep_modified` (a signal ended it, as Vim does
+    /// on a deadly one), those of buffers with unsaved changes stay,
+    /// written with their latest text first.
+    pub fn end_swaps(&mut self, keep_modified: bool) {
         let bufs: Vec<BufferId> = self.texts.keys().copied().collect();
         for buf in bufs {
-            self.drop_swap(buf);
+            if keep_modified && self.texts[&buf].modified() {
+                if let Err(e) = self.write_swap(buf) {
+                    eprintln!("temzdf: swap file: {e}");
+                }
+                // Kept: nothing removes it any more.
+                self.texts.get_mut(&buf).expect("listed").swap = None;
+            } else {
+                self.drop_swap(buf);
+            }
         }
     }
 

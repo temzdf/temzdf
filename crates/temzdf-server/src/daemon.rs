@@ -37,6 +37,9 @@ enum Event {
     Connected(Stream),
     Msg(ClientId, ClientMsg),
     Gone(ClientId),
+    /// SIGTERM, SIGHUP or SIGINT came (Unix).
+    #[cfg_attr(not(unix), allow(dead_code))]
+    Signal(i32),
 }
 
 struct Client {
@@ -85,11 +88,13 @@ pub fn run(name: &str, first: &PaneSpec, log: Option<PathBuf>, settings: Setting
     let socket = proto::socket_path(name)?;
     let (lock, listener, cleanup) = claim_socket(name, &socket)?;
     eprintln!("temzdf server: session {name} on {} (pid {})", socket.display(), std::process::id());
-    serve(name, &socket, (lock, listener, cleanup), first, log, settings)
+    serve(name, &socket, (lock, listener, cleanup), first, log, settings, true)
 }
 
 /// The session `name` on its claimed socket (`claim_socket`'s lock,
-/// listener and cleanup), until it ends.
+/// listener and cleanup), until it ends; with `catch_signals`, SIGTERM,
+/// SIGHUP and SIGINT end it as `kill-session --force` does (not in tests:
+/// the test process's own signals).
 fn serve(
     name: &str,
     socket: &Path,
@@ -97,11 +102,15 @@ fn serve(
     first: &PaneSpec,
     log: Option<PathBuf>,
     settings: Settings,
+    catch_signals: bool,
 ) -> Result<()> {
     let (mut lock, listener, mut cleanup) = claimed;
     let (tx, rx) = mpsc::channel::<Event>();
     let events: EventSink = channel_sink(tx.clone(), Event::Session);
     accept(listener, tx.clone())?;
+    if catch_signals {
+        signals(tx.clone());
+    }
     let mut session = Session::new(name.to_owned(), DEFAULT_GEOMETRY, Hints::default(), settings, events);
     session.start(first.clone(), None)?;
     let mut clients: HashMap<ClientId, Client> = HashMap::new();
@@ -132,6 +141,8 @@ fn serve(
     let mut stash: Option<Event> = None;
     let mut deferred_since: Option<Instant> = None;
     let mut socket_checked = Instant::now();
+    // A signal ended it: swap files of unsaved changes stay.
+    let mut by_signal = false;
 
     loop {
         // A session nobody can reach (its socket removed, or replaced by
@@ -280,6 +291,11 @@ fn serve(
             }
             Some(Event::Gone(id)) => {
                 clients.remove(&id);
+            }
+            Some(Event::Signal(signal)) => {
+                eprintln!("temzdf server: signal {signal}: ending session {name}");
+                by_signal = true;
+                outcome = session.end_by_signal();
             }
             Some(Event::Msg(id, msg)) => match msg {
                 ClientMsg::Hello { version, geometry, hints, inside, shared_memory } => {
@@ -467,8 +483,9 @@ fn serve(
             Outcome::None => {}
         }
     }
-    // A normal end: the swap files go (a crash leaves them).
-    session.end_swaps();
+    // A normal end: the swap files go (a crash leaves them); a signal
+    // leaves those of unsaved changes.
+    session.end_swaps(by_signal);
     // Let writer threads deliver the last messages.
     drop(clients);
     std::thread::sleep(Duration::from_millis(100));
@@ -839,6 +856,31 @@ fn start_writer(stream: Stream, rx: mpsc::Receiver<ServerMsg>, shared_memory: Ar
     Ok(())
 }
 
+/// SIGTERM, SIGHUP and SIGINT into the event loop, which ends the session
+/// and cleans up (swap files, the socket, browsers and their profiles). A
+/// second one ends the process at once, as without this.
+#[cfg(unix)]
+fn signals(tx: Sender<Event>) {
+    use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
+    let started = signal_hook::iterator::Signals::new([SIGTERM, SIGHUP, SIGINT]).and_then(|mut signals| {
+        std::thread::Builder::new().name("temzdf-signals".into()).spawn(move || {
+            let mut first = true;
+            for signal in signals.forever() {
+                if std::mem::take(&mut first) && tx.send(Event::Signal(signal)).is_ok() {
+                    continue;
+                }
+                let _ = signal_hook::low_level::emulate_default_handler(signal);
+            }
+        })
+    });
+    if let Err(e) = started {
+        eprintln!("temzdf server: cannot handle signals (they end it without cleaning up): {e}");
+    }
+}
+
+#[cfg(not(unix))]
+fn signals(_: Sender<Event>) {}
+
 /// Accept connections on `listener` into the event loop.
 fn accept(listener: Listener, tx: Sender<Event>) -> Result<()> {
     std::thread::Builder::new().name("temzdf-accept".into()).spawn(move || {
@@ -1110,7 +1152,7 @@ mod tests {
         let server = {
             let socket = socket.clone();
             let settings = Settings { serve_forward: false, script: None };
-            std::thread::spawn(move || serve("c", &socket, claimed, &PaneSpec::File(file), None, settings))
+            std::thread::spawn(move || serve("c", &socket, claimed, &PaneSpec::File(file), None, settings, false))
         };
         // Connections closed at once, before saying anything (as from a
         // probe that gave up, or a peer gone before the server set it up).

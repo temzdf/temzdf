@@ -1008,3 +1008,41 @@ fn ctrl_wheel_over_a_web_page_zooms_it_by_the_steps_and_is_not_the_page_s() {
     assert_eq!(to_page.len(), 1, "{to_page:?}");
     assert_eq!((to_page[0]["type"].as_str(), to_page[0]["deltaY"].as_f64()), (Some("mouseWheel"), Some(-100.0)));
 }
+
+#[test]
+#[cfg_attr(miri, ignore = "the script host and the file system")]
+fn a_signal_ends_the_session_whatever_the_hooks_say_keeping_unsaved_changes() {
+    let dir = TempDir::new("signal");
+    let (edited, untouched) = (dir.0.join("edited.txt"), dir.0.join("untouched.txt"));
+    std::fs::write(&edited, "one\n").unwrap();
+    std::fs::write(&untouched, "two\n").unwrap();
+    let swaps = dir.0.join("swap");
+    // As host_session, with swap files (none in tests otherwise).
+    let (tx, rx) = mpsc::channel();
+    let sink: EventSink = channel_sink(tx, |e| e);
+    let settings = Settings { serve_forward: false, script: Some(ScriptSettings { config: None, clean: false }) };
+    let mut s = Session::new("signal".into(), GEOMETRY, Hints::default(), settings, sink);
+    s.swap_dir = Some(swaps.clone());
+    s.start(PaneSpec::File(untouched.clone()), None).unwrap();
+    settle(&mut s, &rx, true, None);
+    let str = |v: &Path| ScriptValue::Str(v.display().to_string());
+    // Shown in the pane instead.
+    s.run_command("open-file", &[str(&edited)], Instant::now()).unwrap();
+    let swap_of = |p: &Path| swap::candidates(&swaps, &crate::paths::canonical(p))[0].clone();
+    assert!(swap_of(&edited).exists() && swap_of(&untouched).exists());
+    // Unsaved changes, not in the swap file yet (o.updatetime).
+    let at = ScriptValue::map([("line", ScriptValue::Num(0.0)), ("character", ScriptValue::Num(0.0))]);
+    s.run_command("text.insert", &[ScriptValue::Str("x".into()), at], Instant::now()).unwrap();
+    settle(&mut s, &rx, true, None);
+    // The shipped hooks refuse to end the session (temzdf/buffers).
+    s.run_command("kill-session", &[], Instant::now()).unwrap();
+    settle(&mut s, &rx, true, None);
+    assert!(!s.was_killed(), "refused by SessionEndPre");
+    // A signal is not asked about.
+    assert_eq!(s.end_by_signal(), Outcome::Quit);
+    assert!(s.was_killed(), "clients say it was killed");
+    s.end_swaps(true);
+    let kept = swap::read(&swap_of(&edited)).unwrap();
+    assert_eq!((kept.text.as_str(), kept.modified), ("xone\n", true), "kept, with the latest text");
+    assert!(!swap_of(&untouched).exists(), "nothing to lose: gone");
+}

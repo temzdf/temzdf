@@ -3139,3 +3139,68 @@ fn clean_keeps_the_prompt_history_off_the_disk() {
     assert!(!env.path("state/temzdf/storage").exists(), "nothing on disk");
     env.run(&["kill-session", "c"]);
 }
+
+/// A process the test started: killed and reaped if the test leaves it
+/// running (a failed assertion).
+struct Started(std::process::Child);
+
+impl Drop for Started {
+    fn drop(&mut self) {
+        if self.0.try_wait().ok().flatten().is_none() {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+}
+
+#[test]
+fn sigterm_ends_the_session_as_kill_session_force_does() {
+    let env = Env::new("sigterm");
+    let file = env.path("draft.txt");
+    std::fs::write(&file, "x\n").unwrap();
+    // The server started here, so its pid is the test's to signal and wait for.
+    let log = std::fs::File::create(env.path("log/g.log")).unwrap();
+    let mut server = Started(
+        env.command()
+            .args(["server", "g", "--"])
+            .arg(&file)
+            .stdin(std::process::Stdio::null())
+            .stdout(log.try_clone().unwrap())
+            .stderr(log)
+            .spawn()
+            .unwrap(),
+    );
+    let socket = env.path("run/temzdf/sessions/g.sock");
+    let deadline = std::time::Instant::now() + tuitest::TIMEOUT;
+    while !env.run(&["ls"]).starts_with("g ") {
+        assert!(std::time::Instant::now() < deadline, "the server does not start: {}", env.log("g"));
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(socket.exists(), "{}", socket.display());
+    let mut t = Term::spawn(&[bin(), "attach", "g"], &env.options());
+    t.wait_text("draft.txt");
+    // Unsaved changes (Vim's keys, the default).
+    t.type_text("imore ");
+    t.wait_text("draft.txt [+]");
+    let pid = rustix::process::Pid::from_raw(server.0.id() as i32).unwrap();
+    rustix::process::kill_process(pid, rustix::process::Signal::TERM).unwrap();
+    t.wait_text("[session g was killed]");
+    assert_eq!(t.wait_exit(), 0);
+    let deadline = std::time::Instant::now() + tuitest::TIMEOUT;
+    let status = loop {
+        if let Some(status) = server.0.try_wait().unwrap() {
+            break status;
+        }
+        assert!(std::time::Instant::now() < deadline, "the server does not end: {}", env.log("g"));
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    assert!(status.success(), "ended cleanly, not by the signal: {status}\n{}", env.log("g"));
+    assert!(!socket.exists(), "its socket is removed");
+    assert!(env.log("g").contains("signal 15: ending session g"), "{}", env.log("g"));
+    // Their swap file stays, with them (as Vim's on a deadly signal).
+    let swaps: Vec<PathBuf> =
+        std::fs::read_dir(env.path("state/temzdf/swap")).unwrap().map(|e| e.unwrap().path()).collect();
+    assert_eq!(swaps.len(), 1, "{swaps:?}");
+    let swap = std::fs::read_to_string(&swaps[0]).unwrap();
+    assert!(swap.contains("more x"), "{swap}");
+}

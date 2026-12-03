@@ -4026,14 +4026,14 @@ fn swap_files_follow_the_buffer_and_a_gone_sessions_is_recovered() {
     assert_eq!(run(&mut b, "swap-info", &[]).unwrap().0, ScriptValue::Null);
     assert!(run(&mut b, "delete-swap", &[str("/etc/passwd")]).is_err(), "only swap files");
     // A normal end: its swap files go.
-    b.end_swaps();
+    b.end_swaps(false);
     assert!(!names[1].exists());
     // Nobody hearing SwapExists: edited anyway, with its own swap file.
     swap::write(&names[0], &swapped_of("first", "lost\n")).unwrap();
     let mut c = session("third", false);
     assert!(names[1].exists());
     assert!(c.notices.iter().any(|n| n.text.contains("found the swap file")));
-    c.end_swaps();
+    c.end_swaps(false);
     // o.swapfile off: none.
     std::fs::remove_file(&names[0]).unwrap();
     let sink: EventSink = Arc::new(|_| true);
@@ -4073,7 +4073,7 @@ fn options_choose_where_undo_and_swap_files_go() {
     s.run_command("text.insert", &[str("x"), pos(0, 0)], Instant::now()).unwrap();
     s.run_command("write", &[], Instant::now()).unwrap();
     assert!(text::undo_file_of(&undo, &canonical).exists(), "the undo file there");
-    s.end_swaps();
+    s.end_swaps(false);
     // "~/" is the home directory; null or "" the default.
     let home = PathBuf::from(std::env::var_os("HOME").unwrap());
     assert_eq!(text::dir_option(Some("~/u".into()), text::undo_dir).unwrap(), Some(home.join("u")));

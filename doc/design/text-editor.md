@@ -396,7 +396,8 @@ hook's own `dispatch`. Events are sent only while someone subscribes.
   with the owner and the whole text, 0600, replaced whole; written when
   the file is opened, `o.updatetime` after the last change, when it is
   written; removed with the buffer and at a normal end (explicitly, not
-  in `Drop`: a panic must leave them). Opening behaves as Neovim's
+  in `Drop`: a panic must leave them); an end by a signal keeps those of
+  unsaved changes. Opening behaves as Neovim's
   **(user)**: a running owner (its session answers on its socket with
   the swap file's pid) is passed over (W325) and the next name taken; a
   gone one is `SwapExists`, answered by `temzdf/buffers` with Neovim's
@@ -421,8 +422,11 @@ hook's own `dispatch`. Events are sent only while someone subscribes.
   ends) return `{ cancel: true, reason }`, and the server returns the reason
   to **whoever asked** (the CLI's output and a non-zero exit, or the message
   area for a key), so it works with no client attached **(user raised it)**.
-  `kill-session --force` ends anyway. No recovery files **(user)**: until
-  swap files exist, a forced end (`--force`, signals) loses unsaved changes.
+  `kill-session --force` ends anyway, and so do SIGTERM, SIGHUP and SIGINT
+  (a signal cannot be refused; clients say the session was killed).
+  `--force` removes every swap file, unsaved changes too; a signal keeps
+  those of buffers with unsaved changes, written with their latest text
+  (as Vim on a deadly signal).
 - Relative paths resolve against the session's working directory; using a
   terminal's directory instead is a script's policy.
 

@@ -683,6 +683,13 @@ impl Session {
         self.request_op(vec![("SessionEndPre".to_owned(), Vec::new())], Deferred::EndSession)
     }
 
+    /// A signal (SIGTERM, SIGHUP, SIGINT) ends the session: as
+    /// `kill-session --force`, without the `SessionEndPre` hooks (they may
+    /// refuse; a signal cannot be refused).
+    pub fn end_by_signal(&mut self) -> Outcome {
+        self.request_end(true)
+    }
+
     /// Close tab page `i` (`closeTab`, a middle click on the tab line) once
     /// the `PaneClosePre` hooks of its panes have run, as for closing a pane.
     pub(super) fn request_close_tab(&mut self, i: usize) -> Outcome {

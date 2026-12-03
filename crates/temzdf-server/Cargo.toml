@@ -36,6 +36,10 @@ hostname = "0.4.2"
 
 # build.rs: the actions' names from crates/temzdf-script/ts-types/temzdf-actions.d.ts
 # (the swc crates the script host already uses to strip TypeScript).
+# SIGTERM, SIGHUP and SIGINT end the server cleanly (`daemon.rs`).
+[target.'cfg(unix)'.dependencies]
+signal-hook = "0.4.5"
+
 [build-dependencies]
 swc_common = "26.0.0"
 swc_ecma_ast = "29.0.2"
