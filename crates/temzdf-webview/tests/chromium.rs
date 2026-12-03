@@ -320,3 +320,75 @@ fn a_pinch_in_chromium_magnifies_the_page_moves_inside_it_first_and_clicks_hit_w
     d.click(80, 40);
     d.value_becomes("window.at", "120,85");
 }
+
+/// Two pages of one browser both draw: a page opened after another must
+/// not stop it (as tabs of one window, the one not in front stopped).
+#[test]
+fn two_pages_of_one_browser_both_draw() {
+    let Some(exe) = chromium() else {
+        eprintln!("skipped: no Chromium-based browser found");
+        return;
+    };
+    let url = format!("{}second", serve());
+    let (tx, rx) = mpsc::channel();
+    let tx = std::sync::Mutex::new(tx);
+    let browser = Browser::launch(&exe, std::sync::Arc::new(move |m| drop(tx.lock().unwrap().send(m)))).unwrap();
+    let mut pages =
+        [Page::open(&browser, &url, (400, 300), 1.0).unwrap(), Page::open(&browser, &url, (400, 300), 1.0).unwrap()];
+    let mut last: [Option<Frame>; 2] = [None, None];
+    // Handle what comes until `done` holds for the frames last seen.
+    let until = |pages: &mut [Page; 2],
+                 last: &mut [Option<Frame>; 2],
+                 what: &str,
+                 done: &dyn Fn(&[Option<Frame>; 2]) -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while !done(last) {
+            let left = deadline.checked_duration_since(Instant::now()).unwrap_or_else(|| panic!("no {what} in time"));
+            let Ok(m) = rx.recv_timeout(left) else { panic!("no {what} in time") };
+            match m {
+                Incoming::Reply { id, result } => {
+                    if let Some(p) = pages.iter_mut().find(|p| p.owns(id)) {
+                        p.reply(&browser, id, result).unwrap();
+                    }
+                }
+                Incoming::Event { method, params, .. } => {
+                    for p in pages.iter_mut() {
+                        p.event(&browser, &method, &params).unwrap();
+                    }
+                }
+                Incoming::Frame { ack, frame, session, view } => {
+                    if let Some(i) = pages.iter().position(|p| session.is_some() && p.session() == session.as_deref()) {
+                        pages[i].framed(&view);
+                        last[i] = Some(frame.unwrap());
+                        pages[i].shown_frame(&browser, ack).unwrap();
+                    }
+                }
+                Incoming::Closed(why) => panic!("the browser went: {why}"),
+            }
+        }
+    };
+    until(&mut pages, &mut last, "first frames", &|l| l[0].is_some() && l[1].is_some());
+    // A pixel away from the text, as RGB.
+    let corner = |f: &Frame| {
+        let i = (((f.height - 5) * f.width + f.width - 5) * 4) as usize;
+        [f.rgba[i], f.rgba[i + 1], f.rgba[i + 2]]
+    };
+    for (i, color) in [(0, [255, 0, 0]), (1, [0, 0, 255])] {
+        let s = pages[i].session().unwrap().to_owned();
+        let css = format!("document.body.style.background = 'rgb({}, {}, {})'", color[0], color[1], color[2]);
+        browser.send(Some(&s), "Runtime.evaluate", json!({ "expression": css })).unwrap();
+        until(&mut pages, &mut last, &format!("page {i} drawn again"), &|l| {
+            l[i].as_ref().is_some_and(|f| corner(f) == color)
+        });
+    }
+    // Both still: the first page changed again after the second did.
+    let s = pages[0].session().unwrap().to_owned();
+    browser
+        .send(
+            Some(&s),
+            "Runtime.evaluate",
+            json!({ "expression": "document.body.style.background = 'rgb(0, 255, 0)'" }),
+        )
+        .unwrap();
+    until(&mut pages, &mut last, "page 0 drawn again", &|l| l[0].as_ref().is_some_and(|f| corner(f) == [0, 255, 0]));
+}

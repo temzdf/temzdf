@@ -113,6 +113,11 @@ server on one `Session`). Next and open:
   nothing); telling the page about a pinch while the fingers move (it
   hears it, and may cancel it, only once they leave, as Chromium plays
   the whole pinch then).
+- A hidden web page (no pane shows it) stops only its screencast: the
+  page goes on running and drawing in its window, as much CPU as when
+  shown (github.com: 38% hidden, 40% shown, on the GPU; 2026-12-03).
+  Freezing or hiding it in Chromium while no pane shows it
+  (`Page.setWebLifecycleState`, a minimised window) is to be tried.
 - A hidden GUI window (`Occluded`) acknowledges frames as they come, so
   the session goes on making them at full speed for it (a web page: the
   browser drawing, PNG frames decoded, messages sent): pacing it, as

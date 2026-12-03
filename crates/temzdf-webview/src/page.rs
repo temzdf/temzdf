@@ -133,7 +133,9 @@ impl Page {
             shown: true,
             pending: HashMap::new(),
         };
-        let id = conn.send(None, "Target.createTarget", json!({ "url": "about:blank" }))?;
+        // A window of its own: as tabs of one window, Chromium stops the ones
+        // not in front, and another page opened stopped this one's frames.
+        let id = conn.send(None, "Target.createTarget", json!({ "url": "about:blank", "newWindow": true }))?;
         page.pending.insert(id, Pending::Create);
         Ok(page)
     }
@@ -588,6 +590,7 @@ mod tests {
                 "Page.startScreencast",
             ]
         );
+        assert_eq!(rec.last("Target.createTarget").1["newWindow"], true, "a window of its own, not a tab");
         assert_eq!(rec.last("Target.attachToTarget").1, json!({ "targetId": "T1", "flatten": true }));
         let (s, nav) = rec.last("Page.navigate");
         assert_eq!((s.as_deref(), nav), (Some("S1"), json!({ "url": "http://x.test/" })));

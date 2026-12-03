@@ -64,8 +64,11 @@ is in `todo.md` ("Deferred").
   (`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`, as Python's `subprocess` since
   3.7 and Go's `syscall` do), not another spawn's stdio pipes.
 - **One browser per session** **(user)**, started by the first page,
-  ended with the last: a page is a target (a tab) attached in flat mode,
-  its messages told apart by `sessionId`. A temporary profile
+  ended with the last: a page is a target attached in flat mode, its
+  messages told apart by `sessionId`, each in a window of its own
+  (`Target.createTarget` with `newWindow`, 2026-12-03): as tabs of one
+  window, Chromium stopped the ones not in front, and a second page
+  opened stopped the first one's frames even when it was shown again. A temporary profile
   (`--user-data-dir` in a new 0700 directory, removed at the end) keeps
   the user's own profile out; the sandbox stays on.
 - **The GPU** **(user, 2026-12-03)**: Chromium is started with
@@ -99,7 +102,8 @@ is in `todo.md` ("Deferred").
   error.
 - A page is a buffer of the kind `webview` **(user)**: replaced or closed,
   its pane's page stays hidden (`:b` shows it again) with its screencast
-  stopped; deleting the buffer closes the target. Shown in two panes, both
+  stopped (the page itself goes on running and drawing: about the same
+  CPU as shown, 2026-12-03, `todo.md`); deleting the buffer closes the target. Shown in two panes, both
   show its frames, sized for the pane focused last. Its name is its title
   (read from `document.title` after each load: headless Chromium's target
   info keeps the host as the title), else its URL.
