@@ -2807,9 +2807,12 @@ fn ctrl_c_gives_up_a_paste_and_what_waited_for_it() {
 }
 
 /// A session editing `name` (written with `content` first) in a
-/// temporary directory.
+/// temporary directory of its own (tests run side by side in one process
+/// under `cargo test`, and several use the same name).
 fn text_session(name: &str, content: &str) -> (Session, PathBuf) {
-    let dir = std::env::temp_dir().join(format!("temzdf-text-{}-{name}", std::process::id()));
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("temzdf-text-{}-{n}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join(name);
