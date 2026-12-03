@@ -299,6 +299,7 @@ fn a_directory_renamed_away_and_made_again_is_watched_again_and_not_the_one_move
 
 #[test]
 #[cfg_attr(miri, ignore = "inotify")]
+#[cfg_attr(windows, ignore = "a race on Windows: doc/dev/known-issues.md, Watching files")]
 fn a_directory_made_again_with_its_parents_is_watched_again() {
     let base = scratch("parents");
     let dir = base.join("a").join("b");

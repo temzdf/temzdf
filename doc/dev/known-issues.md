@@ -126,6 +126,24 @@ planned work stays in `todo.md`.
   kill too). A fix: the session waits for the storage worker's queue
   before it ends.
 
+## Watching files
+
+- **On Windows, a directory removed together with its parent can stay
+  unwatched** (2026-12-04, `crates/temzdf-watchfs`). For a file in
+  `a\b`, removing `a` with everything in it and making `a\b` again is
+  missed when the watcher hears `a\b` go before `a` is gone: `a`'s
+  identity, checked then, is still the old one, and Windows
+  (ReadDirectoryChangesW) never reports a watched directory's own
+  removal, so the new `a` is not watched and the file's auto-reload stops
+  until it is opened again. It takes two levels removed at once (e.g.
+  Sphinx's `make clean` removing `_build` around `_build/latex/*.pdf`);
+  one level is watched again. In the VM
+  `a_directory_made_again_with_its_parents_is_watched_again` failed 6 of
+  20 runs (19 of 20 before the anchors were checked again); it is ignored
+  on Windows. Watching the parent's parent too, or checking the identities
+  again a moment after re-watching, would close it (left by the user:
+  rare, Windows only, and opening the file again recovers).
+
 ## Webview panes
 
 - **On Windows a change's screencast frame is sometimes never sent**

@@ -145,15 +145,6 @@ server on one `Session`). Next and open:
   2026-12-04), left out of that change: Windows' finer points of case
   (`ß` and `ẞ`) and 8.3 short names when names are compared; falling back
   to polling (notify's `PollWatcher`) where inotify cannot be used.
-- Watching files on Windows: a directory removed together with its
-  parent (`rm -rf a` for a file in `a\b`) is still lost when the watcher
-  hears the directory's removal before the parent is gone: the parent's
-  identity, checked then, is the old one, and Windows never reports the
-  parent's own removal, so the parent made again is not watched
-  (`a_directory_made_again_with_its_parents_is_watched_again` failed 6 of
-  20 runs in the VM, 2026-12-04, against 19 of 20 before the parent was
-  checked; seen with debug output). Watching the parent's parent too, or
-  checking again a moment later, would close it (user: to decide).
 - Moving the PDF and Markdown panes' `Ctrl`+wheel zoom onto the
   `CtrlWheel` event (the webview pane's since 2026-12-03), so that scripts
   decide it there too.
