@@ -144,27 +144,53 @@ pub(crate) fn before_spawn() {
 pub(crate) fn before_spawn() {}
 
 impl Pty {
-    /// Drive `child` on `master`; events go to `sink`.
+    /// Drive `child` on `master`; events go to `sink`. If it cannot be set
+    /// up (a thread that cannot start), what was made goes: the program
+    /// ended as dropping [`Pty`] ends it, and reaped, the threads started
+    /// stopped.
     pub(crate) fn start(
         master: Box<dyn MasterPty + Send>,
-        mut child: Box<dyn Child + Send + Sync>,
+        child: Box<dyn Child + Send + Sync>,
         sink: Sink,
     ) -> io::Result<Self> {
-        let (reader, writer) = streams(&*master)?;
+        let pty = Self {
+            pid: child.process_id().map(|p| p as i32),
+            #[cfg(windows)]
+            killer: child.clone_killer(),
+            #[cfg(windows)]
+            wrote: Arc::new(AtomicBool::new(false)),
+            master: Some(master),
+            input: Arc::new(Queue::default()),
+            backlog: Arc::new(Backlog::default()),
+            stop: Arc::new(AtomicBool::new(false)),
+            reaped: Arc::new(AtomicBool::new(false)),
+        };
+        // The program until the waiter has it.
+        let mut child = Some(child);
+        match pty.start_threads(&mut child, sink) {
+            Ok(()) => Ok(pty),
+            Err(e) => {
+                let (pid, reaped) = (pty.pid, pty.reaped.clone());
+                // The threads stop, the program is hung up.
+                drop(pty);
+                if let Some(child) = child {
+                    reap(child, pid, &reaped);
+                }
+                Err(e)
+            }
+        }
+    }
+
+    /// Start the writer, the reader and the waiter, which takes `child`.
+    fn start_threads(&self, child: &mut Option<Box<dyn Child + Send + Sync>>, sink: Sink) -> io::Result<()> {
+        let (reader, writer) = streams(&**self.master.as_ref().expect("not dropped"))?;
         // The reader answers ConPTY's startup query on the same pipe, also
         // after the writer is gone ([`StartupQuery`]).
         #[cfg(windows)]
         let writer = Arc::new(Mutex::new(writer));
-        let input = Arc::new(Queue::default());
-        let backlog = Arc::new(Backlog::default());
-        let stop = Arc::new(AtomicBool::new(false));
-        let reaped = Arc::new(AtomicBool::new(false));
         let reader_done = Arc::new((Mutex::new(false), Condvar::new()));
-        let pid = child.process_id().map(|p| p as i32);
-        #[cfg(windows)]
-        let (killer, wrote) = (child.clone_killer(), Arc::new(AtomicBool::new(false)));
         {
-            let (input, stop) = (input.clone(), stop.clone());
+            let (input, stop) = (self.input.clone(), self.stop.clone());
             #[cfg(windows)]
             let writer = writer.clone();
             std::thread::Builder::new()
@@ -172,9 +198,10 @@ impl Pty {
                 .spawn(move || write_loop(writer, &input, &stop))?;
         }
         {
-            let (sink, backlog, stop, done) = (sink.clone(), backlog.clone(), stop.clone(), reader_done.clone());
+            let (sink, backlog, stop, done) =
+                (sink.clone(), self.backlog.clone(), self.stop.clone(), reader_done.clone());
             #[cfg(windows)]
-            let wrote = wrote.clone();
+            let wrote = self.wrote.clone();
             std::thread::Builder::new().name("temzdf-pty-read".into()).spawn(move || {
                 #[cfg(unix)]
                 read_loop(reader, &sink, &backlog, &stop);
@@ -185,8 +212,12 @@ impl Pty {
             })?;
         }
         {
-            let (stop, reaped) = (stop.clone(), reaped.clone());
+            let (stop, reaped) = (self.stop.clone(), self.reaped.clone());
+            // Handed over once it runs: if it cannot start, the program is
+            // still ours to reap.
+            let (give, take) = std::sync::mpsc::sync_channel::<Box<dyn Child + Send + Sync>>(1);
             std::thread::Builder::new().name("temzdf-pty-wait".into()).spawn(move || {
+                let Ok(mut child) = take.recv() else { return };
                 let _ = child.wait();
                 reaped.store(true, Ordering::SeqCst);
                 // Output written just before exiting is still on its way
@@ -199,19 +230,9 @@ impl Pty {
                     sink(TermEvent::Exited);
                 }
             })?;
+            let _ = give.send(child.take().expect("given once"));
         }
-        Ok(Self {
-            master: Some(master),
-            input,
-            backlog,
-            stop,
-            reaped,
-            pid,
-            #[cfg(windows)]
-            killer,
-            #[cfg(windows)]
-            wrote,
-        })
+        Ok(())
     }
 
     /// Where input for the program goes (cloneable: the terminal's replies
@@ -295,6 +316,37 @@ impl Drop for Pty {
             let _ = std::thread::Builder::new().name("temzdf-pty-close".into()).spawn(move || drop(master));
         }
     }
+}
+
+/// Reap the program of a terminal that could not be set up (no waiter
+/// took it), once hung up (dropping [`Pty`]): killed if it is still there
+/// [`KILL_AFTER`] later (waited for here: the kill's thread may not start
+/// either).
+#[cfg(unix)]
+fn reap(mut child: Box<dyn Child + Send + Sync>, pid: Option<i32>, reaped: &AtomicBool) {
+    let deadline = std::time::Instant::now() + KILL_AFTER;
+    while matches!(child.try_wait(), Ok(None)) {
+        if std::time::Instant::now() >= deadline {
+            match pid {
+                Some(pid) => signal(pid, rustix::process::Signal::KILL),
+                None => {
+                    let _ = child.kill();
+                }
+            }
+            let _ = child.wait();
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    reaped.store(true, Ordering::SeqCst);
+}
+
+/// On Windows nothing is left to reap: dropping [`Pty`] ended what it
+/// ends, and the process handle closes.
+#[cfg(windows)]
+fn reap(child: Box<dyn Child + Send + Sync>, _: Option<i32>, reaped: &AtomicBool) {
+    drop(child);
+    reaped.store(true, Ordering::SeqCst);
 }
 
 /// Send `sig` to the program's process group (the pty's session leader
