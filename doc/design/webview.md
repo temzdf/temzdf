@@ -68,6 +68,28 @@ is in `todo.md` ("Deferred").
   its messages told apart by `sessionId`. A temporary profile
   (`--user-data-dir` in a new 0700 directory, removed at the end) keeps
   the user's own profile out; the sandbox stays on.
+- **The GPU** **(user, 2026-12-03)**: Chromium is started with
+  `--enable-gpu` (it was `--disable-gpu`, from the survey's setup, with no
+  reason recorded). Headless Chromium on Linux forces SwiftShader, WebGL
+  on the CPU, unless `--use-gl`, `--use-angle` or `--enable-gpu` is given
+  (`chrome/browser/headless/headless_mode_init.cc`, under
+  `BUILDFLAG(IS_LINUX)`, "for consistency across headless environments";
+  `--disable-gpu` plays no part in it, so dropping it changed nothing). On
+  github.com's front page (WebGL), Chromium 158 on an NVIDIA GPU, 1200x800,
+  20 s: 785-806% CPU with `--disable-gpu`, 62-63% with `--enable-gpu`
+  (its GPU process on the GPU, `nvidia-smi`), the same 15-17 frames a
+  second. With the GPU devices hidden (`bwrap` over `/dev/dri` and
+  `/dev/nvidia*`) the GPU process came up `--use-gl=disabled` by itself
+  and the page went on drawing, at 32%: without a GPU pages draw on the
+  CPU, but WebGL and WebGPU are presumably off (not checked). Chromium's
+  `b60b30bf32` (2026-10-27, after 158) adds `--disable-gpu` instead of
+  SwiftShader there, SwiftShader only with `--enable-unsafe-swiftshader`.
+  To watch for: the source says Vulkan initialisation crashes on
+  Ozone/headless unless an ANGLE implementation is named, which the
+  forced SwiftShader avoided; it did not on the NVIDIA GPU, and
+  `--use-angle=gl-egl` (65% in the same test) is the way out if it does.
+  On macOS and Windows that code does not force SwiftShader, so there
+  `--disable-gpu` alone kept the GPU off (not checked).
 
 ## A page in a pane
 

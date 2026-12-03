@@ -124,7 +124,11 @@ fn args(profile: &Path) -> Vec<String> {
         format!("--user-data-dir={}", profile.display()),
         "--no-first-run".into(),
         "--no-default-browser-check".into(),
-        "--disable-gpu".into(),
+        // Headless Chromium on Linux draws with SwiftShader (on the CPU)
+        // unless asked for the GPU: about 8 cores for a page that animates.
+        // Without a GPU it draws without one by itself
+        // (doc/design/webview.md, "The GPU").
+        "--enable-gpu".into(),
         "--hide-scrollbars".into(),
         "--mute-audio".into(),
         "about:blank".into(),
