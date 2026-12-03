@@ -329,6 +329,8 @@ pub struct Session {
     settings: Settings,
     events: EventSink,
     docs: HashMap<DocId, DocEntry>,
+    /// Listens on the documents' forward-search sockets (`set_forward_hub`).
+    forward_hub: Option<crate::accept::HubHandle>,
     terms: HashMap<BufferId, TermEntry>,
     texts: HashMap<BufferId, text::TextEntry>,
     /// Where undo files go (o.undofile; tests set their own).
@@ -450,6 +452,7 @@ impl Session {
             settings,
             events,
             docs: HashMap::new(),
+            forward_hub: None,
             terms: HashMap::new(),
             texts: HashMap::new(),
             undo_dir: text::undo_dir(),

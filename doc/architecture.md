@@ -223,8 +223,10 @@ typed; we only receive committed text.
   `DisplayList`s (which are `Send + Sync`); a raster pool (`temzdf-raster`)
   rasterises them; `synctex` and `search` threads answer those queries.
   Elsewhere: the Markdown pane's tile pool, a pty's reader, writer and
-  waiter (`temzdf-term`), the server's accept, per-client and IPC threads,
-  and termpix's input, signal and output threads. The session loop runs
+  waiter (`temzdf-term`), the server's accept hub (one thread waiting on
+  the session's socket and every forward-search socket,
+  `crates/temzdf-server/src/accept.rs`) with its forward-search worker,
+  its per-client threads, and termpix's input, signal and output threads. The session loop runs
   on the main thread. Channels in between.
 - Display: continuous vertical layout. Pages are rendered as tiles into an LRU
   cache; uploaded images are kept by the terminal; neighbours are pre-rendered.

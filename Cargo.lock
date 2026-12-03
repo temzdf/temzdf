@@ -5908,6 +5908,7 @@ dependencies = [
  "libtexprintf",
  "png",
  "resvg",
+ "rustix",
  "serde",
  "serde_json",
  "signal-hook",
@@ -5932,6 +5933,7 @@ dependencies = [
  "termpix-core",
  "termpix-ui",
  "ureq",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

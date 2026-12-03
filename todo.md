@@ -558,10 +558,13 @@ server on one `Session`). Next and open:
   `doc/design/scripting.md`). Not urgent (the user, 2026-11-17).
 - How `temzdf --forward` finds its viewer (2026-11-19). Today it connects
   to the per-PDF socket of whichever session opened the file first
-  (`crates/temzdf-server/src/forward.rs`). That socket serves one
-  connection at a time and waits up to 2 s for each request, and the
-  client too waits 2 s for its answer: a connection that sends nothing
-  (a stray `nc`, a crashed client) makes a forward search behind it fail.
+  (`crates/temzdf-server/src/forward.rs`). One worker thread of the
+  session answers the forward-search sockets of all its PDFs, one
+  connection at a time (`crates/temzdf-server/src/accept.rs`), and waits
+  up to 2 s for each request, and the client too waits 2 s for its
+  answer: a connection that sends nothing (a stray `nc`, a crashed
+  client) makes a forward search behind it fail, for any PDF of that
+  session.
   Open question: lengthen the client's wait or serve each connection on
   its own, or rather name the session to search in (the user's idea)
   instead of finding one by the file.

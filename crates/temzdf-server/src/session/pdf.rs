@@ -87,13 +87,14 @@ impl Session {
         let events = self.events.clone();
         let sink: temzdf_pdfcore::workers::Sink = Arc::new(move |e| events(SessionEvent::Doc(id, e)));
         let opening = Opening::start(path, sink)?;
-        let forward_server = if self.settings.serve_forward {
-            let events = self.events.clone();
-            // A second viewer of the same file goes without, until the
-            // first closes it (serve_free_forward_sockets).
-            forward::serve(path, move |req| events(SessionEvent::Forward(id, req))).ok()
-        } else {
-            None
+        let forward_server = match &self.forward_hub {
+            Some(hub) if self.settings.serve_forward => {
+                let events = self.events.clone();
+                // A second viewer of the same file goes without, until the
+                // first closes it (serve_free_forward_sockets).
+                forward::serve(hub, path, move |req| events(SessionEvent::Forward(id, req))).ok()
+            }
+            _ => None,
         };
         let name = crate::paths::display_name(path);
         let spot = self.pin_spot(spot);
@@ -189,13 +190,18 @@ impl Session {
     /// else `temzdf --forward` would find nobody and start a new session.
     /// The server asks every few seconds.
     pub fn serve_free_forward_sockets(&mut self) {
-        if !self.settings.serve_forward {
-            return;
-        }
+        let Some(hub) = self.forward_hub.clone().filter(|_| self.settings.serve_forward) else { return };
         for (&id, d) in self.docs.iter_mut().filter(|(_, d)| d.forward.is_none()) {
             let events = self.events.clone();
-            d.forward = forward::serve_if_free(&d.path, move |req| events(SessionEvent::Forward(id, req)));
+            d.forward = forward::serve_if_free(&hub, &d.path, move |req| events(SessionEvent::Forward(id, req)));
         }
+    }
+
+    /// Forward-search sockets are listened on by `hub` (the session
+    /// server's accept hub, or the standalone viewer's); without one,
+    /// documents get none (`Settings::serve_forward` asks for them too).
+    pub fn set_forward_hub(&mut self, hub: crate::accept::HubHandle) {
+        self.forward_hub = Some(hub);
     }
 
     /// Ask for a forward search in the focused pane's document.

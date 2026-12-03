@@ -67,7 +67,10 @@ pub fn run(path: &Path, mut opts: Options) -> Result<()> {
     let name = session_name(path);
     let script = crate::config::script_settings(opts.clean, opts.config.as_deref())?;
     let settings = crate::config::settings(true, script);
+    // Listens on the document's forward-search socket (`temzdf --forward`).
+    let hub = temzdf_server::accept::Hub::start()?;
     let mut session = Session::new(name, front.geometry(), front.hints(), settings, sink(&tx, AppEvent::Session));
+    session.set_forward_hub(hub.handle());
     session.start(PaneSpec::File(path.to_owned()), None)?;
     // TEMZDF_RECORD_INPUT=FILE: what this viewer handles, for replaying
     // (scripts/e2e.sh judges mouse actions with it). From here: forward

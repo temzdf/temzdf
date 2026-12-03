@@ -12,11 +12,12 @@
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 pub use temzdf_pdfview::host::Forward;
 use temzdf_protocol::{Listener, Stream};
+
+use crate::accept::{Handoff, HubHandle, ListenerId};
 
 /// Parse `LINE[:COLUMN]:FILE` (the file may itself contain colons, not
 /// a line break: the request is one line).
@@ -69,17 +70,17 @@ fn send_to(socket: &Path, req: &Forward) -> std::io::Result<bool> {
     Ok(reply.trim() == "ok")
 }
 
-/// Listening socket; dropped, its thread ends and the socket is removed.
+/// A forward-search socket the session's accept hub listens on; dropped,
+/// the hub closes it and its file is removed.
 pub struct Server {
+    hub: HubHandle,
+    id: ListenerId,
     path: PathBuf,
-    stop: Arc<AtomicBool>,
 }
 
 impl Drop for Server {
     fn drop(&mut self) {
-        // The thread waits in accept: wake it to see it must end.
-        self.stop.store(true, Ordering::SeqCst);
-        let _ = Stream::connect(&self.path);
+        self.hub.remove(self.id);
         let _ = std::fs::remove_file(&self.path);
     }
 }
@@ -90,30 +91,41 @@ const REPLY_TIMEOUT: Duration = Duration::from_secs(2);
 /// How long one connection may take to send its request (others wait).
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// Listen for requests about `pdf`, handing them to `deliver` (which returns
-/// false once nobody listens any more). Another live viewer of the same file
-/// keeps its socket (an error here); a stale socket left by a crashed viewer is
-/// replaced.
-pub fn serve(pdf: &Path, deliver: impl Fn(Forward) -> bool + Send + 'static) -> std::io::Result<Server> {
-    serve_at(socket_path(pdf), deliver)
+/// Where requests go: false once nobody listens any more.
+type Deliver = Arc<dyn Fn(Forward) -> bool + Send + Sync>;
+
+/// Listen for requests about `pdf` on `hub`, handing them to `deliver` (which
+/// returns false once nobody listens any more). Another live viewer of the
+/// same file keeps its socket (an error here); a stale socket left by a
+/// crashed viewer is replaced.
+pub fn serve(
+    hub: &HubHandle,
+    pdf: &Path,
+    deliver: impl Fn(Forward) -> bool + Send + Sync + 'static,
+) -> std::io::Result<Server> {
+    serve_at(hub, socket_path(pdf), Arc::new(deliver))
 }
 
 /// [`serve`] once no socket is there any more (the viewer that had it
 /// closed the file): `None` while one is. Cheap enough to ask every few
 /// seconds; never connects to a live viewer (that would hold its listener
 /// up for a request timeout).
-pub fn serve_if_free(pdf: &Path, deliver: impl Fn(Forward) -> bool + Send + 'static) -> Option<Server> {
-    serve_if_free_at(socket_path(pdf), deliver)
+pub fn serve_if_free(
+    hub: &HubHandle,
+    pdf: &Path,
+    deliver: impl Fn(Forward) -> bool + Send + Sync + 'static,
+) -> Option<Server> {
+    serve_if_free_at(hub, socket_path(pdf), Arc::new(deliver))
 }
 
-fn serve_if_free_at(path: PathBuf, deliver: impl Fn(Forward) -> bool + Send + 'static) -> Option<Server> {
+fn serve_if_free_at(hub: &HubHandle, path: PathBuf, deliver: Deliver) -> Option<Server> {
     if path.symlink_metadata().is_ok() {
         return None;
     }
-    serve_at(path, deliver).ok()
+    serve_at(hub, path, deliver).ok()
 }
 
-fn serve_at(path: PathBuf, deliver: impl Fn(Forward) -> bool + Send + 'static) -> std::io::Result<Server> {
+fn serve_at(hub: &HubHandle, path: PathBuf, deliver: Deliver) -> std::io::Result<Server> {
     if let Some(dir) = path.parent() {
         temzdf_protocol::private_dir(dir)?;
     }
@@ -122,38 +134,35 @@ fn serve_at(path: PathBuf, deliver: impl Fn(Forward) -> bool + Send + 'static) -
     }
     let _ = std::fs::remove_file(&path);
     let listener = Listener::bind(&path)?;
-    let stop = Arc::new(AtomicBool::new(false));
-    let stopped = stop.clone();
-    std::thread::Builder::new().name("temzdf-ipc".into()).spawn(move || {
-        // Stopped: checked before each accept's result, a failed one too.
-        let incoming = listener.incoming().take_while(|_| !stopped.load(Ordering::SeqCst));
-        let handle = |mut stream: Stream| {
-            // A client that sends nothing must not hold the others up.
-            let _ = stream.set_read_timeout(Some(REQUEST_TIMEOUT));
-            let _ = stream.set_write_timeout(Some(REQUEST_TIMEOUT));
-            let mut line = String::new();
-            let ok = BufReader::new(&stream).read_line(&mut line).is_ok();
-            let reply = match decode(&line).filter(|_| ok) {
-                Some(req) => {
-                    if !deliver(req) {
-                        return false;
-                    }
-                    "ok\n"
-                }
-                None => "error\n",
-            };
-            let _ = stream.write_all(reply.as_bytes());
-            true
-        };
-        let log = crate::accept::log_accept_error("a forward-search socket");
-        crate::accept::accept_loop(incoming, handle, std::thread::sleep, log);
-    })?;
-    Ok(Server { path, stop })
+    // On the hub's worker thread, one request after another.
+    let handle = Arc::new(move |stream: Stream| answer(&stream, &*deliver));
+    let id = hub.add(listener, "a forward-search socket", Handoff::Worker(handle))?;
+    Ok(Server { hub: hub.clone(), id, path })
+}
+
+/// Read one request from `stream`, hand it to `deliver` and answer.
+fn answer(mut stream: &Stream, deliver: &dyn Fn(Forward) -> bool) {
+    // A client that sends nothing must not hold the others up.
+    let _ = stream.set_read_timeout(Some(REQUEST_TIMEOUT));
+    let _ = stream.set_write_timeout(Some(REQUEST_TIMEOUT));
+    let mut line = String::new();
+    let ok = BufReader::new(stream).read_line(&mut line).is_ok();
+    let reply = match decode(&line).filter(|_| ok) {
+        Some(req) => {
+            if !deliver(req) {
+                return;
+            }
+            "ok\n"
+        }
+        None => "error\n",
+    };
+    let _ = stream.write_all(reply.as_bytes());
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::accept::Hub;
 
     #[test]
     fn parse_specs() {
@@ -180,16 +189,29 @@ mod tests {
         assert_eq!(socket.parent().unwrap(), temzdf_protocol::runtime_dir().join("temzdf"));
     }
 
+    /// A private directory for a test's socket (`temzdf/doc.sock` in
+    /// it), so tests never touch a real viewer's.
+    fn test_dir(what: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("temzdf-ipc-{what}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// Requests delivered into a channel.
+    fn into(tx: std::sync::mpsc::Sender<Forward>) -> Deliver {
+        Arc::new(move |r| tx.send(r).is_ok())
+    }
+
     #[test]
     #[cfg_attr(miri, ignore = "Miri has no Unix sockets")]
     fn round_trip_through_the_socket() {
-        let dir = std::env::temp_dir().join(format!("temzdf-ipc-test-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        // A private socket, so tests never touch a real viewer's.
+        let dir = test_dir("test");
         let socket = dir.join("temzdf").join("doc.sock");
+        let hub = Hub::start().unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
-        let server = serve_at(socket.clone(), move |r| tx.send(r).is_ok()).unwrap();
-        assert!(serve_at(socket.clone(), |_| true).is_err(), "second viewer");
+        let server = serve_at(&hub.handle(), socket.clone(), into(tx)).unwrap();
+        assert!(serve_at(&hub.handle(), socket.clone(), Arc::new(|_| true)).is_err(), "second viewer");
         let req = Forward { file: "main.tex".into(), line: 42, column: 0 };
         assert!(send_to(&socket, &req).unwrap());
         assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), req);
@@ -202,31 +224,34 @@ mod tests {
         assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), req);
         drop(server);
         assert!(!send_to(&socket, &req).unwrap(), "socket removed");
-        // Its thread ended: the delivery function (and its sender) is gone.
+        // The hub let it go: the delivery function (and its sender) is gone.
         assert_eq!(rx.recv_timeout(Duration::from_secs(2)), Err(std::sync::mpsc::RecvTimeoutError::Disconnected));
+        // Opening and closing documents leaves nothing behind.
+        for _ in 0..3 {
+            drop(serve_at(&hub.handle(), socket.clone(), Arc::new(|_| true)).unwrap());
+        }
+        assert_eq!(hub.handle().listeners(), 0);
+        drop(hub);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     #[cfg_attr(miri, ignore = "Miri has no Unix sockets")]
     fn a_second_viewer_takes_the_socket_over_once_the_first_closes() {
-        let dir = std::env::temp_dir().join(format!("temzdf-ipc-takeover-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = test_dir("takeover");
         let socket = dir.join("temzdf").join("doc.sock");
-        let first = serve_at(socket.clone(), |_| true).unwrap();
+        let hub = Hub::start().unwrap();
+        let first = serve_at(&hub.handle(), socket.clone(), Arc::new(|_| true)).unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
-        let tx = std::sync::Mutex::new(tx);
-        let second = move || {
-            let tx = tx.lock().unwrap().clone();
-            serve_if_free_at(socket.clone(), move |r| tx.send(r).is_ok())
-        };
+        let second = || serve_if_free_at(&hub.handle(), socket.clone(), into(tx.clone()));
         assert!(second().is_none(), "the first has it");
         drop(first);
         let server = second().expect("free now");
         let req = Forward { file: "main.tex".into(), line: 7, column: 0 };
-        assert!(send_to(&dir.join("temzdf").join("doc.sock"), &req).unwrap());
+        assert!(send_to(&socket, &req).unwrap());
         assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), req);
         drop(server);
+        drop(hub);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

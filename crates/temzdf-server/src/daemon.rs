@@ -20,6 +20,7 @@ use temzdf_scene::{Frame, Hints, ImageKey, ImageUpdate, Pointer};
 use termpix_core::geom::{CellSize, Geometry};
 use termpix_core::input::MouseEventKind;
 
+use crate::accept::{Handoff, Hub};
 use crate::action::PaneSpec;
 use crate::session::{EventSink, Outcome, Session, SessionEvent, Settings};
 
@@ -107,11 +108,22 @@ fn serve(
     let (mut lock, listener, mut cleanup) = claimed;
     let (tx, rx) = mpsc::channel::<Event>();
     let events: EventSink = channel_sink(tx.clone(), Event::Session);
-    accept(listener, tx.clone())?;
+    // Accepts on the session's socket and the documents' forward-search
+    // ones. Dropped before `cleanup` (on an early return too): the
+    // sockets are closed before their files go.
+    let mut hub = Hub::start().context("cannot start accepting connections")?;
+    let session_socket = {
+        let tx = tx.clone();
+        let take = Handoff::Here(Box::new(move |stream| tx.send(Event::Connected(stream)).is_ok()));
+        hub.handle().add(listener, "the session's socket", take).context("cannot listen")?
+    };
+    #[cfg(test)]
+    tests::served(socket, &hub);
     if catch_signals {
         signals(tx.clone());
     }
     let mut session = Session::new(name.to_owned(), DEFAULT_GEOMETRY, Hints::default(), settings, events);
+    session.set_forward_hub(hub.handle());
     session.start(first.clone(), None)?;
     let mut clients: HashMap<ClientId, Client> = HashMap::new();
     let mut next_client: ClientId = 1;
@@ -164,16 +176,15 @@ fn serve(
                     }
                     break;
                 }
-                SocketCheck::Rebind => match rebind(name, &mut lock) {
-                    Ok((listener, c)) => {
-                        cleanup = c;
-                        match accept(listener, tx.clone()) {
-                            Ok(()) => {
-                                eprintln!("temzdf server: the socket was gone; listening again on {}", socket.display())
-                            }
-                            Err(e) => eprintln!("temzdf server: the socket was gone; cannot listen again: {e:#}"),
+                // In place of the old one, which the hub closes.
+                SocketCheck::Rebind => match rebind(name, socket, &mut lock) {
+                    Ok((listener, c)) => match hub.handle().replace(session_socket, listener) {
+                        Ok(()) => {
+                            cleanup = c;
+                            eprintln!("temzdf server: the socket was gone; listening again on {}", socket.display())
                         }
-                    }
+                        Err(e) => eprintln!("temzdf server: the socket was gone; cannot listen again: {e:#}"),
+                    },
                     Err(e) => eprintln!("temzdf server: the socket is gone and cannot be made again: {e:#}"),
                 },
             }
@@ -483,6 +494,9 @@ fn serve(
             Outcome::None => {}
         }
     }
+    // No more connections: every socket is closed (their files go with
+    // `cleanup` and the documents).
+    hub.stop();
     // A normal end: the swap files go (a crash leaves them); a signal
     // leaves those of unsaved changes.
     session.end_swaps(by_signal);
@@ -492,8 +506,9 @@ fn serve(
     Ok(())
 }
 
-/// How often the server checks that its socket is still there and its own.
-const SOCKET_CHECK: Duration = Duration::from_secs(2);
+/// How often the server checks that its socket is still there and its own
+/// (and its forward-search sockets: `serve_free_forward_sockets`).
+const SOCKET_CHECK: Duration = if cfg!(test) { Duration::from_millis(200) } else { Duration::from_secs(2) };
 
 /// How long a new connection has to send its first message.
 const FIRST_MESSAGE_WITHIN: Duration = Duration::from_secs(10);
@@ -881,19 +896,6 @@ fn signals(tx: Sender<Event>) {
 #[cfg(not(unix))]
 fn signals(_: Sender<Event>) {}
 
-/// Accept connections on `listener` into the event loop.
-fn accept(listener: Listener, tx: Sender<Event>) -> Result<()> {
-    std::thread::Builder::new().name("temzdf-accept".into()).spawn(move || {
-        crate::accept::accept_loop(
-            listener.incoming(),
-            |stream| tx.send(Event::Connected(stream)).is_ok(),
-            std::thread::sleep,
-            crate::accept::log_accept_error("the session's socket"),
-        );
-    })?;
-    Ok(())
-}
-
 /// What the periodic socket check does.
 #[derive(Debug, PartialEq)]
 enum SocketCheck {
@@ -918,12 +920,14 @@ fn socket_check(still_ours: bool, attached: usize, answered: impl FnOnce() -> bo
     }
 }
 
-/// Listen for session `name` again after its socket was removed. The lock
-/// (`NAME.lock`) is taken again if its file went too, so no other server
-/// gets the name meanwhile.
-fn rebind(name: &str, lock: &mut std::fs::File) -> Result<(Listener, RemoveOnDrop)> {
-    // Makes the directory again if it is gone.
-    let socket = proto::socket_path(name)?;
+/// Listen for session `name` again at `socket` after it was removed. The
+/// lock (`NAME.lock`) is taken again if its file went too, so no other
+/// server gets the name meanwhile.
+fn rebind(name: &str, socket: &Path, lock: &mut std::fs::File) -> Result<(Listener, RemoveOnDrop)> {
+    // The directory too, if it is gone.
+    if let Some(dir) = socket.parent() {
+        proto::private_dir(dir).with_context(|| format!("cannot make {}", dir.display()))?;
+    }
     let lock_path = socket.with_extension("lock");
     let held = proto::file_id_of(lock);
     if proto::file_id(&lock_path) != held {
@@ -941,9 +945,9 @@ fn rebind(name: &str, lock: &mut std::fs::File) -> Result<(Listener, RemoveOnDro
             }
         }
     }
-    let _ = std::fs::remove_file(&socket);
-    let listener = Listener::bind(&socket).with_context(|| format!("cannot listen on {}", socket.display()))?;
-    Ok((listener, RemoveOnDrop::new(&socket)))
+    let _ = std::fs::remove_file(socket);
+    let listener = Listener::bind(socket).with_context(|| format!("cannot listen on {}", socket.display()))?;
+    Ok((listener, RemoveOnDrop::new(socket)))
 }
 
 /// Lock a session's lock file, waiting a moment if it is held: clients
@@ -1022,6 +1026,88 @@ impl Drop for RemoveOnDrop {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The accept hubs of the sessions tests run in this process, by
+    /// socket: what they listen on, and whether their thread runs.
+    type Served = (PathBuf, crate::accept::HubHandle, std::sync::Weak<()>);
+    static SERVED: std::sync::Mutex<Vec<Served>> = std::sync::Mutex::new(Vec::new());
+
+    fn served_list() -> std::sync::MutexGuard<'static, Vec<Served>> {
+        SERVED.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(super) fn served(socket: &Path, hub: &Hub) {
+        served_list().push((socket.to_owned(), hub.handle(), hub.running()));
+    }
+
+    /// The hub of the session serving at `socket`, once it started.
+    fn hub_of(socket: &Path) -> (crate::accept::HubHandle, std::sync::Weak<()>) {
+        let mut found = None;
+        let started = wait_until(|| {
+            let served = served_list();
+            found = served.iter().rev().find(|(s, ..)| s == socket).map(|(_, h, r)| (h.clone(), r.clone()));
+            found.is_some()
+        });
+        assert!(started, "no session serves at {}", socket.display());
+        found.expect("found")
+    }
+
+    /// Wait (10 s at most) until `done`.
+    fn wait_until(mut done: impl FnMut() -> bool) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !done() {
+            if Instant::now() > deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        true
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "Miri has no Unix sockets")]
+    fn a_session_in_use_listens_again_where_its_socket_went_on_its_one_accept_thread() {
+        let dir = std::env::temp_dir().join(format!("temzdf-rebind-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("t.txt");
+        std::fs::write(&file, "x\n").unwrap();
+        let socket = dir.join("r.sock");
+        let claimed = claim_socket("r", &socket).unwrap();
+        let server = {
+            let socket = socket.clone();
+            let settings = Settings { serve_forward: false, script: None };
+            std::thread::spawn(move || serve("r", &socket, claimed, &PaneSpec::File(file), None, settings, false))
+        };
+        // In use: an attached client.
+        let mut client = Stream::connect(&socket).unwrap();
+        let hello = ClientMsg::Hello {
+            version: proto::VERSION,
+            geometry: DEFAULT_GEOMETRY,
+            hints: Hints::default(),
+            inside: None,
+            shared_memory: false,
+        };
+        proto::send(&mut client, &hello).unwrap();
+        let (hub, running) = hub_of(&socket);
+        for _ in 0..2 {
+            assert!(wait_until(|| probe(&socket).is_some_and(|i| i.clients == 1)), "attached");
+            std::fs::remove_file(&socket).unwrap();
+            assert!(wait_until(|| proto::file_id(&socket).is_some()), "made again");
+            // Listening on the new socket in place of the old one.
+            assert_eq!(hub.listeners(), 1);
+            assert!(probe(&socket).is_some(), "the new socket answers");
+        }
+        let mut s = Stream::connect(&socket).unwrap();
+        proto::send(&mut s, &ClientMsg::Kill).unwrap();
+        assert!(matches!(proto::recv::<ServerMsg>(&mut s), Ok(Some(ServerMsg::Done(Ok(()))))));
+        server.join().unwrap().unwrap();
+        // The session ended its accept thread before it returned.
+        assert!(running.upgrade().is_none(), "the accept thread ended");
+        assert!(socket.symlink_metadata().is_err(), "the socket made again is removed");
+        drop(client);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn a_session_in_use_outlives_its_socket() {
