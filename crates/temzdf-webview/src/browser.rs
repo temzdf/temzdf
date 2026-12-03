@@ -527,6 +527,12 @@ const READER_WAIT: Duration = Duration::from_secs(1);
 
 impl Drop for Browser {
     fn drop(&mut self) {
+        // Muted before it is closed: the end of its stream, which closing
+        // brings, would otherwise be passed on (`Incoming::Closed`) and,
+        // taken later, mark a later browser's pages gone.
+        if let Some(r) = &self.reader {
+            r.muted.store(true, Ordering::Release);
+        }
         // Asked to close first, so it writes no crash report; then made to.
         let _ = cdp::Send::send(self, None, "Browser.close", json!({}));
         let deadline = Instant::now() + Duration::from_secs(2);
@@ -665,5 +671,31 @@ mod tests {
         assert_eq!(quote(r"C:\a b\"), r#""C:\a b\\""#, "a trailing backslash is doubled");
         assert_eq!(quote(r#"say "hi""#), r#""say \"hi\"""#);
         assert_eq!(quote(""), r#""""#);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    #[cfg_attr(miri, ignore = "processes")]
+    fn a_browser_dropped_says_nothing_of_its_end() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("temzdf-fake-browser-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // Ends at its second command (`Browser.close`), as Chromium does.
+        let exe = dir.join("browser");
+        let script = "#!/usr/bin/env bash\nwhile IFS= read -r -d '' _ <&3; do n=$((n + 1)); [ $n = 2 ] && exit; done\n";
+        std::fs::write(&exe, script).unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let got = Arc::new(Mutex::new(Vec::new()));
+        let g = Arc::clone(&got);
+        let browser = super::Browser::launch(&exe, Arc::new(move |m: Incoming| g.lock().unwrap().push(m))).unwrap();
+        let start = Instant::now();
+        drop(browser);
+        assert!(start.elapsed() < Duration::from_secs(2), "it ended when asked");
+        // Whatever its reader was about to pass on.
+        std::thread::sleep(Duration::from_millis(100));
+        let closed = got.lock().unwrap().iter().filter(|m| matches!(m, Incoming::Closed(_))).count();
+        assert_eq!(closed, 0, "its end would mark a later browser's pages gone");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
