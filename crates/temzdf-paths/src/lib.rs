@@ -153,9 +153,17 @@ fn dir_ignores_case(_dir: &Path) -> Option<bool> {
     None
 }
 
-/// `path` with case folded, to compare names ignoring it.
+/// `path` with case folded, to compare names ignoring it. Except on
+/// Windows, also in one Unicode normalization (NFC) first: the file
+/// systems that ignore case there (APFS and HFS+ on macOS, ext4's
+/// casefold on Linux) ignore the normalization too, so that `é` as one
+/// character and as `e` with an accent are the same name; NTFS tells them
+/// apart.
 pub fn fold(path: &Path) -> String {
-    path.to_string_lossy().to_lowercase()
+    let name = path.to_string_lossy();
+    #[cfg(not(windows))]
+    let name: String = unicode_normalization::UnicodeNormalization::nfc(&*name).collect();
+    name.to_lowercase()
 }
 
 /// Whether `a` and `b` name the same file: by identity when both are there,
@@ -302,6 +310,14 @@ mod tests {
             assert_eq!(canonical(&dir.join("link/new.txt")), real.join("new.txt"));
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn folding_takes_one_normalization_except_on_windows() {
+        // "café" with é as one character (NFC) and as e and an accent (NFD).
+        let (nfc, nfd) = (Path::new("/tmp/Caf\u{e9}.tex"), Path::new("/tmp/CAFE\u{301}.tex"));
+        assert_eq!(fold(nfc) == fold(nfd), cfg!(not(windows)));
+        assert_eq!(fold(Path::new("/tmp/A.TEX")), "/tmp/a.tex");
     }
 
     #[test]
