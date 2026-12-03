@@ -329,12 +329,15 @@ impl<J: Job> Drop for WorkPool<J> {
 }
 
 impl<J: Job> WorkPool<J> {
-    /// `threads` threads named `name-N`, results to `sink`.
+    /// `threads` threads named `name-N`, results to `sink`. If one cannot
+    /// start, those started stop (the pool, made first, is dropped).
     pub fn new(name: &str, threads: usize, sink: Sink<J::Output>) -> std::io::Result<Self> {
-        let shared: Queue<J> = Arc::new((Mutex::new(VecDeque::new()), Condvar::new()));
-        let stop = Arc::new(AtomicBool::new(false));
+        let pool = Self {
+            shared: Arc::new((Mutex::new(VecDeque::new()), Condvar::new())),
+            stop: Arc::new(AtomicBool::new(false)),
+        };
         for i in 0..threads.max(1) {
-            let (shared, stop, sink) = (shared.clone(), stop.clone(), sink.clone());
+            let (shared, stop, sink) = (pool.shared.clone(), pool.stop.clone(), sink.clone());
             std::thread::Builder::new().name(format!("{name}-{i}")).spawn(move || {
                 loop {
                     let job = {
@@ -356,7 +359,7 @@ impl<J: Job> WorkPool<J> {
                 }
             })?;
         }
-        Ok(Self { shared, stop })
+        Ok(pool)
     }
 
     /// Replace the queue with what a frame wants, in its order: new jobs,
