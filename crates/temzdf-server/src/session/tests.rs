@@ -3194,6 +3194,63 @@ fn a_markdown_document_rewritten_drops_the_images_it_no_longer_shows() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Markdown `md` read again after its file became `src`.
+fn rewrite_markdown(s: &mut Session, md: super::markdown::MdId, path: &std::path::Path, src: &str, secs: u64) {
+    std::fs::write(path, src).unwrap();
+    let later = std::time::SystemTime::now() + Duration::from_secs(secs);
+    std::fs::File::options().write(true).open(path).unwrap().set_modified(later).unwrap();
+    assert_eq!(s.md_file_changed(md), Outcome::Redraw);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "the file system")]
+fn an_image_a_script_read_stays_when_markdown_stops_showing_it() {
+    let (mut s, path) = markdown_session("main.md", "x\n", &[]);
+    let dir = path.parent().unwrap().to_owned();
+    for n in ["a.png", "b.png"] {
+        write_png(&dir.join(n), 20, 40);
+    }
+    let md = *s.md_docs.keys().next().unwrap();
+    let a = dir.join("a.png");
+    let id = s.run_command("load-image", &[ScriptValue::Str(a.to_str().unwrap().into())], Instant::now()).unwrap().0;
+    let id = id.as_num().unwrap() as u64;
+    rewrite_markdown(&mut s, md, &path, "![a](a.png)\n", 5);
+    assert_eq!(s.md_docs[&md].images["a.png"], id, "shared with the script");
+    rewrite_markdown(&mut s, md, &path, "![b](b.png)\n", 10);
+    let kept = |s: &Session| s.loaded_images.get(&id).is_some_and(|l| s.images.get(l.key).is_some());
+    assert!(kept(&s), "the script still uses it");
+    assert_eq!(s.images.len(), 2);
+    s.md_remove(md);
+    assert!(kept(&s), "the document gone, the script still uses it");
+    assert_eq!(s.images.len(), 1, "b.png went with the document");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "the file system")]
+fn unloading_an_image_markdown_shows_keeps_it_for_markdown() {
+    let (mut s, path) = markdown_session("main.md", "x\n", &[]);
+    let dir = path.parent().unwrap().to_owned();
+    for n in ["a.png", "b.png"] {
+        write_png(&dir.join(n), 20, 40);
+    }
+    let md = *s.md_docs.keys().next().unwrap();
+    rewrite_markdown(&mut s, md, &path, "![a](a.png)\n", 5);
+    let shown = s.md_docs[&md].images["a.png"];
+    assert_eq!(s.frame().layers.len(), 1, "Markdown shows it");
+    let a = ScriptValue::Str(dir.join("a.png").to_str().unwrap().into());
+    let id = s.run_command("load-image", &[a], Instant::now()).unwrap().0;
+    assert_eq!(id.as_num().unwrap() as u64, shown, "the same image");
+    s.run_command("unload-image", &[id], Instant::now()).unwrap();
+    assert!(s.loaded_images.get(&shown).is_some_and(|l| s.images.get(l.key).is_some()), "kept for Markdown");
+    assert_eq!(s.frame().layers.len(), 1, "Markdown's drawing still shows it, not its alt text");
+    // Markdown no longer showing it either: gone.
+    rewrite_markdown(&mut s, md, &path, "![b](b.png)\n", 10);
+    assert!(!s.loaded_images.contains_key(&shown));
+    assert_eq!(s.images.len(), 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 #[cfg_attr(miri, ignore = "the file system, Blitz")]
 fn a_pinch_magnifies_the_markdown_page_without_laying_it_out_again() {

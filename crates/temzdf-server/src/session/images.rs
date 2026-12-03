@@ -13,12 +13,14 @@ use termpix_core::geom::CellSize;
 
 use super::{Outcome, Session};
 
-/// An image read: its key in the store, its file and size.
+/// An image read: its key in the store, its file and size, and whether a
+/// script read it (`load-image`; Markdown shares the same file's image).
 pub(super) struct Loaded {
     pub key: ImageKey,
     pub path: PathBuf,
     pub width: u32,
     pub height: u32,
+    pub by_script: bool,
 }
 
 pub(super) type LoadedImages = HashMap<u64, Loaded>;
@@ -29,10 +31,26 @@ impl Session {
             "load-image" => {
                 let path = args.first().and_then(ScriptValue::as_str).ok_or("which file?")?;
                 let id = self.load_image(Path::new(path))?;
+                if let Some(l) = self.loaded_images.get_mut(&id) {
+                    l.by_script = true;
+                }
                 Ok((ScriptValue::Num(id as f64), Outcome::Redraw))
             }
             _ => {
                 let id = args.first().and_then(ScriptValue::as_num).ok_or("which image?")? as u64;
+                if self.md_uses_image(id) {
+                    // Markdown still shows it: kept, and gone only from the
+                    // script's decorations (not Markdown's drawings).
+                    let l = self.loaded_images.get_mut(&id).ok_or_else(|| format!("no image {id}"))?;
+                    l.by_script = false;
+                    let renders: Vec<_> = self.md_docs.values().flat_map(|d| d.renders.iter().map(|r| r.buf)).collect();
+                    for (b, t) in self.texts.iter_mut() {
+                        if !renders.contains(b) {
+                            t.buf.marks_mut().set_image(id, None);
+                        }
+                    }
+                    return Ok((ScriptValue::Null, Outcome::Redraw));
+                }
                 let loaded = self.loaded_images.remove(&id).ok_or_else(|| format!("no image {id}"))?;
                 self.images.remove(loaded.key);
                 for t in self.texts.values_mut() {
@@ -70,8 +88,24 @@ impl Session {
             return id;
         }
         let key = self.images.add(width, height, rgba);
-        self.loaded_images.insert(key.raw(), Loaded { key, path: canonical, width, height });
+        self.loaded_images.insert(key.raw(), Loaded { key, path: canonical, width, height, by_script: false });
         key.raw()
+    }
+
+    /// Whether a Markdown document shows image `id`.
+    pub(super) fn md_uses_image(&self, id: u64) -> bool {
+        self.md_docs.values().any(|d| d.images.values().any(|i| *i == id))
+    }
+
+    /// Image `id` dropped if nothing uses it any more: no Markdown document
+    /// shows it and no script read it.
+    pub(super) fn drop_image_if_unused(&mut self, id: u64) {
+        if !self.md_uses_image(id)
+            && self.loaded_images.get(&id).is_some_and(|l| !l.by_script)
+            && let Some(l) = self.loaded_images.remove(&id)
+        {
+            self.images.remove(l.key);
+        }
     }
 }
 
@@ -185,7 +219,8 @@ mod tests {
     #[test]
     fn alt_text_carries_no_control_characters() {
         let key = temzdf_scene::Images::new().add(1, 1, vec![0u8; 4]);
-        let loaded = LoadedImages::from([(7, Loaded { key, path: PathBuf::new(), width: 10, height: 10 })]);
+        let loaded =
+            LoadedImages::from([(7, Loaded { key, path: PathBuf::new(), width: 10, height: 10, by_script: false })]);
         let drawn =
             DrawnImage { id: 7, col: 0, row: 0, cols: 8, rows: 1, skip: 0, total: 1, alt: "a\x1b[2J\u{9b}b".into() };
         let (_, _, alt) = image_layers(&[drawn], &loaded, CellSize { width: 8, height: 16 });

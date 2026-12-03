@@ -822,13 +822,10 @@ impl Session {
         self.md_collect(md);
         if let Some(mut d) = self.md_docs.remove(&md) {
             d.strips.clear(&mut self.images);
-            // Its images, unless another document shows them.
+            // Its images, unless another document shows them or a script
+            // read them.
             for id in d.images.into_values() {
-                if !self.md_docs.values().any(|o| o.images.values().any(|i| *i == id))
-                    && let Some(l) = self.loaded_images.remove(&id)
-                {
-                    self.images.remove(l.key);
-                }
+                self.drop_image_if_unused(id);
             }
             self.event("BufferDeleted", vec![ScriptValue::Num(md as f64)]);
         }
@@ -836,7 +833,7 @@ impl Session {
 
     /// Forget the images `md` no longer shows (its text changed): their
     /// bytes fetched, and the images themselves unless another document
-    /// shows them, as `md_remove` does.
+    /// shows them or a script read them, as `md_remove` does.
     fn md_drop_unshown_images(&mut self, md: MdId) {
         let Some(d) = self.md_docs.get_mut(&md) else { return };
         let shown: std::collections::HashSet<String> = d.doc.image_urls().into_iter().collect();
@@ -850,11 +847,7 @@ impl Session {
             keep
         });
         for id in gone {
-            if !self.md_docs.values().any(|o| o.images.values().any(|i| *i == id))
-                && let Some(l) = self.loaded_images.remove(&id)
-            {
-                self.images.remove(l.key);
-            }
+            self.drop_image_if_unused(id);
         }
     }
 

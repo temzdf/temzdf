@@ -1111,7 +1111,8 @@ JavaScript strings index; out of range is clamped), ranges
   Neovim's `virt_text_pos`); a prompt is inline virtual text at a line's
   start. Images: `loadImage(path)` reads a PNG and returns its id (the
   same file again replaces it under that id, redrawn), `unloadImage(id)`
-  drops it; `virtImage: { image, alt?, maxCols? }` with `virtTextPos:
+  drops it (a Markdown pane showing the same file and the script do not
+  remove the image from each other: it goes when neither uses it); `virtImage: { image, alt?, maxCols? }` with `virtTextPos:
   "inline"` shows it between the characters, one row high and as wide as
   its aspect asks in the client's cells (at most `maxCols` and the pane),
   after any `virtText`; frontends that draw no images (and a dropped
