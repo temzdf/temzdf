@@ -2,7 +2,8 @@
 // The server does it natively (crates/temzdf-script/src/native_process.rs),
 // each command on a thread of its own: no shell (`argv[0]` is the command,
 // found on PATH as `exepath` finds it), output of at most 64 MiB each,
-// killed when the configuration is loaded again or the session ends.
+// killed (with their descendants) when the configuration is loaded again
+// or the session ends.
 // Await them in a dispatched task, or in waitResolved's for keys to wait.
 
 /** Why a command could not run or was stopped, by class. A relative `cwd`
@@ -41,6 +42,14 @@ export interface RunOptions {
   timeout?: number;
   /** Aborting it kills the command and rejects with the signal's reason. */
   signal?: AbortSignal;
+  /** Whether killing it (`timeout`, `signal`, too much output, a reload)
+   * kills its descendants too (default: true): its process group (Unix)
+   * or Job object (Windows), even after it ended, until its output was
+   * waited for. False: only the command, and only while it runs. What it
+   * started is killed only when still in the group or Job (`setsid` and
+   * `CREATE_BREAKAWAY_FROM_JOB` leave them). Nothing is killed when it
+   * ends by itself and nobody asked. */
+  killTree?: boolean;
 }
 
 /** How a command ended, and what it wrote. */
@@ -99,7 +108,7 @@ export async function run(argv: readonly string[], options: RunOptions = {}): Pr
   if (!Array.isArray(argv) || argv.length === 0 || !argv.every((a) => typeof a === "string")) {
     throw new TypeError("run: argv: expected a non-empty list of strings");
   }
-  const { cwd, env = {}, stdin, timeout, signal } = options ?? {};
+  const { cwd, env = {}, stdin, timeout, signal, killTree = true } = options ?? {};
   if (cwd !== undefined && typeof cwd !== "string") throw new TypeError("run: cwd: expected a string");
   if (typeof env !== "object" || env === null || !Object.values(env).every((v) => typeof v === "string")) {
     throw new TypeError("run: env: expected { name: value } of strings");
@@ -107,6 +116,7 @@ export async function run(argv: readonly string[], options: RunOptions = {}): Pr
   if (timeout !== undefined && !(typeof timeout === "number" && timeout >= 0 && Number.isFinite(timeout))) {
     throw new TypeError("run: timeout: expected milliseconds");
   }
+  if (typeof killTree !== "boolean") throw new TypeError("run: killTree: expected a boolean");
   let input: Uint8Array | undefined;
   if (typeof stdin === "string") input = new TextEncoder().encode(stdin);
   else if (stdin instanceof Uint8Array) input = stdin;
@@ -118,6 +128,7 @@ export async function run(argv: readonly string[], options: RunOptions = {}): Pr
     cwd,
     env: Object.entries(env),
     timeoutMs: timeout === undefined ? undefined : Math.ceil(timeout),
+    killTree,
   };
   const started = native.run(JSON.stringify(spec), input);
   let onAbort: (() => void) | undefined;

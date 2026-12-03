@@ -125,13 +125,20 @@ dispatch(async (ctx) => {
 ```
 
 Commands: `temzdf/process` runs them and finds them, asynchronously.
-`run(argv, { cwd?, env?, stdin?, timeout?, signal? })` runs `argv[0]` with
-the rest as its arguments (no shell) to its end and gives `{ code, signal,
-success, stdout, stderr }`, the output as `Uint8Array`s (`TextDecoder` makes
-text of them); a command that fails is a result, not an error. `cwd` is
-absolute (default: the session server's working directory), `env` is added
-to the server's environment, `stdin` (a string or bytes) is written to it,
-`timeout` (milliseconds) kills it, as aborting `signal` does. Failures are
+`run(argv, { cwd?, env?, stdin?, timeout?, signal?, killTree? })` runs
+`argv[0]` with the rest as its arguments (no shell) to its end and gives `{
+code, signal, success, stdout, stderr }`, the output as `Uint8Array`s
+(`TextDecoder` makes text of them); a command that fails is a result, not
+an error. `cwd` is absolute (default: the session server's working
+directory), `env` is added to the server's environment, `stdin` (a string
+or bytes) is written to it, `timeout` (milliseconds) kills it, as aborting
+`signal` does. Killing it kills its descendants too, by default
+(`killTree: false`: only the command, while it runs): its process group on
+Unix, its Job object on Windows, even after it ended, until its output was
+waited for. A process that left them (`setsid`,
+`CREATE_BREAKAWAY_FROM_JOB`) is not killed. What a command leaves running
+after it ended by itself (`foo &`) is never killed unless someone asks it
+to stop. Failures are
 classes of `errors` (`NotFound`, `PermissionDenied`, `TimedOut`, `TooLarge`:
 more than 64 MiB of output, `Other`). `exepath(name)` is where a command is
 (an absolute path, or `undefined`) as `run` finds it, `executable(name)`

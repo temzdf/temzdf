@@ -34,7 +34,7 @@ pub enum FsOp {
 
 /// A command to run: no shell; `program` is found as [`FsOp::Exepath`]
 /// finds it (with `env`'s `PATH` when it has one).
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RunSpec {
     pub program: String,
     pub args: Vec<String>,
@@ -46,6 +46,25 @@ pub struct RunSpec {
     pub stdin: Option<Vec<u8>>,
     /// Killed after this long (an error, `TimedOut`).
     pub timeout_ms: Option<u64>,
+    /// Whether stopping it (a timeout, a kill, too much output) kills its
+    /// descendants too: its process group (Unix) or Job object (Windows),
+    /// even after it ended, until its output was waited for. False: only
+    /// the command, while it runs.
+    pub kill_tree: bool,
+}
+
+impl Default for RunSpec {
+    fn default() -> Self {
+        Self {
+            program: String::new(),
+            args: Vec::new(),
+            cwd: None,
+            env: Vec::new(),
+            stdin: None,
+            timeout_ms: None,
+            kill_tree: true,
+        }
+    }
 }
 
 /// How a command ended, and what it wrote.
@@ -153,6 +172,7 @@ mod tests {
             env: vec![("K".into(), "V".into())],
             stdin: Some(b"in".to_vec()),
             timeout_ms: Some(5),
+            kill_tree: false,
         }));
         round_trip(&FsReply::Exited(Exit { code: Some(1), signal: None, stdout: b"o".to_vec(), stderr: Vec::new() }));
         let info = FileInfo {

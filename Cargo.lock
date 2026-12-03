@@ -5868,6 +5868,7 @@ name = "temzdf-script"
 version = "0.1.0"
 dependencies = [
  "rquickjs",
+ "rustix",
  "serde",
  "serde_json",
  "swc_common",
@@ -5876,6 +5877,7 @@ dependencies = [
  "swc_ts_fast_strip",
  "temzdf-protocol",
  "typed-path",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

@@ -1262,11 +1262,25 @@ struct RunJson {
     env: Vec<(String, String)>,
     #[serde(default)]
     timeout_ms: Option<u64>,
+    #[serde(default = "yes")]
+    kill_tree: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 impl From<RunJson> for RunSpec {
     fn from(j: RunJson) -> Self {
-        RunSpec { program: j.program, args: j.args, cwd: j.cwd, env: j.env, stdin: None, timeout_ms: j.timeout_ms }
+        RunSpec {
+            program: j.program,
+            args: j.args,
+            cwd: j.cwd,
+            env: j.env,
+            stdin: None,
+            timeout_ms: j.timeout_ms,
+            kill_tree: j.kill_tree,
+        }
     }
 }
 

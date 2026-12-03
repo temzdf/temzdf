@@ -20,6 +20,7 @@ test("a command runs to its end with its output", async (assert) => {
   assert.equal(r.code, 0);
   assert.equal(r.signal, undefined);
   assert.true(new TextDecoder().decode(r.stdout).startsWith("cargo "), new TextDecoder().decode(r.stdout));
+  assert.true((await run(["cargo", "--version"], { killTree: false })).success, "killTree: false");
   const failed = await run(["cargo", "--temzdf-no-such-option"]);
   assert.false(failed.success, "a failure is a result, not an error");
   assert.notEqual(failed.code, 0);
@@ -31,6 +32,7 @@ test("what cannot run is an error of its class", async (assert) => {
   await assert.rejects(run(["cargo", "--version"], { cwd: "relative" }), TypeError);
   await assert.rejects(run([]), TypeError);
   await assert.rejects(run(["cargo"], { stdin: 1 as unknown as string }), TypeError);
+  await assert.rejects(run(["cargo"], { killTree: 1 as unknown as boolean }), TypeError);
 });
 
 test("an aborted signal rejects with its reason", async (assert) => {

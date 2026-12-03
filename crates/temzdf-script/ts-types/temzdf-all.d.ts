@@ -2988,6 +2988,14 @@ export interface RunOptions {
 	timeout?: number;
 	/** Aborting it kills the command and rejects with the signal's reason. */
 	signal?: AbortSignal;
+	/** Whether killing it (`timeout`, `signal`, too much output, a reload)
+	 * kills its descendants too (default: true): its process group (Unix)
+	 * or Job object (Windows), even after it ended, until its output was
+	 * waited for. False: only the command, and only while it runs. What it
+	 * started is killed only when still in the group or Job (`setsid` and
+	 * `CREATE_BREAKAWAY_FROM_JOB` leave them). Nothing is killed when it
+	 * ends by itself and nobody asked. */
+	killTree?: boolean;
 }
 /** How a command ended, and what it wrote. */
 export interface RunResult {

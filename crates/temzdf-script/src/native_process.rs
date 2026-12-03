@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use temzdf_protocol::script_fs::{Exit, FsError, FsErrorKind, FsResult, RunSpec};
@@ -28,38 +28,45 @@ const AFTER_KILL: Duration = Duration::from_secs(1);
 /// The commands running, by operation id, to kill.
 #[derive(Default)]
 pub struct Children {
-    running: Mutex<HashMap<u64, Arc<Mutex<Child>>>>,
+    running: Mutex<HashMap<u64, Arc<Proc>>>,
     /// Set by [`Children::kill_all`]: nothing starts after it.
     closed: AtomicBool,
+    /// Held (shared) by each command being started until it is kept, which
+    /// [`Children::kill_all`] waits for: one started meanwhile is killed,
+    /// not left behind (on Windows, suspended for ever) when the server
+    /// ends at once.
+    starting: RwLock<()>,
 }
 
 impl Children {
-    /// Kill the command operation `id` runs, if it does.
+    /// Kill the command operation `id` runs, if it does (with its
+    /// descendants unless it was started with `kill_tree` false).
     pub fn kill(&self, id: u64) {
-        let child = self.running.lock().ok().and_then(|r| r.get(&id).cloned());
-        if let Some(child) = child {
-            kill(&child);
+        let proc = self.running.lock().ok().and_then(|r| r.get(&id).cloned());
+        if let Some(proc) = proc {
+            proc.stop();
         }
     }
 
     /// Kill every command running, and any started later (the host stops).
     pub fn kill_all(&self) {
         self.closed.store(true, Ordering::SeqCst);
+        drop(self.starting.write());
         let all: Vec<_> = self.running.lock().map(|r| r.values().cloned().collect()).unwrap_or_default();
-        for child in all {
-            kill(&child);
+        for proc in all {
+            proc.stop();
         }
     }
 
-    /// Keep `child` as operation `id`'s; false (and killed) once closed.
-    fn add(&self, id: u64, child: &Arc<Mutex<Child>>) -> bool {
+    /// Keep `proc` as operation `id`'s; false (and killed) once closed.
+    fn add(&self, id: u64, proc: &Arc<Proc>) -> bool {
         if let Ok(mut running) = self.running.lock()
             && !self.closed.load(Ordering::SeqCst)
         {
-            running.insert(id, child.clone());
+            running.insert(id, proc.clone());
             return true;
         }
-        kill(child);
+        proc.stop();
         false
     }
 
@@ -70,9 +77,100 @@ impl Children {
     }
 }
 
-fn kill(child: &Mutex<Child>) {
-    if let Ok(mut c) = child.lock() {
-        let _ = c.kill();
+/// A command started, until its output was waited for: what stopping it
+/// kills, and its end. Stopping and reaping take the same lock, so that a
+/// process group is never signalled once its number may be someone else's.
+struct Proc {
+    state: Mutex<State>,
+    /// Whether someone asked it to stop (a timeout, its output too large,
+    /// a kill).
+    stopped: AtomicBool,
+}
+
+struct State {
+    child: Child,
+    /// It ended (on Unix with `Tree::Group`, not reaped yet: its process
+    /// group's number stays its own).
+    exited: bool,
+    /// Its status taken ([`Proc::reap`]): nothing left to stop.
+    reaped: bool,
+    tree: Tree,
+}
+
+/// What stopping a command kills.
+enum Tree {
+    /// The command only (`kill_tree` false, or no Job object).
+    Child,
+    /// Its process group (`process_group(0)`: the group's number is its
+    /// pid), which its descendants are in unless they left it.
+    #[cfg(unix)]
+    Group,
+    /// The Job object it was put in suspended, which its descendants are
+    /// in unless they broke away (closed when it is reaped).
+    #[cfg(windows)]
+    Job(std::os::windows::io::OwnedHandle),
+}
+
+impl Proc {
+    fn new(child: Child, tree: Tree) -> Arc<Self> {
+        let state = State { child, exited: false, reaped: false, tree };
+        Arc::new(Self { state: Mutex::new(state), stopped: AtomicBool::new(false) })
+    }
+
+    /// Kill it: its group or Job, even after it ended until it is reaped;
+    /// the command alone only while it runs.
+    fn stop(&self) {
+        self.stopped.store(true, Ordering::SeqCst);
+        let Ok(mut st) = self.state.lock() else { return };
+        if st.reaped || (st.exited && matches!(st.tree, Tree::Child)) {
+            return;
+        }
+        match &st.tree {
+            Tree::Child => {}
+            #[cfg(unix)]
+            Tree::Group => {
+                // Not reaped: the group's number is still the child's.
+                let group = rustix::process::Pid::from_child(&st.child);
+                let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
+                return;
+            }
+            #[cfg(windows)]
+            Tree::Job(job) => {
+                if job::terminate(job) {
+                    return;
+                }
+            }
+        }
+        let _ = st.child.kill();
+    }
+
+    /// Whether it ended, its status left to [`Proc::reap`]; an error when
+    /// that cannot be told.
+    fn exited(&self) -> std::io::Result<bool> {
+        let mut st = self.state.lock().map_err(|_| std::io::Error::other("poisoned"))?;
+        if st.exited {
+            return Ok(true);
+        }
+        st.exited = match st.tree {
+            // Looked at, not reaped (WNOWAIT): the group stays its own.
+            #[cfg(unix)]
+            Tree::Group => {
+                use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
+                let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
+                waitid(WaitId::Pid(Pid::from_child(&st.child)), options)?.is_some()
+            }
+            _ => st.child.try_wait()?.is_some(),
+        };
+        Ok(st.exited)
+    }
+
+    /// Its status once it ended (waited for if not), nothing left to stop.
+    fn reap(&self) -> Option<std::process::ExitStatus> {
+        let mut st = self.state.lock().ok()?;
+        let status = st.child.wait().ok();
+        st.reaped = true;
+        st.tree = Tree::Child;
+        status
     }
 }
 
@@ -179,27 +277,57 @@ pub fn run_with(id: u64, spec: &RunSpec, children: &Children, limit: u64) -> FsR
         .stdin(if spec.stdin.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    #[cfg(unix)]
+    if spec.kill_tree {
+        // A process group of its own, its descendants in it.
+        std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         // The server has no console: without this, each console program
-        // would open a window of its own.
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
+        // would open a window of its own. Suspended to be put in its Job
+        // object before it can start anything.
+        let suspended = if spec.kill_tree { job::CREATE_SUSPENDED } else { 0 };
+        cmd.creation_flags(job::CREATE_NO_WINDOW | suspended);
     }
-    let mut child = cmd.spawn().map_err(|e| {
+    let spawned = |e: std::io::Error| {
         let kind = match e.kind() {
             std::io::ErrorKind::NotFound => FsErrorKind::NotFound,
             std::io::ErrorKind::PermissionDenied => FsErrorKind::PermissionDenied,
             _ => FsErrorKind::Other,
         };
         fail(kind, format!("{name}: {e}"))
-    })?;
+    };
+    // Until it is kept (or killed): see `Children::starting`.
+    let starting = children.starting.read();
+    let mut child = cmd.spawn().map_err(spawned)?;
     let (stdin, stdout, stderr) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
-    let child = Arc::new(Mutex::new(child));
-    if !children.add(id, &child) {
+    #[cfg(unix)]
+    let tree = if spec.kill_tree { Tree::Group } else { Tree::Child };
+    #[cfg(windows)]
+    let tree = if spec.kill_tree {
+        match job::contain(&child) {
+            Ok(Some(job)) => Tree::Job(job),
+            Ok(None) => Tree::Child,
+            Err(e) => {
+                // Left suspended it would never end.
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(fail(FsErrorKind::Other, format!("{name}: could not be started: {e}")));
+            }
+        }
+    } else {
+        Tree::Child
+    };
+    #[cfg(not(any(unix, windows)))]
+    let tree = Tree::Child;
+    let proc = Proc::new(child, tree);
+    if !children.add(id, &proc) {
+        proc.reap();
         return Err(fail(FsErrorKind::Other, format!("{name}: the script host stopped")));
     }
+    drop(starting);
     if let (Some(mut pipe), Some(input)) = (stdin, spec.stdin.clone()) {
         // A command that stops reading early closes the pipe: not an error.
         let _ = std::thread::Builder::new().name("temzdf-process-stdin".into()).spawn(move || {
@@ -209,7 +337,7 @@ pub fn run_with(id: u64, spec: &RunSpec, children: &Children, limit: u64) -> FsR
     let too_large = Arc::new(AtomicBool::new(false));
     let reader = |pipe: Option<Box<dyn Read + Send>>| {
         let (tx, rx) = mpsc::channel();
-        let (child, too_large) = (child.clone(), too_large.clone());
+        let (proc, too_large) = (proc.clone(), too_large.clone());
         let read = move || {
             let mut out = Vec::new();
             if let Some(pipe) = pipe {
@@ -217,7 +345,7 @@ pub fn run_with(id: u64, spec: &RunSpec, children: &Children, limit: u64) -> FsR
             }
             if out.len() as u64 > limit {
                 too_large.store(true, Ordering::SeqCst);
-                kill(&child);
+                proc.stop();
                 out.truncate(limit as usize);
             }
             let _ = tx.send(out);
@@ -228,13 +356,15 @@ pub fn run_with(id: u64, spec: &RunSpec, children: &Children, limit: u64) -> FsR
     };
     let out = reader(stdout.map(|p| Box::new(p) as Box<dyn Read + Send>));
     let err = reader(stderr.map(|p| Box::new(p) as Box<dyn Read + Send>));
-    let (status, timed_out) = wait(&child, spec.timeout_ms.map(Duration::from_millis));
-    children.remove(id);
-    let killed = timed_out || too_large.load(Ordering::SeqCst) || status.as_ref().is_some_and(|s| s.code().is_none());
+    let (ended, timed_out) = wait(&proc, spec.timeout_ms.map(Duration::from_millis));
+    let killed = proc.stopped.load(Ordering::SeqCst);
     let collect = |rx: mpsc::Receiver<Vec<u8>>| {
         if killed { rx.recv_timeout(AFTER_KILL).unwrap_or_default() } else { rx.recv().unwrap_or_default() }
     };
     let (stdout, stderr) = (collect(out), collect(err));
+    let status = if ended { proc.reap() } else { None };
+    // Kept until here: a kill meanwhile still reaches its descendants.
+    children.remove(id);
     if too_large.load(Ordering::SeqCst) {
         return Err(fail(FsErrorKind::TooLarge, format!("{name}: wrote more than {} bytes", limit)));
     }
@@ -250,25 +380,157 @@ pub fn run_with(id: u64, spec: &RunSpec, children: &Children, limit: u64) -> FsR
     Ok(temzdf_protocol::script_fs::FsReply::Exited(Exit { code: status.code(), signal, stdout, stderr }))
 }
 
-/// Wait for `child` to end, killing it after `timeout`: its status (none if
-/// it cannot be told) and whether it timed out. Polled, the lock taken
-/// only for a moment, so that [`Children::kill`] can take it meanwhile.
-fn wait(child: &Mutex<Child>, timeout: Option<Duration>) -> (Option<std::process::ExitStatus>, bool) {
+/// Wait for `proc` to end, stopping it after `timeout`: whether it ended
+/// (false if that cannot be told) and whether it timed out. Polled, the
+/// lock taken only for a moment, so that [`Children::kill`] can take it
+/// meanwhile.
+fn wait(proc: &Proc, timeout: Option<Duration>) -> (bool, bool) {
     let deadline = timeout.map(|t| Instant::now() + t);
     let mut pause = Duration::from_millis(1);
     let mut timed_out = false;
     loop {
-        match child.lock().map(|mut c| c.try_wait()) {
-            Ok(Ok(Some(status))) => return (Some(status), timed_out),
-            Ok(Ok(None)) => {}
-            _ => return (None, timed_out),
+        match proc.exited() {
+            Ok(true) => return (true, timed_out),
+            Ok(false) => {}
+            Err(_) => return (false, timed_out),
         }
         if !timed_out && deadline.is_some_and(|d| Instant::now() >= d) {
             timed_out = true;
-            kill(child);
+            proc.stop();
         }
         std::thread::sleep(pause);
         pause = (pause * 2).min(Duration::from_millis(50));
+    }
+}
+
+/// Windows' Job objects: a command started suspended is put in one of its
+/// own before it runs, so that stopping it ends what it started too.
+#[cfg(windows)]
+mod job {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use std::process::Child;
+
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
+    };
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT, JOB_OBJECT_LIMIT_BREAKAWAY_OK,
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+        SetInformationJobObject, TerminateJobObject,
+    };
+    use windows_sys::Win32::System::Threading::{OpenThread, ResumeThread, THREAD_SUSPEND_RESUME};
+
+    pub use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, CREATE_SUSPENDED};
+
+    /// Put `child`, started suspended, in a Job object of its own and
+    /// resume it: the Job, or none when it could not be put in one (where
+    /// Job objects may not nest, say: then only it is killed). An error,
+    /// with `child` still suspended, when it could not be resumed.
+    ///
+    /// Its descendants may break away (`CREATE_BREAKAWAY_FROM_JOB`), and
+    /// closing the Job kills nothing: what a command left running after it
+    /// ended normally goes on. Until it is resumed, though, closing the Job
+    /// kills it: a server ending meanwhile (its handles closed with it)
+    /// does not leave it suspended for ever, holding what it inherited.
+    pub fn contain(child: &Child) -> std::io::Result<Option<OwnedHandle>> {
+        let job = create();
+        let job = job.filter(|job| {
+            // SAFETY: both handles are valid and open for the call.
+            unsafe { AssignProcessToJobObject(job.as_raw_handle(), child.as_raw_handle()) != 0 }
+        });
+        resume(child.id())?;
+        let Some(job) = job else { return Ok(None) };
+        if limit(&job, JOB_OBJECT_LIMIT_BREAKAWAY_OK) {
+            return Ok(Some(job));
+        }
+        // Still killing on close: left open (a handle lost), as closing it
+        // would end what the command leaves running after it.
+        std::mem::forget(job);
+        Ok(None)
+    }
+
+    /// A new Job object whose processes may break away and are killed when
+    /// it is closed, if it can be made.
+    fn create() -> Option<OwnedHandle> {
+        // SAFETY: no security attributes, no name; the handle returned,
+        // when not null, is ours to own.
+        let raw = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+        if raw.is_null() {
+            return None;
+        }
+        // SAFETY: a valid handle nothing else owns.
+        let job = unsafe { OwnedHandle::from_raw_handle(raw) };
+        limit(&job, JOB_OBJECT_LIMIT_BREAKAWAY_OK | JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE).then_some(job)
+    }
+
+    /// Set `job`'s limits to `flags`: whether it could be.
+    fn limit(job: &OwnedHandle, flags: JOB_OBJECT_LIMIT) -> bool {
+        let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        info.BasicLimitInformation.LimitFlags = flags;
+        // SAFETY: `info` is the structure this class takes, its size given,
+        // alive for the call; `job` a valid Job object handle.
+        unsafe {
+            SetInformationJobObject(
+                job.as_raw_handle(),
+                JobObjectExtendedLimitInformation,
+                (&raw const info).cast(),
+                size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            ) != 0
+        }
+    }
+
+    /// Resume the thread of process `pid` (started suspended, it has one).
+    fn resume(pid: u32) -> std::io::Result<()> {
+        // SAFETY: a snapshot of every thread; closed below.
+        let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
+        if snap == INVALID_HANDLE_VALUE {
+            return Err(std::io::Error::last_os_error());
+        }
+        let mut resumed = 0;
+        let mut e = THREADENTRY32 { dwSize: size_of::<THREADENTRY32>() as u32, ..Default::default() };
+        // SAFETY: `snap` is a valid snapshot and `e` an entry with its size
+        // set, as the calls require.
+        let mut more = unsafe { Thread32First(snap, &mut e) } != 0;
+        while more {
+            if e.th32OwnerProcessID == pid {
+                // SAFETY: on success the handle is ours, closed below.
+                let thread = unsafe { OpenThread(THREAD_SUSPEND_RESUME, 0, e.th32ThreadID) };
+                if !thread.is_null() {
+                    // ResumeThread answers the suspend count it had: the
+                    // thread runs once that was 1 (or 0); more, and it is
+                    // still suspended (u32::MAX: it failed).
+                    // SAFETY: a valid thread handle, closed once.
+                    unsafe {
+                        loop {
+                            match ResumeThread(thread) {
+                                u32::MAX => break,
+                                0 | 1 => {
+                                    resumed += 1;
+                                    break;
+                                }
+                                _ => {}
+                            }
+                        }
+                        CloseHandle(thread);
+                    }
+                }
+            }
+            // SAFETY: as above.
+            more = unsafe { Thread32Next(snap, &mut e) } != 0;
+        }
+        // SAFETY: the snapshot's handle, closed once.
+        unsafe { CloseHandle(snap) };
+        if resumed == 0 {
+            return Err(std::io::Error::other(format!("no thread of process {pid} to resume")));
+        }
+        Ok(())
+    }
+
+    /// End every process in `job`: whether it could be.
+    pub fn terminate(job: &OwnedHandle) -> bool {
+        // SAFETY: a valid Job object handle.
+        unsafe { TerminateJobObject(job.as_raw_handle(), 1) != 0 }
     }
 }
 
@@ -414,6 +676,123 @@ mod tests {
         assert_eq!(kind(after), FsErrorKind::Other, "nothing starts after");
     }
 
+    /// The processes a test left running, killed after it (passed or not),
+    /// with their process group when it is not the tests'.
+    #[cfg(unix)]
+    #[derive(Default)]
+    struct Leftovers(Mutex<Vec<i32>>);
+
+    #[cfg(unix)]
+    impl Leftovers {
+        fn add(&self, pid: i32) -> i32 {
+            self.0.lock().unwrap().push(pid);
+            pid
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for Leftovers {
+        fn drop(&mut self) {
+            for &pid in self.0.lock().unwrap().iter() {
+                use rustix::process::{Pid, Signal, getpgid, getpgrp, kill_process, kill_process_group};
+                if let Some(pid) = Pid::from_raw(pid) {
+                    if let Ok(group) = getpgid(Some(pid))
+                        && group != getpgrp()
+                    {
+                        let _ = kill_process_group(group, Signal::KILL);
+                    }
+                    let _ = kill_process(pid, Signal::KILL);
+                }
+            }
+        }
+    }
+
+    /// The pid a command wrote to `file`, once it did.
+    #[cfg(unix)]
+    fn pid_in(file: &Path) -> i32 {
+        let start = Instant::now();
+        loop {
+            if let Ok(s) = std::fs::read_to_string(file)
+                && let Ok(pid) = s.trim().parse()
+            {
+                return pid;
+            }
+            assert!(start.elapsed() < Duration::from_secs(10), "no pid in {file:?}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[cfg(unix)]
+    fn alive(pid: i32) -> bool {
+        rustix::process::Pid::from_raw(pid).is_some_and(|p| rustix::process::test_kill_process(p).is_ok())
+    }
+
+    /// Whether process `pid` is gone within a few seconds (once killed, it
+    /// is reaped by whoever it was left to).
+    #[cfg(unix)]
+    fn gone(pid: i32) -> bool {
+        let start = Instant::now();
+        while alive(pid) {
+            if start.elapsed() > Duration::from_secs(5) {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        true
+    }
+
+    /// `spec` run as operation `id` on a thread, its result waited for at
+    /// most `within` (a run that does not end fails the test, not hangs it).
+    fn started(children: &Arc<Children>, id: u64, spec: RunSpec) -> impl FnOnce(Duration) -> FsResult + use<> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let c = children.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(run(id, &spec, &c));
+        });
+        move |within| rx.recv_timeout(within).expect("the run ended in time")
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[cfg_attr(miri, ignore = "Miri cannot run commands")]
+    fn a_timeout_kills_the_descendants_too() {
+        let (dir, left) = (Scratch::new("timeout-tree"), Leftovers::default());
+        let file = dir.path().join("pid");
+        let mut spec = sh(&format!("sleep 30 & echo $! > '{}'; exec sleep 30", file.display()));
+        spec.timeout_ms = Some(200);
+        let start = Instant::now();
+        let result = started(&Arc::new(Children::default()), 1, spec);
+        let grandchild = left.add(pid_in(&file));
+        assert_eq!(kind(result(Duration::from_secs(10))), FsErrorKind::TimedOut);
+        assert!(start.elapsed() < Duration::from_secs(1), "not waiting for its pipe: {:?}", start.elapsed());
+        assert!(gone(grandchild), "the descendant killed");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[cfg_attr(miri, ignore = "Miri cannot run commands")]
+    fn a_kill_after_the_command_ended_kills_its_descendants() {
+        let (dir, left) = (Scratch::new("kill-after"), Leftovers::default());
+        let file = dir.path().join("pid");
+        let spec = sh(&format!("(sleep 30; echo late) & echo $! > '{}'", file.display()));
+        let children = Arc::new(Children::default());
+        let result = started(&children, 1, spec);
+        let descendant = left.add(pid_in(&file));
+        let ended = || {
+            let proc = children.running.lock().unwrap().get(&1).cloned();
+            proc.is_some_and(|p| p.state.lock().unwrap().exited)
+        };
+        let start = Instant::now();
+        while !ended() {
+            assert!(start.elapsed() < Duration::from_secs(10), "the command did not end");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        children.kill(1);
+        let e = exited(result(Duration::from_secs(10)));
+        assert_eq!((e.code, e.stdout.as_slice()), (Some(0), &b""[..]));
+        assert!(gone(descendant), "the descendant killed");
+    }
+
     #[cfg(windows)]
     #[test]
     fn commands_are_found_with_pathext_and_run() {
@@ -433,5 +812,109 @@ mod tests {
             RunSpec { program: "cmd".into(), args: vec!["/C".into(), "echo hi& exit 3".into()], ..RunSpec::default() };
         let e = exited(run(1, &spec, &children));
         assert_eq!((e.code, String::from_utf8_lossy(&e.stdout).trim()), (Some(3), "hi"));
+    }
+
+    /// Windows' processes by id, for the tests: found by their parent,
+    /// waited for, ended.
+    #[cfg(windows)]
+    mod win {
+        use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+
+        use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE, WAIT_OBJECT_0};
+        use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+        };
+        use windows_sys::Win32::System::Threading::{
+            OpenProcess, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, TerminateProcess, WaitForSingleObject,
+        };
+
+        /// The ids of the processes `parent` started that run `exe`.
+        pub fn children(parent: u32, exe: &str) -> Vec<u32> {
+            let mut found = Vec::new();
+            // SAFETY: a snapshot of every process; closed below.
+            let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+            assert!(snap != INVALID_HANDLE_VALUE, "{}", std::io::Error::last_os_error());
+            let mut e = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+            // SAFETY: `snap` is a valid snapshot and `e` an entry with its
+            // size set, as the calls require.
+            let mut more = unsafe { Process32FirstW(snap, &mut e) } != 0;
+            while more {
+                let len = e.szExeFile.iter().position(|&c| c == 0).unwrap_or(e.szExeFile.len());
+                let name = String::from_utf16_lossy(&e.szExeFile[..len]);
+                if e.th32ParentProcessID == parent && name.eq_ignore_ascii_case(exe) {
+                    found.push(e.th32ProcessID);
+                }
+                // SAFETY: as above.
+                more = unsafe { Process32NextW(snap, &mut e) } != 0;
+            }
+            // SAFETY: the snapshot's handle, closed once.
+            unsafe { CloseHandle(snap) };
+            found
+        }
+
+        /// A process by its id, ended when dropped (a test's leftovers).
+        pub struct Process(OwnedHandle);
+
+        impl Process {
+            pub fn open(pid: u32) -> Self {
+                // SAFETY: on success the handle is ours to own.
+                let h = unsafe { OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_TERMINATE, 0, pid) };
+                assert!(!h.is_null(), "process {pid}: {}", std::io::Error::last_os_error());
+                // SAFETY: a valid handle nothing else owns.
+                Self(unsafe { OwnedHandle::from_raw_handle(h) })
+            }
+
+            /// Whether it ends within `ms` milliseconds.
+            pub fn ends(&self, ms: u32) -> bool {
+                // SAFETY: a valid process handle.
+                unsafe { WaitForSingleObject(self.0.as_raw_handle(), ms) == WAIT_OBJECT_0 }
+            }
+        }
+
+        impl Drop for Process {
+            fn drop(&mut self) {
+                // SAFETY: a valid process handle; ending one that ended
+                // already only fails.
+                unsafe { TerminateProcess(self.0.as_raw_handle(), 1) };
+            }
+        }
+    }
+
+    /// The id of the command operation `id` runs, once it does.
+    #[cfg(windows)]
+    fn command_pid(children: &Children, id: u64) -> u32 {
+        let start = Instant::now();
+        loop {
+            if let Some(proc) = children.running.lock().unwrap().get(&id) {
+                return proc.state.lock().unwrap().child.id();
+            }
+            assert!(start.elapsed() < Duration::from_secs(10), "operation {id} did not start");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_kill_ends_the_descendants_too() {
+        let script = "start /b ping -n 30 127.0.0.1 >nul & ping -n 30 127.0.0.1 >nul";
+        let spec = RunSpec { program: "cmd".into(), args: vec!["/C".into(), script.into()], ..RunSpec::default() };
+        let children = Arc::new(Children::default());
+        let result = started(&children, 1, spec);
+        let cmd = command_pid(&children, 1);
+        let start = Instant::now();
+        let pings = loop {
+            let found = win::children(cmd, "ping.exe");
+            if found.len() == 2 {
+                break found.into_iter().map(win::Process::open).collect::<Vec<_>>();
+            }
+            assert!(start.elapsed() < Duration::from_secs(10), "pings started: {found:?}");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        children.kill(1);
+        let e = exited(result(Duration::from_secs(10)));
+        assert_eq!(e.code, Some(1), "ended by its Job object");
+        for p in &pings {
+            assert!(p.ends(5000), "the descendant ended too");
+        }
     }
 }
