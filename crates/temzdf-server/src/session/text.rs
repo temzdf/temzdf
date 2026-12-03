@@ -751,8 +751,10 @@ impl Session {
     }
 
     /// Read `buf`'s file again: the difference as one undoable edit (marks
-    /// and cursors outside it stay), then it is the saved state.
-    fn text_reload(&mut self, buf: BufferId) -> Result<(), String> {
+    /// and cursors outside it stay), then it is the saved state; and watch
+    /// it again (`reload()`: a watcher stopped comes back), a failure said
+    /// again even when it fails alike (asked for, it is news).
+    pub(super) fn text_reload(&mut self, buf: BufferId) -> Result<(), String> {
         let t = self.texts.get(&buf).ok_or_else(|| format!("no text buffer {buf}"))?;
         if t.has("nomodifiable") {
             return Err(NOT_MODIFIABLE.into());
@@ -776,6 +778,10 @@ impl Session {
             self.text_follow(buf, &edited, p);
         }
         self.text_changed(buf, &edited, "reload");
+        if let Some(t) = self.texts.get_mut(&buf) {
+            t.watch_error = None;
+        }
+        self.watch_text(buf);
         Ok(())
     }
 
@@ -842,7 +848,7 @@ impl Session {
         args: &[ScriptValue],
     ) -> Option<Result<(ScriptValue, Outcome), String>> {
         let result = match name {
-            "open-file" | "new-buffer" | "write" | "reload" => self.text_file_command(name, args),
+            "open-file" | "new-buffer" | "write" => self.text_file_command(name, args),
             "set-buffer-attrs" => self.set_buffer_attrs(args),
             "swap-info" | "use-swap" | "delete-swap" | "text.recover" => self.swap_command(name, args),
             "load-image" | "unload-image" => self.image_command(name, args),
@@ -1012,14 +1018,6 @@ impl Session {
                     self.reset_mode(self.focus());
                 }
                 Ok((ScriptValue::Num(id as f64), Outcome::Redraw))
-            }
-            "reload" => {
-                let buf = match args.first().and_then(ScriptValue::as_num) {
-                    Some(b) => b as BufferId,
-                    None => self.text_target(None)?.1,
-                };
-                self.text_reload(buf)?;
-                Ok((ScriptValue::Null, Outcome::Redraw))
             }
             "new-buffer" => {
                 let text = opt_str("text").unwrap_or_default();

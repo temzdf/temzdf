@@ -4790,3 +4790,157 @@ fn text_panes_are_drawn_again_only_when_what_they_show_changed() {
     }
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
+
+/// A directory of its own for a test's files (watching fails by
+/// directory: `temzdf_watchfs::testing::fail_under`).
+fn reload_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("temzdf-reload-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// A session without a script host whose events (the watchers') come to
+/// the receiver.
+fn session_with_events() -> (Session, Receiver<SessionEvent>) {
+    let (tx, rx) = mpsc::channel();
+    let sink: EventSink = channel_sink(tx, |e| e);
+    let settings = Settings { serve_forward: false, script: None };
+    let mut s = Session::new("test".into(), GEOMETRY, Hints::default(), settings, sink);
+    default_mappings(&mut s.modes);
+    (s, rx)
+}
+
+/// Handle events until one `want` holds comes (it is handled too), or
+/// fail after twenty seconds saying `what`.
+fn wait_event(s: &mut Session, rx: &Receiver<SessionEvent>, want: impl Fn(&SessionEvent) -> bool, what: &str) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let ev = rx.recv_timeout(left).unwrap_or_else(|_| panic!("no {what}"));
+        let found = want(&ev);
+        s.handle(ev, Instant::now());
+        if found {
+            return;
+        }
+    }
+}
+
+/// Write `text` to `path` with a modification time ahead of now (as a
+/// later write would have).
+fn write_later(path: &Path, text: &str) {
+    std::fs::write(path, text).unwrap();
+    let later = std::time::SystemTime::now() + Duration::from_secs(5);
+    std::fs::File::options().write(true).open(path).unwrap().set_modified(later).unwrap();
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "the file system")]
+fn reload_watches_a_text_file_again_and_says_each_time_it_cannot() {
+    let dir = reload_dir("text");
+    let path = dir.join("again.txt");
+    std::fs::write(&path, "one\n").unwrap();
+    let failing = temzdf_watchfs::testing::fail_under(&dir);
+    let (mut s, rx) = session_with_events();
+    s.start(PaneSpec::File(path.clone()), None).unwrap();
+    let said = |s: &Session| s.notices.iter().filter(|n| n.text.starts_with("again.txt: auto-reload is off")).count();
+    assert_eq!(said(&s), 1);
+    // Asked for, a failure is news: said again although alike.
+    s.run_command("reload", &[], Instant::now()).unwrap();
+    assert_eq!(said(&s), 2, "said again");
+    // Watching works again: reload watches the file again.
+    drop(failing);
+    s.run_command("reload", &[], Instant::now()).unwrap();
+    assert_eq!(said(&s), 2);
+    write_later(&path, "two\n");
+    wait_event(&mut s, &rx, |e| matches!(e, SessionEvent::TextFile(_)), "change seen");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "the file system, libtexprintf")]
+fn reload_reads_a_markdown_file_again_whatever_its_time_and_watches_it_again() {
+    let dir = reload_dir("markdown");
+    let path = dir.join("doc.md");
+    std::fs::write(&path, "# One\n").unwrap();
+    let failing = temzdf_watchfs::testing::fail_under(&dir);
+    let (mut s, rx) = session_with_events();
+    s.start(PaneSpec::File(path.clone()), None).unwrap();
+    let p = ScriptValue::Str(path.to_str().unwrap().into());
+    let at = ScriptValue::map([("pane", ScriptValue::Num(f64::from(s.focus())))]);
+    s.run_command("markdown.open", &[p, at], Instant::now()).unwrap();
+    let md = *s.md_docs.keys().next().unwrap();
+    // (The first word: a notice may show beside it.)
+    let top = |s: &mut Session| screen_text(&s.frame(), GEOMETRY)[0].split_whitespace().next().unwrap_or("").to_owned();
+    assert_eq!(top(&mut s), "One");
+    drop(failing);
+    // Changed with the same modification time (a watcher would not
+    // read it): reload reads it all the same.
+    let mtime = std::fs::metadata(&path).unwrap().modified().unwrap();
+    std::fs::write(&path, "# Two\n").unwrap();
+    std::fs::File::options().write(true).open(&path).unwrap().set_modified(mtime).unwrap();
+    // The focused pane (the viewer's drawing) reloads its document.
+    s.run_command("reload", &[], Instant::now()).unwrap();
+    assert_eq!(top(&mut s), "Two");
+    // Watched again: the next change comes.
+    write_later(&path, "# Three\n");
+    wait_event(&mut s, &rx, |e| matches!(e, SessionEvent::Markdown(m) if *m == md), "change seen");
+    assert_eq!(top(&mut s), "Three");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Miri cannot spawn processes (fixtures, programs)")]
+#[cfg_attr(not(unix), ignore = "the fixtures need TeX (none on Windows yet)")]
+fn reload_reads_the_focused_pdf_again_once_and_watches_it_again() {
+    let dir = reload_dir("pdf");
+    let path = dir.join("sample.pdf");
+    std::fs::copy(pdf::fixture("sample.pdf"), &path).unwrap();
+    let failing = temzdf_watchfs::testing::fail_under(&dir);
+    let (mut s, rx) = session_with_events();
+    s.open(&path).unwrap();
+    while s.is_starting() {
+        let ev = rx.recv_timeout(Duration::from_secs(20)).unwrap();
+        s.handle(ev, Instant::now());
+    }
+    let first = s.focus();
+    let message = |s: &mut Session, p: PaneId| match &mut s.panes.get_mut(&p).unwrap().kind {
+        Kind::Pdf { pane, .. } => pane.message.take(),
+        _ => panic!("not a PDF pane"),
+    };
+    assert!(message(&mut s, first).is_some_and(|m| m.contains("auto-reload is off")));
+    split_focused(&mut s, "right");
+    drop(failing);
+    s.run_command("reload", &[], Instant::now()).unwrap();
+    // Read again at the next tick (no debounce to wait for), once for
+    // both panes.
+    let pump = |s: &mut Session| {
+        s.tick(Instant::now());
+        let ev = rx.recv_timeout(Duration::from_millis(20)).ok()?;
+        let reloaded = matches!(ev, SessionEvent::Doc(_, DocEvent::Reloaded(_)));
+        s.handle(ev, Instant::now());
+        reloaded.then_some(())
+    };
+    let mut reloaded = 0;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while Instant::now() < deadline && reloaded == 0 {
+        reloaded += pump(&mut s).map_or(0, |()| 1);
+    }
+    let until = Instant::now() + Duration::from_millis(300);
+    while Instant::now() < until {
+        reloaded += pump(&mut s).map_or(0, |()| 1);
+    }
+    assert_eq!(reloaded, 1, "read again once");
+    // Watched again: a change is seen.
+    std::fs::copy(pdf::fixture("sample.pdf"), &path).unwrap();
+    wait_event(&mut s, &rx, |e| matches!(e, SessionEvent::Doc(_, DocEvent::FileChanged)), "change seen");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Miri cannot open a pty")]
+fn reload_fails_for_a_terminal() {
+    let (mut s, _rx) = terminal_session(&helper(&["wait"]));
+    let e = s.run_command("reload", &[], Instant::now()).unwrap_err();
+    assert!(e.contains("has no file"), "{e}");
+}

@@ -378,8 +378,9 @@ fn the_prefix_and_a_colon_run_ex_commands_in_any_pane() {
         assert!(seen.iter().any(|e| e.contains("E492")), "{what:?}: {seen:?}");
         assert_eq!(s.current_mode(), mode, "{what:?}");
     }
-    // :e without a file reloads text panes only.
-    let (mut s, rx) = open(Open::Pdf, &dir.0);
+    // :e without a file reloads panes with a file (a PDF's:
+    // e_in_a_pdf_pane_reads_its_document_again); a terminal has none.
+    let (mut s, rx) = open(Open::Terminal, &dir.0);
     let seen = type_keys(&mut s, &rx, "<C-b>:e<CR>", None).unwrap();
     assert!(seen.iter().any(|e| e.contains("E32")), "{seen:?}");
 }
@@ -1051,4 +1052,25 @@ fn a_signal_ends_the_session_whatever_the_hooks_say_keeping_unsaved_changes() {
     let kept = swap::read(&swap_of(&edited)).unwrap();
     assert_eq!((kept.text.as_str(), kept.modified), ("xone\n", true), "kept, with the latest text");
     assert!(!swap_of(&untouched).exists(), "nothing to lose: gone");
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "the script host (WebAssembly)")]
+#[cfg_attr(not(unix), ignore = "the fixtures need TeX (none on Windows yet)")]
+fn e_in_a_pdf_pane_reads_its_document_again() {
+    // (A script test cannot reach a PDF: the fixtures are built.)
+    let dir = TempDir::new("pdf-e");
+    let (mut s, rx) = open(Open::Pdf, &dir.0);
+    let hook = r#"temzdf.atomic(() => temzdf.on("DocumentReloaded", () => {
+        globalThis.reloaded = (globalThis.reloaded ?? 0) + 1;
+    })); null"#;
+    assert_eq!(eval(&mut s, &rx, hook), Ok(Some("null".into())));
+    assert_eq!(type_keys(&mut s, &rx, "<C-b>:e<CR>", None), Ok(vec![]));
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while eval(&mut s, &rx, "globalThis.reloaded ?? 0") == Ok(Some("0".into())) {
+        assert!(Instant::now() < deadline, "not read again");
+        let _ = s.poll(Instant::now());
+        settle(&mut s, &rx, true, None);
+    }
+    assert_eq!(eval(&mut s, &rx, "globalThis.reloaded"), Ok(Some("1".into())));
 }

@@ -53,6 +53,8 @@ pub struct Opening {
     search: Sender<SearchCmd>,
     synctex: Sender<SynctexCmd>,
     watcher: temzdf_watchfs::Result<temzdf_watchfs::FileWatcher>,
+    /// Where the threads' events go (a watcher made again sends there).
+    sink: Sink,
 }
 
 impl Opening {
@@ -64,8 +66,8 @@ impl Opening {
         let search = workers::spawn_search(snapshot, sink.clone())?;
         // Without a watcher the viewer still works, just without auto-reload.
         let watcher = workers::spawn_watcher(path, sink.clone());
-        let synctex = workers::spawn_synctex(path.to_owned(), sink)?;
-        Ok(Self { path: path.to_owned(), cmd, pool, search, synctex, watcher })
+        let synctex = workers::spawn_synctex(path.to_owned(), sink.clone())?;
+        Ok(Self { path: path.to_owned(), cmd, pool, search, synctex, watcher, sink })
     }
 
     pub fn finish(self, info: DocInfo, doc: SharedDocument, options: HostOptions) -> DocumentHost {
@@ -84,6 +86,7 @@ impl Opening {
             synctex: self.synctex,
             _watcher: watcher,
             watcher_error,
+            sink: self.sink,
             reload: ReloadState::default(),
             deferred_forward: None,
             synctex_pending: 0,
@@ -105,6 +108,8 @@ pub struct DocumentHost {
     _watcher: Option<temzdf_watchfs::FileWatcher>,
     /// Why auto-reload is off, shown once.
     pub watcher_error: Option<String>,
+    /// Where the threads' events go (for a watcher made again).
+    sink: Sink,
     reload: ReloadState,
     /// A forward search that arrived while a reload was pending: an editor's
     /// compile callback (vimtex) sends it right after the PDF changed, and the
@@ -123,6 +128,38 @@ impl DocumentHost {
     /// New reload and inverse-search options (from the configuration).
     pub fn set_options(&mut self, options: HostOptions) {
         self.options = options;
+    }
+
+    /// Read the file again now and watch it again (`reload()`, Vim's
+    /// `:e`): a new watcher replaces the old one (made first, so that the
+    /// directories watched stay watched meanwhile), and a reload starts
+    /// at the next [`DocumentHost::poll`] without waiting for the
+    /// debounce, through the auto-reload's path (the position kept,
+    /// SyncTeX read again), whether the file changed or not. `panes` (those
+    /// showing the file) say why watching failed; with none, the next pane
+    /// says it ([`DocumentHost::watcher_error`]).
+    pub fn reload_now(&mut self, panes: &mut [&mut PdfPane], now: Instant) {
+        match workers::spawn_watcher(&self.path, self.sink.clone()) {
+            Ok(w) => {
+                self._watcher = Some(w);
+                self.watcher_error = None;
+            }
+            Err(e) => {
+                self._watcher = None;
+                self.watcher_error = Some(temzdf_watchfs::describe(&e));
+            }
+        }
+        if !panes.is_empty()
+            && let Some(e) = self.watcher_error.take()
+        {
+            for p in panes.iter_mut() {
+                p.message = Some(e.clone());
+            }
+        }
+        self.reload.changed(now, Duration::ZERO);
+        for p in panes.iter_mut() {
+            p.reloading = true;
+        }
     }
 
     /// A forward search for this file, shown in `pane`.
@@ -616,6 +653,63 @@ mod tests {
             }
         }
         assert!(host.doc.borrow().cache.tiles.is_empty(), "a tile of the forgotten document was kept");
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "Miri cannot spawn processes (fixtures, programs)")]
+    #[cfg_attr(not(unix), ignore = "the fixtures need TeX (none on Windows yet)")]
+    fn reloading_now_reads_the_file_and_watches_it_again() {
+        use std::sync::mpsc;
+        use termpix_core::geom::{CellSize, Geometry};
+        // A copy of its own: watching fails for its directory alone.
+        let dir = std::env::temp_dir().join(format!("temzdf-reload-now-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("sample.pdf");
+        std::fs::copy(pdf::fixture("sample.pdf"), &path).unwrap();
+        let doc = pdf::open(&path).unwrap();
+        let info = pdf::doc_info(&doc).unwrap();
+        let geometry = Geometry { cols: 90, rows: 30, cell: CellSize { width: 10, height: 20 } };
+        let mut pane = PdfPane::new("sample.pdf".into(), info.clone(), geometry);
+        let (tx, rx) = mpsc::channel();
+        let sink = temzdf_scene::sink::channel_sink(tx, |e| e);
+        let failing = temzdf_watchfs::testing::fail_under(&dir);
+        let mut host =
+            Opening::start(&path, sink).unwrap().finish(info, pane.viewer.doc.clone(), HostOptions::default());
+        assert!(host.watcher_error.take().is_some(), "watching failed");
+        let mut images = Images::new();
+        let wait = |want: fn(&DocEvent) -> bool, what: &str| {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            loop {
+                let left = deadline.saturating_duration_since(Instant::now());
+                let ev = rx.recv_timeout(left).unwrap_or_else(|_| panic!("no {what}"));
+                if want(&ev) {
+                    return ev;
+                }
+            }
+        };
+        // Still failing: the pane says why, and the file is read again all
+        // the same, at once (no debounce), unchanged as it is.
+        host.set_options(HostOptions { debounce: Duration::from_secs(3600), ..HostOptions::default() });
+        let now = Instant::now();
+        host.reload_now(&mut [&mut pane], now);
+        assert!(pane.message.take().is_some_and(|m| m.contains("auto-reload")), "said again");
+        assert!(pane.reloading);
+        host.poll(&mut [&mut pane], now);
+        let ev = wait(|e| matches!(e, DocEvent::Reloaded(_)), "reload");
+        host.handle(ev, &mut [&mut pane], &mut images, Instant::now());
+        assert!(!pane.reloading);
+        // Watching works again: reloading watches the file again, and the
+        // next change is seen.
+        drop(failing);
+        host.reload_now(&mut [&mut pane], Instant::now());
+        assert_eq!(pane.message, None);
+        host.poll(&mut [&mut pane], Instant::now());
+        let ev = wait(|e| matches!(e, DocEvent::Reloaded(_)), "reload");
+        host.handle(ev, &mut [&mut pane], &mut images, Instant::now());
+        std::fs::copy(pdf::fixture("sample.pdf"), &path).unwrap();
+        wait(|e| matches!(e, DocEvent::FileChanged), "change seen by the new watcher");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

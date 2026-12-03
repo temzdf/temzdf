@@ -125,3 +125,24 @@ test(":terminal starts a shell in the focused pane, the buffer it showed hidden"
   const old = a.buffers({ all: true }).find((b) => b.id === first.buffer);
   assert.deepEqual(old?.panes, [], "the buffer it showed stays, hidden");
 });
+
+test(":e reads a Markdown viewer's file again; a terminal has none", async (assert, t) => {
+  const a = t.action;
+  const first = a.text.info();
+  const before = new Set(a.buffers({ all: true }).map((b) => b.id));
+  t.after(() => t.run(() => restore(t, first.buffer, first.attrs, before)));
+  t.openText("beside\n");
+  const viewer = a.markdown.open("tests/fixtures/sample.md");
+  a.focusPane(viewer);
+  assert.equal(a.panes().find((p) => p.focused)?.kind, "markdown");
+  // reload(), not E32.
+  assert.deepEqual(await ex(t, "e"), []);
+  assert.deepEqual(await ex(t, "e!"), [], "nothing unsaved: ! or not");
+  await ex(t, "terminal");
+  assert.equal(a.panes().find((p) => p.focused)?.kind, "terminal");
+  const r = await t.keys("<C-b>:e<CR>", { allowErrors: true });
+  assert.ok(
+    r.errors.some((e) => e.includes("E32")),
+    `E32: ${r.errors.join(" / ")}`,
+  );
+});

@@ -583,18 +583,7 @@ impl Session {
         let source = std::fs::read_to_string(&canonical).map_err(|e| format!("{}: {e}", path.display()))?;
         let mtime = std::fs::metadata(&canonical).and_then(|m| m.modified()).ok();
         let id = self.alloc_id();
-        let events = self.events.clone();
-        let watcher = match temzdf_watchfs::watch_file(&canonical, move || {
-            events(SessionEvent::Markdown(id));
-        }) {
-            Ok(w) => Some(w),
-            Err(e) => {
-                if let Some(m) = super::text::watch_failed(&canonical, &e) {
-                    self.message(&m);
-                }
-                None
-            }
-        };
+        let watcher = self.md_watch(id, &canonical);
         let name = crate::paths::display_name(&canonical);
         self.md_docs.insert(
             id,
@@ -621,6 +610,36 @@ impl Session {
         self.md_load_local(id);
         self.buffer_created(id);
         Ok(id)
+    }
+
+    /// Watch document `md`'s file at `path`: changes come as
+    /// `SessionEvent::Markdown`. A failure is said.
+    fn md_watch(&mut self, md: MdId, path: &Path) -> Option<temzdf_watchfs::FileWatcher> {
+        let events = self.events.clone();
+        match temzdf_watchfs::watch_file(path, move || {
+            events(SessionEvent::Markdown(md));
+        }) {
+            Ok(w) => Some(w),
+            Err(e) => {
+                if let Some(m) = super::text::watch_failed(path, &e) {
+                    self.message(&m);
+                }
+                None
+            }
+        }
+    }
+
+    /// `reload()` of document `md`: watched again (a watcher stopped comes
+    /// back; the new one made before the old one goes, so that its
+    /// directories stay watched meanwhile) and read again now, changed or
+    /// not, each pane at the same source lines.
+    pub(super) fn md_reload_now(&mut self, md: MdId) -> Result<Outcome, String> {
+        let path = self.md_docs.get(&md).ok_or_else(|| format!("no Markdown document {md}"))?.path.clone();
+        let watcher = self.md_watch(md, &path);
+        if let Some(d) = self.md_docs.get_mut(&md) {
+            d._watcher = watcher;
+        }
+        self.md_reload(md, true)
     }
 
     /// Read the local images of `md` not read yet (those that fail show
@@ -859,14 +878,21 @@ impl Session {
     }
 
     /// The watcher saw `md`'s file change: read and drawn again, each pane
-    /// at the same source lines.
+    /// at the same source lines (when its modification time changed).
     pub(super) fn md_file_changed(&mut self, md: MdId) -> Outcome {
-        let Some(d) = self.md_docs.get(&md) else { return Outcome::None };
+        self.md_reload(md, false).unwrap_or(Outcome::None)
+    }
+
+    /// Read `md`'s file again and draw it again, each pane at the same
+    /// source lines: only when its modification time changed, unless
+    /// `force`.
+    fn md_reload(&mut self, md: MdId, force: bool) -> Result<Outcome, String> {
+        let Some(d) = self.md_docs.get(&md) else { return Ok(Outcome::None) };
         let mtime = std::fs::metadata(&d.path).and_then(|m| m.modified()).ok();
-        if mtime.is_none() || mtime == d.mtime {
-            return Outcome::None;
+        if !force && (mtime.is_none() || mtime == d.mtime) {
+            return Ok(Outcome::None);
         }
-        let Ok(source) = std::fs::read_to_string(&d.path) else { return Outcome::None };
+        let source = std::fs::read_to_string(&d.path).map_err(|e| format!("{}: {e}", d.name))?;
         let doc = Document::parse(&source);
         let d = self.md_docs.get_mut(&md).expect("open");
         let new_source = source.clone();
@@ -926,7 +952,7 @@ impl Session {
                 r.drawn = drawn;
             }
         }
-        Outcome::Redraw
+        Ok(Outcome::Redraw)
     }
 
     /// The cursor's offset in viewer `pane`.

@@ -499,8 +499,10 @@ export function exCommands(add: Define["command"]): void {
       const pane = focusedPaneInfo(action);
       if (arg !== "") {
         action.openFile(pwd.resolve(arg), { pane: pane?.id });
+      } else if (pane?.kind === "pdf" || pane?.kind === "markdown") {
+        // Read again and watched again (nothing unsaved: ! or not).
+        action.reload(pane.buffer);
       } else if (pane?.kind !== "edit") {
-        // Reloading is for text panes (the others follow their files).
         throw new Error("E32: No file name");
       } else if (bang || !isModified(pane.buffer)) {
         action.reload();

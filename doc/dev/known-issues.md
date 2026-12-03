@@ -142,7 +142,8 @@ planned work stays in `todo.md`.
   20 runs (19 of 20 before the anchors were checked again); it is ignored
   on Windows. Watching the parent's parent too, or checking the identities
   again a moment after re-watching, would close it (left by the user:
-  rare, Windows only, and opening the file again recovers).
+  rare, Windows only, and `reload()`, the Vim mode's `:e`, or opening the
+  file again recovers: reloading watches the file again).
 
 ## Webview panes
 

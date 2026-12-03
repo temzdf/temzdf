@@ -80,6 +80,7 @@ shrinking. Each must keep the viewport and never show an empty view.
 | Watcher (parent dir + symlink target, filtered by file name) | `workers::spawn_watcher` |
 | `%%EOF` pre-check | `pdf::looks_complete` |
 | Debounce 200 ms, retry every 300 ms, give up after 100 attempts until the next change | `ReloadState` in `crates/temzdf-pdfview/src/host.rs` |
+| `reload()` (the Vim mode's `:e`): a new watcher replaces the old one (made first), then a reload with no debounce through the same path, whether the file changed or not | `DocumentHost::reload_now` |
 | Open-then-swap on the document thread (`DocCmd::Reload` -> `Reloaded` / `ReloadFailed`) | `workers::spawn_document` |
 | Position restore (page + fraction of page height, clamp to last page, keep zoom/fit mode/horizontal scroll) | `Viewer::document_replaced` |
 | Outline collapse state by title path, selected entry by title, search re-run (current hit restored), selection dropped, history clamped | `PdfPane::before_reload` / `after_reload` |

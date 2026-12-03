@@ -487,6 +487,13 @@ impl Session {
                 };
                 ok(self.request_delete_buffer(buf).map_err(|e| format!("deleteBuffer: {e}"))?)
             }
+            "reload" => {
+                let buf = match id(0) {
+                    Some(b) => b,
+                    None => self.pane_buffer(self.focus()).ok_or("reload: which buffer?")?,
+                };
+                ok(self.reload_buffer(buf, now).map_err(|e| format!("reload: {e}"))?)
+            }
             "kill-session" => {
                 let force = match args.first() {
                     None => false,
@@ -727,6 +734,29 @@ impl Session {
     /// `font-size`: change the sizes in `guifont` and `guifontwide` (a size
     /// sets the first font's and scales the others'; +N adds to each),
     /// remembering the configured fonts for going back.
+    /// `reload(buffer)`: read buffer `buf`'s file again now and watch it
+    /// again, whatever kind of buffer has a file (a text, a PDF, a
+    /// Markdown document; a Markdown viewer's drawing answers for its
+    /// document).
+    fn reload_buffer(&mut self, buf: BufferId, now: Instant) -> Result<Outcome, String> {
+        if let Some(t) = self.texts.get(&buf) {
+            return match t.markdown {
+                Some(md) => self.md_reload_now(md),
+                None => self.text_reload(buf).map(|()| Outcome::Redraw),
+            };
+        }
+        if self.md_docs.contains_key(&buf) {
+            return self.md_reload_now(buf);
+        }
+        if self.docs.contains_key(&buf) {
+            return self.pdf_reload_now(buf, now).map(|()| Outcome::Redraw);
+        }
+        if self.terms.contains_key(&buf) || self.webviews.contains_key(&buf) {
+            return Err(format!("buffer {buf} has no file"));
+        }
+        Err(format!("no buffer {buf}"))
+    }
+
     fn font_size(&mut self, size: Option<&ScriptValue>) -> Result<(), String> {
         let o = &self.options;
         let current = temzdf_scene::base_points(&o.guifont) as f64;

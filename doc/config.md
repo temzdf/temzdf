@@ -638,6 +638,17 @@ cursor and scroll.
   buffers or not (as if every buffer were Vim's `buftype=nofile`); so does
   the last pane's program ending. Buffers belong to no tab page: any tab's
   panes can show them.
+- Buffers with a file (PDFs, Markdown documents, text) watch it: a PDF
+  or Markdown document reloads as it changes, a text buffer as the hook
+  `FileChangedOnDisk` says (below). `reload(buffer?)` (the focused pane's
+  buffer without one; the Vim mode's `:e` with no file name, in PDF and
+  Markdown panes too) reads the file again now and watches it again: when
+  auto-reload stopped (watching failed, the system's limit of watches, a
+  watch lost, see `doc/dev/known-issues.md`), it brings it back, and a
+  failure is said again. A PDF reloads at once (no `reloaddebounce`),
+  once for all its panes, each keeping its place as an auto-reload does
+  (`reloadanchor`); terminals and web pages have no file (an error). No
+  key of the PDF mode reloads by default: map one to `reload()`.
 - When a shown terminal's program ends, its panes close (unless
   `remainonexit`); a hidden one stays, marked as ended, until it was shown
   and hidden again.
@@ -1055,7 +1066,7 @@ as the Vim mode's `:bd!` sets it); `temzdf kill-session --force` ends anyway. Cl
 a pane is fine: its buffer stays, hidden (`buffers()` lists it,
 `modified` true). A file changed elsewhere is read again when its buffer
 has no unsaved changes (`FileChangedOnDisk`, `reload(buffer?)`: one
-undoable step); otherwise a message says so, and writing it then needs
+undoable step, and the file watched again); otherwise a message says so, and writing it then needs
 `write({ force: true })`. The mouse: a click puts the cursor, dragging selects, the
 wheel scrolls.
 

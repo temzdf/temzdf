@@ -62,6 +62,18 @@ impl Session {
         }
     }
 
+    /// `reload()` of document `doc`: read again now (once, however many
+    /// panes show it) and watched again, as
+    /// [`DocumentHost::reload_now`] does.
+    pub(super) fn pdf_reload_now(&mut self, doc: DocId, now: Instant) -> Result<(), String> {
+        let here = self.here_panes();
+        let focus = self.focus();
+        let host = self.docs.get_mut(&doc).and_then(|d| d.host.as_mut()).ok_or("the document is not open yet")?;
+        let mut panes = Self::panes_of(&mut self.panes, doc, focus, &here);
+        host.reload_now(&mut panes, now);
+        Ok(())
+    }
+
     /// Open `path` in a new pane: the first one, or beside the focused pane.
     /// A file already open is shared, not opened again.
     pub fn open(&mut self, path: &Path) -> Result<()> {
