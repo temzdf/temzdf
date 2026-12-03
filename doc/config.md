@@ -125,20 +125,28 @@ dispatch(async (ctx) => {
 ```
 
 Commands: `temzdf/process` runs them and finds them, asynchronously.
-`run(argv, { cwd?, env?, stdin?, timeout?, signal?, killTree? })` runs
-`argv[0]` with the rest as its arguments (no shell) to its end and gives `{
-code, signal, success, stdout, stderr }`, the output as `Uint8Array`s
-(`TextDecoder` makes text of them); a command that fails is a result, not
-an error. `cwd` is absolute (default: the session server's working
-directory), `env` is added to the server's environment, `stdin` (a string
-or bytes) is written to it, `timeout` (milliseconds) kills it, as aborting
-`signal` does. Killing it kills its descendants too, by default
-(`killTree: false`: only the command, while it runs): its process group on
-Unix, its Job object on Windows, even after it ended, until its output was
-waited for. A process that left them (`setsid`,
-`CREATE_BREAKAWAY_FROM_JOB`) is not killed. What a command leaves running
-after it ended by itself (`foo &`) is never killed unless someone asks it
-to stop. Failures are
+`run(argv, { cwd?, env?, stdin?, timeout?, signal?, waitDelay?, killTree?
+})` runs `argv[0]` with the rest as its arguments (no shell) to its end and
+gives `{ code, signal, success, stdout, stderr, incomplete }`, the output as
+`Uint8Array`s (`TextDecoder` makes text of them); a command that fails is a
+result, not an error. `cwd` is absolute (default: the session server's
+working directory), `env` is added to the server's environment, `stdin` (a
+string or bytes) is written to it, `timeout` (milliseconds, the whole call:
+its output waited for too) kills it, as aborting `signal` does. As Go's
+`exec.Cmd`, `run` waits for its output to close, also after it ended: a
+process it started that holds stdout or stderr is waited for. `waitDelay`
+(milliseconds) bounds that wait, counted from its end or from its being
+killed: then what was written until then is returned with `incomplete`
+true (and the command killed if it still runs). Killing it kills its
+descendants too, by default (`killTree: false`: only the command, while it
+runs): its process group on Unix, its Job object on Windows, even after it
+ended, until its output was waited for. What is waited for and what is
+killed are decided apart: a process is waited for when it holds the
+output, killed when it is still in the group or Job. One that left them
+(`setsid`, `CREATE_BREAKAWAY_FROM_JOB`) holding the output keeps `run`
+waiting, even past `timeout`, unless `waitDelay` is given. What a command
+leaves running after it ended by itself (`foo &`) is never killed unless
+someone asks it to stop. Failures are
 classes of `errors` (`NotFound`, `PermissionDenied`, `TimedOut`, `TooLarge`:
 more than 64 MiB of output, `Other`). `exepath(name)` is where a command is
 (an absolute path, or `undefined`) as `run` finds it, `executable(name)`

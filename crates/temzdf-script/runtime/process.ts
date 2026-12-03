@@ -16,7 +16,8 @@ class NotFound extends ProcessError {
 class PermissionDenied extends ProcessError {
   override name = "PermissionDenied";
 }
-/** It ran longer than its `timeout` (and was killed). */
+/** It ran longer than its `timeout`, its output waited for included (and
+ * was killed). */
 class TimedOut extends ProcessError {
   override name = "TimedOut";
 }
@@ -38,17 +39,29 @@ export interface RunOptions {
   env?: Record<string, string>;
   /** Written to its standard input, then closed (default: an empty input). */
   stdin?: string | Uint8Array;
-  /** Milliseconds after which it is killed and the call fails with `errors.TimedOut`. */
+  /** Milliseconds after which it is killed and the call fails with
+   * `errors.TimedOut`: a deadline for the whole call, the time its output
+   * is waited for after it ended included. */
   timeout?: number;
   /** Aborting it kills the command and rejects with the signal's reason. */
   signal?: AbortSignal;
+  /** Milliseconds its output is waited for once it ended or was killed
+   * (default: until the output closes, however long that takes). A
+   * process it started keeps the output open as long as it holds it, and
+   * is waited for: with this, `run` gives up after that long, kills the
+   * command if it still runs (not what it left running after it ended by
+   * itself) and returns what was written until then, with `incomplete`
+   * true. */
+  waitDelay?: number;
   /** Whether killing it (`timeout`, `signal`, too much output, a reload)
    * kills its descendants too (default: true): its process group (Unix)
    * or Job object (Windows), even after it ended, until its output was
    * waited for. False: only the command, and only while it runs. What it
-   * started is killed only when still in the group or Job (`setsid` and
-   * `CREATE_BREAKAWAY_FROM_JOB` leave them). Nothing is killed when it
-   * ends by itself and nobody asked. */
+   * started is killed only when still in the group or Job, and waited for
+   * only when it holds the output: one that left the group (`setsid`)
+   * holding the output keeps `run` waiting, even past `timeout`, unless
+   * `waitDelay` is given. Nothing is killed when it ends by itself and
+   * nobody asked. */
   killTree?: boolean;
 }
 
@@ -63,6 +76,9 @@ export interface RunResult {
   /** Its output as bytes: `new TextDecoder().decode(r.stdout)` for text. */
   stdout: Uint8Array;
   stderr: Uint8Array;
+  /** Whether its output was given up after `waitDelay` (a process it
+   * started still held it): `stdout` and `stderr` are what it wrote until then. */
+  incomplete: boolean;
 }
 
 type Native = {
@@ -108,13 +124,16 @@ export async function run(argv: readonly string[], options: RunOptions = {}): Pr
   if (!Array.isArray(argv) || argv.length === 0 || !argv.every((a) => typeof a === "string")) {
     throw new TypeError("run: argv: expected a non-empty list of strings");
   }
-  const { cwd, env = {}, stdin, timeout, signal, killTree = true } = options ?? {};
+  const { cwd, env = {}, stdin, timeout, signal, waitDelay, killTree = true } = options ?? {};
   if (cwd !== undefined && typeof cwd !== "string") throw new TypeError("run: cwd: expected a string");
   if (typeof env !== "object" || env === null || !Object.values(env).every((v) => typeof v === "string")) {
     throw new TypeError("run: env: expected { name: value } of strings");
   }
   if (timeout !== undefined && !(typeof timeout === "number" && timeout >= 0 && Number.isFinite(timeout))) {
     throw new TypeError("run: timeout: expected milliseconds");
+  }
+  if (waitDelay !== undefined && !(typeof waitDelay === "number" && waitDelay >= 0 && Number.isFinite(waitDelay))) {
+    throw new TypeError("run: waitDelay: expected milliseconds");
   }
   if (typeof killTree !== "boolean") throw new TypeError("run: killTree: expected a boolean");
   let input: Uint8Array | undefined;
@@ -128,6 +147,7 @@ export async function run(argv: readonly string[], options: RunOptions = {}): Pr
     cwd,
     env: Object.entries(env),
     timeoutMs: timeout === undefined ? undefined : Math.ceil(timeout),
+    waitDelayMs: waitDelay === undefined ? undefined : Math.ceil(waitDelay),
     killTree,
   };
   const started = native.run(JSON.stringify(spec), input);
@@ -145,6 +165,7 @@ export async function run(argv: readonly string[], options: RunOptions = {}): Pr
       signal?: number | null;
       stdout: ArrayBuffer;
       stderr: ArrayBuffer;
+      incomplete: boolean;
     };
     const code = raw.code ?? undefined;
     return {
@@ -153,6 +174,7 @@ export async function run(argv: readonly string[], options: RunOptions = {}): Pr
       success: code === 0,
       stdout: new Uint8Array(raw.stdout),
       stderr: new Uint8Array(raw.stderr),
+      incomplete: raw.incomplete,
     };
   } catch (e) {
     throw signal?.aborted ? e : failure("run", e);

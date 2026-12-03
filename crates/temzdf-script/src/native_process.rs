@@ -11,7 +11,6 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
@@ -20,10 +19,6 @@ use temzdf_protocol::script_fs::{Exit, FsError, FsErrorKind, FsResult, RunSpec};
 /// The most a command may write to each of its stdout and stderr: as a
 /// file read at once ([`crate::native_fs::READ_LIMIT`]).
 pub const OUTPUT_LIMIT: u64 = crate::native_fs::READ_LIMIT;
-
-/// How long a killed command's output is waited for: a process it started
-/// may hold its pipes open after it.
-const AFTER_KILL: Duration = Duration::from_secs(1);
 
 /// The commands running, by operation id, to kill.
 #[derive(Default)]
@@ -82,9 +77,9 @@ impl Children {
 /// process group is never signalled once its number may be someone else's.
 struct Proc {
     state: Mutex<State>,
-    /// Whether someone asked it to stop (a timeout, its output too large,
-    /// a kill).
-    stopped: AtomicBool,
+    /// When someone first asked it to stop (a timeout, its output too
+    /// large, a kill): its output is waited for `wait_delay` from then.
+    stopped: Mutex<Option<Instant>>,
 }
 
 struct State {
@@ -114,13 +109,15 @@ enum Tree {
 impl Proc {
     fn new(child: Child, tree: Tree) -> Arc<Self> {
         let state = State { child, exited: false, reaped: false, tree };
-        Arc::new(Self { state: Mutex::new(state), stopped: AtomicBool::new(false) })
+        Arc::new(Self { state: Mutex::new(state), stopped: Mutex::new(None) })
     }
 
     /// Kill it: its group or Job, even after it ended until it is reaped;
     /// the command alone only while it runs.
     fn stop(&self) {
-        self.stopped.store(true, Ordering::SeqCst);
+        if let Ok(mut at) = self.stopped.lock() {
+            at.get_or_insert_with(Instant::now);
+        }
         let Ok(mut st) = self.state.lock() else { return };
         if st.reaped || (st.exited && matches!(st.tree, Tree::Child)) {
             return;
@@ -162,6 +159,10 @@ impl Proc {
             _ => st.child.try_wait()?.is_some(),
         };
         Ok(st.exited)
+    }
+
+    fn stopped_at(&self) -> Option<Instant> {
+        self.stopped.lock().ok().and_then(|at| *at)
     }
 
     /// Its status once it ended (waited for if not), nothing left to stop.
@@ -334,41 +335,54 @@ pub fn run_with(id: u64, spec: &RunSpec, children: &Children, limit: u64) -> FsR
             let _ = pipe.write_all(&input);
         });
     }
+    let deadline = spec.timeout_ms.map(|ms| Instant::now() + Duration::from_millis(ms));
     let too_large = Arc::new(AtomicBool::new(false));
     let reader = |pipe: Option<Box<dyn Read + Send>>| {
-        let (tx, rx) = mpsc::channel();
-        let (proc, too_large) = (proc.clone(), too_large.clone());
+        let output = Arc::new(Output::default());
+        let (proc, too_large, into) = (proc.clone(), too_large.clone(), output.clone());
         let read = move || {
-            let mut out = Vec::new();
             if let Some(pipe) = pipe {
-                let _ = pipe.take(limit + 1).read_to_end(&mut out);
+                let mut pipe = pipe.take(limit + 1);
+                let mut chunk = vec![0; 64 * 1024];
+                loop {
+                    let n = match pipe.read(&mut chunk) {
+                        Ok(0) => break,
+                        Ok(n) => n,
+                        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                        Err(_) => break,
+                    };
+                    if let Ok(mut buf) = into.buf.lock() {
+                        buf.extend_from_slice(&chunk[..n]);
+                        if buf.len() as u64 > limit {
+                            buf.truncate(limit as usize);
+                            too_large.store(true, Ordering::SeqCst);
+                            break;
+                        }
+                    }
+                }
             }
-            if out.len() as u64 > limit {
-                too_large.store(true, Ordering::SeqCst);
+            if too_large.load(Ordering::SeqCst) {
                 proc.stop();
-                out.truncate(limit as usize);
             }
-            let _ = tx.send(out);
+            into.done.store(true, Ordering::SeqCst);
         };
-        // No thread: no output (the sender goes with the closure).
-        let _ = std::thread::Builder::new().name("temzdf-process-output".into()).spawn(read);
-        rx
+        // No thread: no output.
+        if std::thread::Builder::new().name("temzdf-process-output".into()).spawn(read).is_err() {
+            output.done.store(true, Ordering::SeqCst);
+        }
+        output
     };
     let out = reader(stdout.map(|p| Box::new(p) as Box<dyn Read + Send>));
     let err = reader(stderr.map(|p| Box::new(p) as Box<dyn Read + Send>));
-    let (ended, timed_out) = wait(&proc, spec.timeout_ms.map(Duration::from_millis));
-    let killed = proc.stopped.load(Ordering::SeqCst);
-    let collect = |rx: mpsc::Receiver<Vec<u8>>| {
-        if killed { rx.recv_timeout(AFTER_KILL).unwrap_or_default() } else { rx.recv().unwrap_or_default() }
-    };
-    let (stdout, stderr) = (collect(out), collect(err));
-    let status = if ended { proc.reap() } else { None };
+    let waited = wait(&proc, &[&out, &err], deadline, spec.wait_delay_ms.map(Duration::from_millis));
+    let status = if waited.ended { proc.reap() } else { None };
     // Kept until here: a kill meanwhile still reaches its descendants.
     children.remove(id);
+    let (stdout, stderr) = (out.take(), err.take());
     if too_large.load(Ordering::SeqCst) {
         return Err(fail(FsErrorKind::TooLarge, format!("{name}: wrote more than {} bytes", limit)));
     }
-    if timed_out {
+    if waited.timed_out {
         let ms = spec.timeout_ms.unwrap_or_default();
         return Err(fail(FsErrorKind::TimedOut, format!("{name}: still running after {ms} ms")));
     }
@@ -377,26 +391,99 @@ pub fn run_with(id: u64, spec: &RunSpec, children: &Children, limit: u64) -> FsR
     let signal = std::os::unix::process::ExitStatusExt::signal(&status);
     #[cfg(not(unix))]
     let signal = None;
-    Ok(temzdf_protocol::script_fs::FsReply::Exited(Exit { code: status.code(), signal, stdout, stderr }))
+    Ok(temzdf_protocol::script_fs::FsReply::Exited(Exit {
+        code: status.code(),
+        signal,
+        stdout,
+        stderr,
+        incomplete: waited.incomplete,
+    }))
 }
 
-/// Wait for `proc` to end, stopping it after `timeout`: whether it ended
-/// (false if that cannot be told) and whether it timed out. Polled, the
-/// lock taken only for a moment, so that [`Children::kill`] can take it
-/// meanwhile.
-fn wait(proc: &Proc, timeout: Option<Duration>) -> (bool, bool) {
-    let deadline = timeout.map(|t| Instant::now() + t);
+/// What a command's stdout or stderr gave, as a thread reads it.
+#[derive(Default)]
+struct Output {
+    buf: Mutex<Vec<u8>>,
+    /// Read to its end (or past the limit): nothing more comes.
+    done: AtomicBool,
+}
+
+impl Output {
+    fn done(&self) -> bool {
+        self.done.load(Ordering::SeqCst)
+    }
+
+    /// What was read so far (all of it once done).
+    fn take(&self) -> Vec<u8> {
+        self.buf.lock().map(|mut b| std::mem::take(&mut *b)).unwrap_or_default()
+    }
+}
+
+/// How waiting for a command went.
+struct Waited {
+    /// It ended (false if that could not be told).
+    ended: bool,
+    /// Its deadline passed before its output was read (it was stopped).
+    timed_out: bool,
+    /// Its output was given up `wait_delay` after it ended or was stopped.
+    incomplete: bool,
+}
+
+/// Wait for `proc` to end and `outputs` to be read to their end, as Go's
+/// `cmd.Wait` does: past `deadline` (its output waited for too) it is
+/// stopped; with a `wait_delay`, its output is given up that long after it
+/// ended or was stopped (it is stopped if it still runs; what it left
+/// running after ending normally is not). Polled, the lock taken only for
+/// a moment, so that [`Children::kill`] can take it meanwhile.
+fn wait(proc: &Proc, outputs: &[&Output], deadline: Option<Instant>, wait_delay: Option<Duration>) -> Waited {
     let mut pause = Duration::from_millis(1);
     let mut timed_out = false;
+    let mut ended_at = None;
     loop {
-        match proc.exited() {
-            Ok(true) => return (true, timed_out),
-            Ok(false) => {}
-            Err(_) => return (false, timed_out),
+        if ended_at.is_none() {
+            match proc.exited() {
+                Ok(true) => ended_at = Some(Instant::now()),
+                Ok(false) => {}
+                Err(_) => return Waited { ended: false, timed_out, incomplete: false },
+            }
         }
-        if !timed_out && deadline.is_some_and(|d| Instant::now() >= d) {
+        let read = outputs.iter().all(|o| o.done());
+        if ended_at.is_some() && read {
+            return Waited { ended: true, timed_out, incomplete: false };
+        }
+        let now = Instant::now();
+        if !timed_out && deadline.is_some_and(|d| now >= d) {
             timed_out = true;
             proc.stop();
+        }
+        let since = match (ended_at, proc.stopped_at()) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        if let Some(delay) = wait_delay
+            && since.is_some_and(|t| now >= t + delay)
+        {
+            if ended_at.is_none() {
+                // Stopped, yet running: stopped again, waited for.
+                proc.stop();
+                let ended = until_exited(proc);
+                return Waited { ended, timed_out, incomplete: !outputs.iter().all(|o| o.done()) };
+            }
+            return Waited { ended: true, timed_out, incomplete: !read };
+        }
+        std::thread::sleep(pause);
+        pause = (pause * 2).min(Duration::from_millis(50));
+    }
+}
+
+/// Wait for `proc` to end: false if that cannot be told.
+fn until_exited(proc: &Proc) -> bool {
+    let mut pause = Duration::from_millis(1);
+    loop {
+        match proc.exited() {
+            Ok(true) => return true,
+            Ok(false) => {}
+            Err(_) => return false,
         }
         std::thread::sleep(pause);
         pause = (pause * 2).min(Duration::from_millis(50));
@@ -771,6 +858,48 @@ mod tests {
     #[cfg(unix)]
     #[test]
     #[cfg_attr(miri, ignore = "Miri cannot run commands")]
+    fn without_kill_tree_only_the_command_is_killed() {
+        let (dir, left) = (Scratch::new("child-only"), Leftovers::default());
+        let file = dir.path().join("pid");
+        let mut spec = sh(&format!("sleep 30 & echo $! > '{}'; exec sleep 30", file.display()));
+        (spec.kill_tree, spec.wait_delay_ms) = (false, Some(200));
+        let children = Arc::new(Children::default());
+        let result = started(&children, 1, spec);
+        let grandchild = left.add(pid_in(&file));
+        children.kill(1);
+        let e = exited(result(Duration::from_secs(10)));
+        assert_eq!(e.signal, Some(9), "the command killed");
+        assert!(e.incomplete, "its output given up: the descendant holds it");
+        assert!(alive(grandchild), "the descendant left alone");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[cfg_attr(miri, ignore = "Miri cannot run commands")]
+    fn output_is_read_to_its_end_after_the_command_ends() {
+        let e = exited(run(1, &sh("(sleep 1; echo late) &"), &Children::default()));
+        assert_eq!((e.code, e.stdout.as_slice(), e.incomplete), (Some(0), &b"late\n"[..], false));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[cfg_attr(miri, ignore = "Miri cannot run commands")]
+    fn wait_delay_gives_output_up_and_kills_nothing() {
+        let (dir, left) = (Scratch::new("wait-delay"), Leftovers::default());
+        let file = dir.path().join("pid");
+        let mut spec = sh(&format!("echo early; (sleep 5; echo late) & echo $! > '{}'", file.display()));
+        spec.wait_delay_ms = Some(100);
+        let start = Instant::now();
+        let e = exited(run(1, &spec, &Children::default()));
+        let descendant = left.add(pid_in(&file));
+        assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
+        assert_eq!((e.code, e.stdout.as_slice(), e.incomplete), (Some(0), &b"early\n"[..], true));
+        assert!(alive(descendant), "left running after a normal end: not killed");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[cfg_attr(miri, ignore = "Miri cannot run commands")]
     fn a_kill_after_the_command_ended_kills_its_descendants() {
         let (dir, left) = (Scratch::new("kill-after"), Leftovers::default());
         let file = dir.path().join("pid");
@@ -789,7 +918,23 @@ mod tests {
         }
         children.kill(1);
         let e = exited(result(Duration::from_secs(10)));
-        assert_eq!((e.code, e.stdout.as_slice()), (Some(0), &b""[..]));
+        assert_eq!((e.code, e.stdout.as_slice(), e.incomplete), (Some(0), &b""[..], false));
+        assert!(gone(descendant), "the descendant killed");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[cfg_attr(miri, ignore = "Miri cannot run commands")]
+    fn a_timeout_counts_the_time_output_is_waited_for() {
+        let (dir, left) = (Scratch::new("timeout-output"), Leftovers::default());
+        let file = dir.path().join("pid");
+        let mut spec = sh(&format!("(sleep 30; echo late) & echo $! > '{}'", file.display()));
+        spec.timeout_ms = Some(300);
+        let start = Instant::now();
+        let result = started(&Arc::new(Children::default()), 1, spec);
+        let descendant = left.add(pid_in(&file));
+        assert_eq!(kind(result(Duration::from_secs(10))), FsErrorKind::TimedOut);
+        assert!(start.elapsed() < Duration::from_secs(5), "{:?}", start.elapsed());
         assert!(gone(descendant), "the descendant killed");
     }
 
@@ -916,5 +1061,25 @@ mod tests {
         for p in &pings {
             assert!(p.ends(5000), "the descendant ended too");
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn wait_delay_gives_output_up_and_ends_nothing() {
+        let script = "echo early& start /b ping -n 30 127.0.0.1";
+        let mut spec = RunSpec { program: "cmd".into(), args: vec!["/C".into(), script.into()], ..RunSpec::default() };
+        spec.wait_delay_ms = Some(500);
+        let children = Arc::new(Children::default());
+        let start = Instant::now();
+        let result = started(&children, 1, spec);
+        let cmd = command_pid(&children, 1);
+        let e = exited(result(Duration::from_secs(10)));
+        let pings: Vec<_> = win::children(cmd, "ping.exe").into_iter().map(win::Process::open).collect();
+        assert!(start.elapsed() < Duration::from_secs(10), "{:?}", start.elapsed());
+        assert_eq!(e.code, Some(0));
+        assert!(e.incomplete, "the descendant holds its output");
+        assert!(String::from_utf8_lossy(&e.stdout).starts_with("early"), "{:?}", String::from_utf8_lossy(&e.stdout));
+        assert_eq!(pings.len(), 1, "the descendant");
+        assert!(!pings[0].ends(0), "left running after a normal end: not ended");
     }
 }

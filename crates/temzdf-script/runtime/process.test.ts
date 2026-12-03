@@ -20,7 +20,10 @@ test("a command runs to its end with its output", async (assert) => {
   assert.equal(r.code, 0);
   assert.equal(r.signal, undefined);
   assert.true(new TextDecoder().decode(r.stdout).startsWith("cargo "), new TextDecoder().decode(r.stdout));
-  assert.true((await run(["cargo", "--version"], { killTree: false })).success, "killTree: false");
+  assert.strictEqual(r.incomplete, false, "its output read to its end");
+  const bounded = await run(["cargo", "--version"], { waitDelay: 5000, killTree: false });
+  assert.true(bounded.success);
+  assert.strictEqual(bounded.incomplete, false, "nothing held its output");
   const failed = await run(["cargo", "--temzdf-no-such-option"]);
   assert.false(failed.success, "a failure is a result, not an error");
   assert.notEqual(failed.code, 0);
@@ -32,6 +35,8 @@ test("what cannot run is an error of its class", async (assert) => {
   await assert.rejects(run(["cargo", "--version"], { cwd: "relative" }), TypeError);
   await assert.rejects(run([]), TypeError);
   await assert.rejects(run(["cargo"], { stdin: 1 as unknown as string }), TypeError);
+  await assert.rejects(run(["cargo"], { waitDelay: -1 }), TypeError);
+  await assert.rejects(run(["cargo"], { waitDelay: "1" as unknown as number }), TypeError);
   await assert.rejects(run(["cargo"], { killTree: 1 as unknown as boolean }), TypeError);
 });
 

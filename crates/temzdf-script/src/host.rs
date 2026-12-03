@@ -1264,6 +1264,8 @@ struct RunJson {
     timeout_ms: Option<u64>,
     #[serde(default = "yes")]
     kill_tree: bool,
+    #[serde(default)]
+    wait_delay_ms: Option<u64>,
 }
 
 fn yes() -> bool {
@@ -1280,18 +1282,20 @@ impl From<RunJson> for RunSpec {
             stdin: None,
             timeout_ms: j.timeout_ms,
             kill_tree: j.kill_tree,
+            wait_delay_ms: j.wait_delay_ms,
         }
     }
 }
 
-/// A command's end as `{ code, signal, stdout, stderr }` (codes and signals
-/// undefined when there are none; the output as ArrayBuffers).
+/// A command's end as `{ code, signal, stdout, stderr, incomplete }` (codes
+/// and signals undefined when there are none; the output as ArrayBuffers).
 fn exit_object<'js>(ctx: &Ctx<'js>, e: Exit) -> rquickjs::Result<Value<'js>> {
     let o = rquickjs::Object::new(ctx.clone())?;
     o.set("code", e.code)?;
     o.set("signal", e.signal)?;
     o.set("stdout", rquickjs::ArrayBuffer::new(ctx.clone(), e.stdout)?)?;
     o.set("stderr", rquickjs::ArrayBuffer::new(ctx.clone(), e.stderr)?)?;
+    o.set("incomplete", e.incomplete)?;
     Ok(o.into_value())
 }
 

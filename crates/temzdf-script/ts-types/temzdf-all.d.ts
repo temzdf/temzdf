@@ -2984,17 +2984,29 @@ export interface RunOptions {
 	env?: Record<string, string>;
 	/** Written to its standard input, then closed (default: an empty input). */
 	stdin?: string | Uint8Array;
-	/** Milliseconds after which it is killed and the call fails with `errors.TimedOut`. */
+	/** Milliseconds after which it is killed and the call fails with
+	 * `errors.TimedOut`: a deadline for the whole call, the time its output
+	 * is waited for after it ended included. */
 	timeout?: number;
 	/** Aborting it kills the command and rejects with the signal's reason. */
 	signal?: AbortSignal;
+	/** Milliseconds its output is waited for once it ended or was killed
+	 * (default: until the output closes, however long that takes). A
+	 * process it started keeps the output open as long as it holds it, and
+	 * is waited for: with this, `run` gives up after that long, kills the
+	 * command if it still runs (not what it left running after it ended by
+	 * itself) and returns what was written until then, with `incomplete`
+	 * true. */
+	waitDelay?: number;
 	/** Whether killing it (`timeout`, `signal`, too much output, a reload)
 	 * kills its descendants too (default: true): its process group (Unix)
 	 * or Job object (Windows), even after it ended, until its output was
 	 * waited for. False: only the command, and only while it runs. What it
-	 * started is killed only when still in the group or Job (`setsid` and
-	 * `CREATE_BREAKAWAY_FROM_JOB` leave them). Nothing is killed when it
-	 * ends by itself and nobody asked. */
+	 * started is killed only when still in the group or Job, and waited for
+	 * only when it holds the output: one that left the group (`setsid`)
+	 * holding the output keeps `run` waiting, even past `timeout`, unless
+	 * `waitDelay` is given. Nothing is killed when it ends by itself and
+	 * nobody asked. */
 	killTree?: boolean;
 }
 /** How a command ended, and what it wrote. */
@@ -3008,6 +3020,9 @@ export interface RunResult {
 	/** Its output as bytes: `new TextDecoder().decode(r.stdout)` for text. */
 	stdout: Uint8Array;
 	stderr: Uint8Array;
+	/** Whether its output was given up after `waitDelay` (a process it
+	 * started still held it): `stdout` and `stderr` are what it wrote until then. */
+	incomplete: boolean;
 }
 /** Where command `name` is, as `run` would find it: its absolute path, or
  * undefined (Vim's `exepath()`). A name with a directory in it is that file;

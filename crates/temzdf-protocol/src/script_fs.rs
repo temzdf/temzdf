@@ -51,6 +51,10 @@ pub struct RunSpec {
     /// even after it ended, until its output was waited for. False: only
     /// the command, while it runs.
     pub kill_tree: bool,
+    /// How long its output is waited for once it ended or was stopped
+    /// (then given up, [`Exit::incomplete`]); `None`: until it closes,
+    /// however long a process it started holds it.
+    pub wait_delay_ms: Option<u64>,
 }
 
 impl Default for RunSpec {
@@ -63,6 +67,7 @@ impl Default for RunSpec {
             stdin: None,
             timeout_ms: None,
             kill_tree: true,
+            wait_delay_ms: None,
         }
     }
 }
@@ -76,6 +81,9 @@ pub struct Exit {
     pub signal: Option<i32>,
     pub stdout: Vec<u8>,
     pub stderr: Vec<u8>,
+    /// Its output was given up after its `wait_delay_ms` (a process it
+    /// started held it open): what it wrote until then.
+    pub incomplete: bool,
 }
 
 /// What an operation answers.
@@ -173,8 +181,15 @@ mod tests {
             stdin: Some(b"in".to_vec()),
             timeout_ms: Some(5),
             kill_tree: false,
+            wait_delay_ms: Some(7),
         }));
-        round_trip(&FsReply::Exited(Exit { code: Some(1), signal: None, stdout: b"o".to_vec(), stderr: Vec::new() }));
+        round_trip(&FsReply::Exited(Exit {
+            code: Some(1),
+            signal: None,
+            stdout: b"o".to_vec(),
+            stderr: Vec::new(),
+            incomplete: true,
+        }));
         let info = FileInfo {
             is_file: true,
             is_directory: false,
