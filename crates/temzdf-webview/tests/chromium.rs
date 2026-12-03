@@ -90,9 +90,10 @@ struct Driver {
 }
 
 impl Driver {
-    /// Handle what comes until `done` holds (or panic after 20 s).
+    /// Handle what comes until `done` holds (or panic after 60 s: a browser
+    /// started cold on a busy CI runner took 17 s).
     fn until(&mut self, what: &str, done: impl Fn(&Self) -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(20);
+        let deadline = Instant::now() + Duration::from_secs(60);
         while !done(self) {
             let left = deadline.checked_duration_since(Instant::now()).unwrap_or_else(|| panic!("no {what} in time"));
             let Ok(m) = self.rx.recv_timeout(left) else { panic!("no {what} in time") };
@@ -152,7 +153,7 @@ impl Driver {
     /// Wait until `js`'s value is `want` (or panic after 20 s).
     #[track_caller]
     fn value_becomes(&mut self, js: &str, want: &str) {
-        let deadline = Instant::now() + Duration::from_secs(20);
+        let deadline = Instant::now() + Duration::from_secs(60);
         loop {
             let v = self.value(js);
             if v == want {

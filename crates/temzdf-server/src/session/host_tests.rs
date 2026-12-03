@@ -880,9 +880,10 @@ fn browser_opens_a_web_page_in_the_pane_and_it_scrolls_zooms_and_follows_links()
     let pane = s.focus();
     let errs = type_keys(&mut s, &rx, &format!("<C-b>:browser {url}<CR>"), None).unwrap();
     assert!(errs.is_empty(), "{errs:?}");
-    // Frames come from another process: wait for what is wanted.
+    // Frames come from another process: wait for what is wanted (long: a
+    // browser started cold on a busy CI runner took 17 s).
     let wait = |s: &mut Session, what: &str, done: &dyn Fn(&Session) -> bool| {
-        let deadline = Instant::now() + Duration::from_secs(20);
+        let deadline = Instant::now() + Duration::from_secs(60);
         while !done(s) {
             assert!(Instant::now() < deadline, "no {what} in time");
             if let Ok(ev) = rx.recv_timeout(Duration::from_millis(20)) {

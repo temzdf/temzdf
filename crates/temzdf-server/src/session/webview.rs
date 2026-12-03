@@ -612,6 +612,7 @@ pub(super) mod tests {
 
     #[test]
     #[cfg_attr(miri, ignore = "Miri cannot spawn processes (fixtures, programs)")]
+    #[cfg_attr(not(unix), ignore = "the fixtures need TeX (none on Windows yet)")]
     fn a_pinch_scales_the_last_frame_about_the_fingers_then_tells_chromium() {
         let (mut s, _rx, sent, (w, h)) = shown_page();
         assert_eq!(page_layer(&mut s).unwrap().src, Rect::new(0, 0, w, h));
@@ -639,6 +640,7 @@ pub(super) mod tests {
 
     #[test]
     #[cfg_attr(miri, ignore = "Miri cannot spawn processes (fixtures, programs)")]
+    #[cfg_attr(not(unix), ignore = "the fixtures need TeX (none on Windows yet)")]
     fn shrinking_leaves_blank_until_chromium_s_frame_shows_the_magnification() {
         let (mut s, _rx, sent, (w, h)) = shown_page();
         frame_of(&mut s, (w, h), View { scale: 2.0, x: 100.0, y: 50.0 });
@@ -658,6 +660,7 @@ pub(super) mod tests {
 
     #[test]
     #[cfg_attr(miri, ignore = "Miri cannot spawn processes (fixtures, programs)")]
+    #[cfg_attr(not(unix), ignore = "the fixtures need TeX (none on Windows yet)")]
     fn set_magnify_is_about_the_middle_kept_to_chromium_s_limits_and_another_page_drops_it() {
         let (mut s, _rx, sent, (w, h)) = shown_page();
         let set =
@@ -684,6 +687,7 @@ pub(super) mod tests {
 
     #[test]
     #[cfg_attr(miri, ignore = "Miri cannot spawn processes (fixtures, programs)")]
+    #[cfg_attr(not(unix), ignore = "the fixtures need TeX (none on Windows yet)")]
     fn the_wheel_shows_chromium_s_frames_again() {
         let (mut s, _rx, sent, (w, h)) = shown_page();
         pinch(&mut s, 10_000, PinchPhase::End, (200, 100));
