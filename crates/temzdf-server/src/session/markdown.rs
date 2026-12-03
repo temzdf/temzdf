@@ -42,7 +42,7 @@ pub(super) struct MdDoc {
     pub(super) images: std::collections::HashMap<String, u64>,
     /// Remote images fetched (`markdown.loadRemoteImages`), for the
     /// graphics mode's pages.
-    fetched: std::collections::HashMap<String, std::sync::Arc<Vec<u8>>>,
+    pub(super) fetched: std::collections::HashMap<String, std::sync::Arc<Vec<u8>>>,
     /// The graphics mode's HTML (made when a page first needs it, again
     /// only when the source changed: fetched images reach pages apart).
     body: Option<String>,
@@ -830,6 +830,30 @@ impl Session {
         }
     }
 
+    /// Forget the images `md` no longer shows (its text changed): their
+    /// bytes fetched, and the images themselves unless another document
+    /// shows them, as `md_remove` does.
+    fn md_drop_unshown_images(&mut self, md: MdId) {
+        let Some(d) = self.md_docs.get_mut(&md) else { return };
+        let shown: std::collections::HashSet<String> = d.doc.image_urls().into_iter().collect();
+        d.fetched.retain(|url, _| shown.contains(url));
+        let mut gone = Vec::new();
+        d.images.retain(|url, id| {
+            let keep = shown.contains(url);
+            if !keep {
+                gone.push(*id);
+            }
+            keep
+        });
+        for id in gone {
+            if !self.md_docs.values().any(|o| o.images.values().any(|i| *i == id))
+                && let Some(l) = self.loaded_images.remove(&id)
+            {
+                self.images.remove(l.key);
+            }
+        }
+    }
+
     /// The watcher saw `md`'s file change: read and drawn again, each pane
     /// at the same source lines.
     pub(super) fn md_file_changed(&mut self, md: MdId) -> Outcome {
@@ -862,6 +886,7 @@ impl Session {
                 _ => None,
             })
             .collect();
+        self.md_drop_unshown_images(md);
         let d = self.md_docs.get_mut(&md).expect("open");
         d.body = None;
         d.relayout(&mut self.images);

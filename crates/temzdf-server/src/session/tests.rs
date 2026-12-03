@@ -3131,6 +3131,52 @@ fn fetched_images_lay_the_markdown_page_out_again_from_the_same_html() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "the file system")]
+fn a_markdown_document_rewritten_drops_the_images_it_no_longer_shows() {
+    let remote = "http://127.0.0.1:9/r.png";
+    let src = format!("![a](a.png) ![c](c.png) ![r]({remote})\n");
+    let (mut s, path) = markdown_session("main.md", &src, &[("other.md", "![c](c.png)\n")]);
+    let dir = path.parent().unwrap().to_owned();
+    for n in ["a.png", "b.png", "c.png"] {
+        write_png(&dir.join(n), 20, 40);
+    }
+    let md = *s.md_docs.keys().next().unwrap();
+    let touch = |secs| {
+        let later = std::time::SystemTime::now() + Duration::from_secs(secs);
+        std::fs::File::options().write(true).open(&path).unwrap().set_modified(later).unwrap();
+    };
+    // Read again for the images written after it opened.
+    touch(5);
+    assert_eq!(s.md_file_changed(md), Outcome::Redraw);
+    s.md_doc(&dir.join("other.md")).unwrap();
+    let bytes = std::fs::read(dir.join("a.png")).unwrap();
+    let _ = s.md_image_fetched(md, remote.into(), Ok(bytes));
+    let names = |s: &Session| {
+        let mut v: Vec<String> = s
+            .loaded_images
+            .values()
+            .filter(|l| s.images.get(l.key).is_some())
+            .map(|l| l.path.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        v.sort();
+        v
+    };
+    assert_eq!(names(&s), ["a.png", "c.png", "r.png"]);
+    assert_eq!(s.images.len(), 3);
+    assert!(s.md_docs[&md].fetched.contains_key(remote));
+
+    std::fs::write(&path, "![b](b.png)\n").unwrap();
+    touch(10);
+    assert_eq!(s.md_file_changed(md), Outcome::Redraw);
+    assert_eq!(names(&s), ["b.png", "c.png"], "c.png stays: the other document shows it");
+    assert_eq!(s.images.len(), 2, "the images went from the store too");
+    let urls: Vec<&String> = s.md_docs[&md].images.keys().collect();
+    assert_eq!(urls, ["b.png"]);
+    assert!(s.md_docs[&md].fetched.is_empty(), "the fetched bytes went");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 #[cfg_attr(miri, ignore = "the file system, Blitz")]
 fn a_pinch_magnifies_the_markdown_page_without_laying_it_out_again() {
     use termpix_core::input::PinchPhase;
