@@ -77,6 +77,13 @@ jobs:
           save-if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main') }}
       - name: Install npm dependencies
         run: nix develop .#ci --command npm ci --prefix crates/temzdf-script/runtime --no-audit --no-fund
+      # The web page tests start the runner's own Chromium (on PATH), whose
+      # sandbox needs unprivileged user namespaces, which Ubuntu's AppArmor
+      # restricts since 24.04: without this the browser quits at once
+      # ("the browser closed the connection"). Puppeteer's troubleshooting
+      # guide gives the same step for CI.
+      - name: Allow Chromium's sandbox
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       # Each step's output as it comes, in a log group of its own.
       - run: nix develop .#ci --command cargo xtask check --stream
         env:
