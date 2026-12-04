@@ -1476,6 +1476,33 @@ fn labels(s: &mut Session) -> Vec<String> {
 
 #[test]
 #[cfg_attr(miri, ignore = "Miri cannot open a pty")]
+fn a_terminal_s_output_redraws_only_when_it_or_a_tab_label_naming_it_is_on_screen() {
+    let (mut s, _rx) = terminal_session(&helper(&["sleep", "30000"]));
+    let one = s.focus();
+    let two = new_tab(&mut s, &helper(&["sleep", "30000"]));
+    let (buf_one, buf_two) = (s.pane_buffer(one).unwrap(), s.pane_buffer(two).unwrap());
+    let out = |s: &mut Session, buf, bytes: &[u8]| {
+        s.handle(SessionEvent::Term(buf, TermEvent::Output(bytes.to_vec())), Instant::now())
+    };
+    // The current tab's terminal.
+    assert_eq!(out(&mut s, buf_two, b"x"), Outcome::Redraw);
+    // The other tab's: its text is not on screen.
+    assert_eq!(out(&mut s, buf_one, b"hidden text"), Outcome::None);
+    // Its title is: the tab line shows it as the tab's label.
+    assert!(s.tabline_shown());
+    assert_eq!(out(&mut s, buf_one, b"\x1b]2;renamed\x07"), Outcome::Redraw);
+    assert_eq!(labels(&mut s)[0], "renamed");
+    assert_eq!(out(&mut s, buf_one, b"\x1b]2;renamed\x07"), Outcome::None, "the same title");
+    // Without the tab line, nothing of it is on screen.
+    s.set_option("showtabline", &ScriptValue::Str("never".into())).unwrap();
+    assert_eq!(out(&mut s, buf_one, b"\x1b]2;again\x07"), Outcome::None);
+    // Back on its tab, its output shows.
+    s.enter_tab(0);
+    assert_eq!(out(&mut s, buf_one, b"x"), Outcome::Redraw);
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Miri cannot open a pty")]
 fn tabs_open_switch_move_and_close() {
     let (mut s, rx) = terminal_session(&helper(&["print", "one\\n", "sleep", "30000"]));
     wait_text(&mut s, &rx, |r| r[0] == "one");

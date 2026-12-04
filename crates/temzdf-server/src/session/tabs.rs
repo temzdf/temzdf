@@ -140,6 +140,11 @@ impl Session {
         self.cur_ws().tabs[i].name.clone().unwrap_or_else(|| self.pane_name(self.tab_focus(i)))
     }
 
+    /// Every tab's label ([`Session::tab_label`]), in order.
+    pub(super) fn tab_labels(&self) -> Vec<String> {
+        (0..self.cur_ws().tabs.len()).map(|i| self.tab_label(i)).collect()
+    }
+
     /// Tell a terminal shown in `pane` that it gained or lost the focus.
     pub(super) fn term_focus(&mut self, pane: PaneId, gained: bool) {
         if let Some(t) = self.panes.get(&pane).and_then(PaneEntry::term).and_then(|b| self.terms.get_mut(&b)) {
@@ -426,7 +431,7 @@ impl Session {
             return None;
         }
         let labels: Vec<(String, String)> =
-            (0..self.cur_ws().tabs.len()).map(|i| (format!(" {} ", i + 1), self.tab_label(i))).collect();
+            self.tab_labels().into_iter().enumerate().map(|(i, l)| (format!(" {} ", i + 1), l)).collect();
         let (row, spans) = tabline_cells(&labels, self.cur_ws().tab, self.geometry.cols as usize);
         Some((TextGrid { col: 0, row: 0, rows: vec![row] }, spans))
     }

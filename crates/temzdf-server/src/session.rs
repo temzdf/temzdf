@@ -888,6 +888,12 @@ impl Session {
         self.panes.values().any(|e| self.kind_buffer(&e.kind).0 == buf)
     }
 
+    /// Whether a pane on screen ([`Session::here_panes`]) shows buffer
+    /// `buf`.
+    fn on_screen(&self, buf: BufferId) -> bool {
+        self.here_panes().into_iter().any(|p| self.pane_buffer(p) == Some(buf))
+    }
+
     /// The panes showing `buf`.
     fn panes_showing(&self, buf: BufferId) -> Vec<PaneId> {
         let mut v: Vec<PaneId> =
@@ -1425,13 +1431,15 @@ impl Session {
                 }
                 Outcome::None
             }
-            SessionEvent::Term(buf, TermEvent::Output(bytes)) => match self.terms.get_mut(&buf) {
-                Some(t) => {
-                    t.term.feed(&bytes);
-                    Outcome::None.or(self.shown(buf))
-                }
-                None => Outcome::None,
-            },
+            SessionEvent::Term(buf, TermEvent::Output(bytes)) => {
+                // What it shows elsewhere is drawn when it is shown; a tab
+                // label naming it (its title) is drawn now.
+                let labels = self.tabline_shown().then(|| self.tab_labels());
+                let Some(t) = self.terms.get_mut(&buf) else { return Outcome::None };
+                t.term.feed(&bytes);
+                let relabelled = labels.is_some_and(|l| l != self.tab_labels());
+                Outcome::None.or(relabelled || self.on_screen(buf))
+            }
             SessionEvent::Term(buf, TermEvent::Exited) => self.term_exited(buf),
         }
     }
