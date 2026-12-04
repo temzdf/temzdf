@@ -11,8 +11,8 @@ aims for GUI-grade mouse interaction (pixel-smooth scrolling, drag, selection).
 Key features: outline sidebar, in-document search, links, SyncTeX forward/inverse
 search (LaTeX), and auto-reload that keeps the reading position.
 
-The terminal plumbing is a separate, reusable library so that other viewers
-(e.g. a future markdown viewer rendering a webview offscreen) can share it.
+The terminal plumbing is a separate, reusable library so that other programs
+drawing pixels in a terminal can share it.
 
 ## Layout
 
