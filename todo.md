@@ -31,6 +31,12 @@ server on one `Session`). Next and open:
   and ends the script host (a trap, not a JavaScript error): QuickJS has
   no stack limit set below it. Found with `temzdf/command`'s depth limit
   (200 nested commands trap, 150 fit; 2026-11-19).
+- [ ] Run the Windows file identity (`file_id` / `file_id_of` in
+  `crates/temzdf-protocol/src/transport.rs`: volume serial number and
+  file index, the file opened as a reparse point) in the Windows VM: that
+  a socket or lock file replaced at the same path is told apart. Then
+  drop "not yet run on Windows" from `doc/design/session-server.md`
+  (2026-12-05).
 - [ ] Restarting the script host from the command line (for example
   `temzdf restart-host [-s NAME]`), which the server accepts even while
   the host is busy (the configuration loading, a mapped function

@@ -372,8 +372,12 @@ hook's own `dispatch`. Events are sent only while someone subscribes.
   (`[moveFocus(), exitMode()]` pops what the hook pushed) and have to fire
   on every focus path (`doc/design/keymaps.md`, "Focus changes").
 - Scripts choose it **as data**: **`basemode`**, the bottom of the mode
-  history **(user)**. Per pane kind it is set only while the configuration
-  loads (`o.basemode = { edit: "vim/normal" }`); per buffer only as an
+  history **(user)**. Per pane kind it is the option `o.basemode` (`{
+  edit: "vim/normal" }`), set at any time: the focused pane takes the new
+  one at once, the others when focused (until 2026-11-07 only while the
+  configuration loaded; lifted in 909b5e3 so that editors can be enabled
+  and disabled after it, once importing a module stopped mapping keys by
+  itself **(user)**). Per buffer only as an
   argument when the buffer is created (`newBuffer({ basemode })`), never
   changed afterwards **(user)**, so it cannot drift from what is shown. A
   command-input buffer and a file buffer differ this way.
