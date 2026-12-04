@@ -24,7 +24,7 @@ removing the hooks), `enabled` says which:
 | `temzdf/buffers` | `builtin-buffers` | hooks: unsaved changes kept, files changed elsewhere read again |
 | `temzdf/preview` | `builtin-preview` | `:preview FILE`: a PDF or Markdown file in its viewer, in the focused pane (as `:edit`) |
 | `temzdf/pwd` | `builtin-pwd` | working directories: a pane's own (`:lcd`) goes to the panes split from it |
-| `temzdf/history` | `builtin-history` | the prompts' line history: `<Up>`/`<Down>`, `<C-p>`/`<C-n>` in `:`, `<C-b>:`, `/` and `?` |
+| `temzdf/history` | `builtin-history` | the prompts' line history: `<Up>`/`<Down>`, `<C-p>`/`<C-n>` in `:`, `<C-b>:` and the Vim mode's `/` and `?` |
 | `temzdf/edit/vim` | `builtin-edit-vim` | text panes edit as Vim does (the default) |
 | `temzdf/edit/notepad` | `builtin-edit-notepad` | text panes edit without modes, as Notepad does (not enabled by default) |
 
@@ -307,6 +307,7 @@ built in for now. Built in:
 | `terminal` | to the pane | no | terminal panes (pass-through, like Neovim's Terminal mode) |
 | `pdf` | dropped | yes | PDF panes |
 | `markdown` | dropped | yes | Markdown viewers in the graphics mode (see "The Markdown viewer") |
+| `webview` | dropped | yes | web pages (see "Web pages (prototype)") |
 | `edit` | typed text goes in | no | text panes, unless `o.basemode` says otherwise (the shipped Vim editor makes it `vim/normal`; see "Text panes") |
 | `input` | typed characters go in | no | prompts (`openPrompt`: the search's line) |
 | `visual` | dropped | yes | a terminal's output selected and copied by keys (see "The visual mode") |
@@ -333,7 +334,7 @@ mode keys that time out go to the pane.
   while it holds; otherwise the key is looked up as if it were not there
   (another mapping, else the mode's `fallback`). `ctx` is the context of
   the sequence's first key: `pane`, `paneKind` (`"terminal"`, `"pdf"`, `"edit"`, `"markdown"`: a
-  Markdown viewer in either mode),
+  Markdown viewer in either mode, `"webview"`),
   `floating`, `mode`, `keys` (typed before). Conditions run in the script
   host, synchronously, and may only read: options (`o.x`), mappings
   (`keymap.get`) and the commands that change nothing (`action.panes()`,
@@ -417,7 +418,14 @@ it only while needed. As `addEventListener`'s, `once` removes it after it
 ran once, and aborting `signal` removes it (an aborted one adds none):
 `on("ModeChanged", fn, { signal: ctx.signal })` in `waitResolved` hears
 the mode only while the input waits for the task (`fn` is not called
-after `<C-c>`).
+after `<C-c>`). Hooks may only call what `when` above lists, except
+where an event says its hooks may act; `schedule(fn)` runs `fn` at the safe
+point (after the current invocation and its hooks, before the next key,
+in the order scheduled), where it may change things. The events are
+`Events` in `temzdf print-types`; besides those this document describes,
+`PaneClosePre(pane)` (may cancel, as `BufferDeletePre`), `PaneClosed(pane)`,
+`PaneFocused(pane)`, `DocumentReloaded(path)`, `BufferCreated(buffer, kind)`,
+`BufferDeleted(buffer)` and `BufferHidden(buffer, kind)`.
 
 `SynctexInverse(pane, { file, line, column })` hears an inverse search: a
 Ctrl+click on a PDF page whose SyncTeX file says what source produced it
@@ -478,7 +486,7 @@ panes and the Markdown graphics mode do not fire it.
 | `normal` | `x` | close the pane (its buffer stays, hidden) |
 | `normal` | `gt` / `gT` | next / previous tab page; `{N}gt` goes to tab page N, `{N}gT` N back (Vim) |
 | `normal` | `T` | move the pane to a new tab page (Vim's `<C-w>T`) |
-| `normal` | `d` | detach (`temzdf -s`) |
+| `normal` | `d` | detach (`temzdf attach NAME` attaches again) |
 | `normal` | `q` | end the session |
 | `normal` | `<C-b>` | send `<C-b>` to the pane |
 | `normal` | `<Esc>` | back to the pane's mode |
@@ -501,7 +509,7 @@ panes and the Markdown graphics mode do not fire it.
 | `input` | `<BS>` `<C-h>` / `<Del>` `<C-d>` | delete the character before / after the caret; `<BS>` `<C-h>` on an empty `<C-b>:` command line cancels it, as the Vim mode's `:` does |
 | `input` | `<Left>` / `<Right>` / `<Home>` `<C-a>` / `<End>` `<C-e>` | caret: a character left / right, the start / end |
 | `input` | `<M-b>` `<C-Left>` / `<M-f>` `<C-Right>` | caret: a word left / right |
-| `input` | `<Up>` / `<Down>` | caret: a line up / down (in `:`, `<C-b>:`, `/` and `?`: the history, "Prompt history") |
+| `input` | `<Up>` / `<Down>` | caret: a line up / down (in `<C-b>:` and the commands finder's `edit`: the history, "Prompt history"; the searches' prompts of PDF panes and the `visual` mode have none) |
 | `input` | `<C-w>` / `<C-u>` / `<C-k>` | delete the word before the caret / to the start / to the end |
 | `input` | `<CR>` / `<Esc>` | accept / cancel the prompt (a search: search / cancel; the input closes) |
 | `input` | `<C-S-v>`, `<D-v>` | paste the clipboard (GUI clients) |
@@ -769,7 +777,7 @@ page, `N` tab page N.
   two cells right and down.
 - `resizePane("right", 5)` widens a float (its right or bottom edge moves);
   `floatConfig(pane, opts)` moves or resizes one, or changes its title,
-  `border` or `focusable`.
+  `border`, `focusable` or `tabpage`.
   With the mouse, its title edge moves it and its other edges and corners
   resize it.
 - `toggleFloating(pane?)` turns a tiled pane floating and back (beside the
@@ -1008,7 +1016,9 @@ command.execute("w! | quit");
   name (or an abbreviation) runs there.
 - `fn` gets `{ name, args, range, mods, line }`: `args` everything after
   the name, untrimmed (`:w!` and `:w !sort` differ); no `!` or arguments
-  parsed for it (`parseBang`, `splitArgs`).
+  parsed for it (`parseBang`, `splitArgs`; `splitBar` splits at the
+  first `|` not after a backslash, `parsePrefix` takes a Vim range off
+  the start).
 - `prefix: "vim-range"` accepts a Vim range (`%`, `.`, `$`, numbers,
   `'x`, `/pat/`, `+N`, `,` and `;`), passed as typed; `resolveRange(c.range,
   env)` turns it into lines with `env`'s current line, last line and
@@ -1036,8 +1046,9 @@ command.execute("w! | quit");
 ## Text panes
 
 A file opens as text unless its extension is `.pdf` (`temzdf FILE`,
-`newPane`, `split({ file })`, ...; a file that does not exist yet opens
-empty), or with `openFile(path, { basemode? })`, which returns the pane.
+`newPane`, `edit`, `openFloat({ file })`, `newTab({ file })`, ...; a file that does not exist yet opens
+empty), or with `openFile(path, { basemode?, pane? })`, which returns the
+pane (`pane`: show it in that pane instead, as Vim's `:e`).
 `newBuffer({ text?, path?, basemode?, attrs? })` makes a text buffer
 without a pane (returns it; show it as any buffer). `attrs` (Vim's
 `buftype`, several at once; `setBufferAttrs(buf, attrs)` changes them,
@@ -1064,12 +1075,12 @@ instead (see "The Vim mode" below). `temzdf/edit/notepad`'s mappings
 `<Home>`, `<End>`, `<C-Left>`/`<C-Right>` (words), `<C-Home>`/`<C-End>`,
 `<PageUp>`/`<PageDown>` move, with Shift they select; `<CR>`, `<Tab>`,
 `<BS>`, `<Del>`, `<C-BS>`/`<C-Del>` (words), `<Esc>` drops the selection,
-`<C-s>` writes, `<C-z>`/`<C-y>` (or `<C-S-z>`) undo and redo, `<C-b>` is
-the prefix. Unsaved changes are kept: deleting the buffer or ending the
+`<C-s>` writes, `<C-z>`/`<C-y>` (or `<C-S-z>`) undo and redo,
+`<C-S-v>`/`<D-v>` paste, `<C-b>` is the prefix. Unsaved changes are kept: deleting the buffer or ending the
 session (`kill-session`, closing the last pane) is refused while a text
 buffer has them (the shipped `BufferDeletePre` and `SessionEndPre` hooks
 cancel it, saying why, unless the buffer's variable `forceDelete` is true,
-as the Vim mode's `:bd!` sets it); `temzdf kill-session --force` ends anyway. Closing
+as the Vim mode's `:bd!` sets it); `temzdf kill-session NAME --force` ends anyway. Closing
 a pane is fine: its buffer stays, hidden (`buffers()` lists it,
 `modified` true). A file changed elsewhere is read again when its buffer
 has no unsaved changes (`FileChangedOnDisk`, `reload(buffer?)`: one
@@ -1122,15 +1133,17 @@ JavaScript strings index; out of range is clamped), ranges
   and `text.move(unit, count?, { select? })`, by `"grapheme"`,
   `"wordStart"`, `"wordEnd"` (just after a word; words split at
   punctuation and between scripts, so unspaced Japanese is several
-  words), `"lineStart"`, `"firstNonBlank"`, `"lineEnd"`, `"line"` (keeping
+  words), `"bigWordStart"`, `"bigWordEnd"` (words split at blanks only,
+  Vim's `W` and `E`), `"lineStart"`, `"firstNonBlank"`, `"lineEnd"`, `"line"` (keeping
   the column), `"displayLine"`, `"page"`, `"documentStart"`,
   `"documentEnd"`; negative counts go backwards;
-- the cursor and view: `text.setCursor(pos, { select? })`,
+- the cursor and view: `text.setCursor(pos, { select?, keepColumn? })`
+  (`keepColumn` keeps the column vertical moves aim for),
   `text.setSelection(anchor, active, kind?)` (`"char"`, `"line"`,
   `"block"`), `text.clearSelection()`, `text.setCursorStyle(style)`,
   `text.scroll(rows)`, `text.reveal(pos?, "minimal" | "center" | "top")`;
 - search: `text.search(pattern, { from?, backward?, wrap?, lines?, group?,
-  word? })` and `text.searchAll(pattern, { range? })` take Rust regex
+  word? })` and `text.searchAll(pattern, { range?, group?, word? })` take Rust regex
   syntax (`^` and `$` at lines; back references and look-around work too),
   and give `{ range, groups }`; `highlightPattern(ns, pattern | undefined,
   style?)` paints a pattern's matches in every text pane (`Search` by
@@ -1145,8 +1158,8 @@ JavaScript strings index; out of range is clamped), ranges
   goes in it; text inserted at its place goes after it with the default
   gravity), `"eol"` after the line's end, `"overlay"` over the text (as
   Neovim's `virt_text_pos`); a prompt is inline virtual text at a line's
-  start. Images: `loadImage(path)` reads a PNG and returns its id (the
-  same file again replaces it under that id, redrawn), `unloadImage(id)`
+  start. Images: `loadImage(path)` reads an image (PNG, JPEG, GIF's
+  first frame, WebP or SVG) and returns its id (the same file again replaces it under that id, redrawn), `unloadImage(id)`
   drops it (a Markdown pane showing the same file and the script do not
   remove the image from each other: it goes when neither uses it); `virtImage: { image, alt?, maxCols? }` with `virtTextPos:
   "inline"` shows it between the characters, one row high and as wide as
@@ -1260,7 +1273,8 @@ completion.add(fruit, { namespace: "mine", matcher: prefix(), auto: true, minLen
   completing as you type once the query has `minLength` characters (1),
   else only by hand; `matcher` (`fuzzy()` from `temzdf/ff/builtin` by
   default; `prefix()`, `substring()`) and `sorter` (`byScore()`) narrow
-  and order a source's candidates; `action` runs when one is accepted.
+  and order a source's candidates; `action` runs when one is accepted
+  (`replaceAction()`, the default: the item's text replaces its range).
   `completion.remove(source, { namespace? })`, `completion.clear({
   namespace? })`, `completion.get()`. `completion.firstOf(a, b, ...)` is
   one source: the first of them that applies.
@@ -1282,8 +1296,12 @@ completion.add(fruit, { namespace: "mine", matcher: prefix(), auto: true, minLen
 - `completion.start()`, `next()`, `prev()`, `accept()`, `cancel()` for
   your own mappings; `completion.active()` (a completion runs) and
   `completion.visible()` (its popup shows: it hides while nothing
-  matches) for their `when`. `completion.configure({ maxHeight?,
-  maxWidth?, renderer?, modes? })` sets the popup.
+  matches) for their `when`; `completion.info()` (what it shows: the
+  pane, the selected item, how many match) and `await
+  completion.whenIdle()` (until the sources are done and the popup shows
+  what they found) for tests and status lines. `completion.configure({
+  maxHeight?, maxWidth?, renderer?, modes? })` sets the popup (`renderer`
+  `columns()` by default: the label, the kind and the description).
 
 The keys (namespace `builtin-ff-completion`, in the modes above):
 
@@ -1452,15 +1470,16 @@ A drag from text selects it (past the top or bottom the page scrolls on)
 and its release copies it, as a PDF's selection; `markdown.copy()` copies
 it again, `markdown.clearSelection()` forgets it.
 
-Keys (`temzdf/pane/markdown`): in the graphics mode `j`/`k` (`<C-e>`,
-`<C-y>`), `<Space>`/`f`/`<C-f>` and `b` pages, `d`/`u` half pages, `g`/`G`,
-`+`/`=`, `-`, `0` zoom, `/`, `n`/`N`, `<BS>`/`<C-o>` back, `<Tab>` the
-text mode, `o` the outline, `q` closes, `y` copies the selection again and
-`<Esc>` forgets it; in the text mode, on a viewer
+Keys (`temzdf/pane/markdown`): in the graphics mode `j`/`k` (`<Down>`/`<Up>`,
+`<C-e>`/`<C-y>`), `<Space>`/`f`/`<C-f>`/`<PageDown>` and `b`/`<PageUp>`
+pages, `d`/`u` (`<C-d>`/`<C-u>`) half pages, `g`/`G` (`<Home>`/`<End>`),
+`+`/`=`, `-`, `0` zoom, `/`, `n`/`N`, `<BS>`/`<C-o>`/`<M-Left>` back,
+`<Tab>` the text mode, `o`/`gO` the outline, `q` closes, `y` copies the
+selection again and `<Esc>` forgets it; in the text mode, on a viewer
 only, `<CR>` follows the link at the cursor (elsewhere it moves down as
 Vim's), `<BS>` goes back, `<Tab>` the graphics mode and `gO` the outline:
-a floating list of the headings (`j`/`k`, `<CR>` goes there, `q`/`<Esc>`
-closes).
+a floating list of the headings (`j`/`k`, `<Down>`/`<Up>`, `<C-n>`/`<C-p>`,
+`<CR>` goes there, `q`/`<Esc>` closes).
 
 ## Web pages (prototype)
 
@@ -1479,14 +1498,16 @@ it stops drawing; deleted, its tab in the browser closes.
   copy history). Links opening new windows do nothing yet; nothing can be
   typed into the page yet.
 - The mode `webview`: `j`/`k` (`<Down>`/`<Up>`), `<C-d>`/`<C-u>` half
-  screens, `<C-f>`/`<C-b>` (`<PageDown>`/`<PageUp>`) screens, `gg`/`G`
+  screens, `<C-f>`/`<C-b>` (`<PageDown>`/`<PageUp>`) screens (`<C-b>`
+  does not work with the default settings: the prefix `<C-b>`, mapped
+  later in the same mode, takes it first), `gg`/`G`
   the top/bottom, `+`/`=`, `-` and `0` zoom (laid out again, as the
   browser's own zoom; steps from `webview.options.zoomLevels`, Chrome's by
   default), `<C-o>`/`<C-i>` back/forward, `y` copies the selection.
 - `Ctrl` and the wheel zoom by the same steps, a step a notch (a
   trackpad's pixels gathered, 100 to the notch; turning the other way
   drops what was gathered), in the pane under the pointer. The wheel with
-  `Ctrl` is not the page's: it is the `CtrlWheel` event (Hooks), which
+  `Ctrl` is not the page's: it is the `CtrlWheel` event ("Modes and keys"), which
   `temzdf/pane/webview` hooks; without a hook it does nothing.
 - A pinch (`temzdf-gui` on macOS and Wayland) magnifies the page as
   Chrome's trackpad pinch does: about the fingers, nothing laid out again,
@@ -1565,8 +1586,12 @@ one by default) and shows buffer `b` there (else what the split pane shows);
 of the screen, makes the new pane that size and keeps it so (as Vim's
 `winfixwidth` / `winfixheight`: resizing the screen and `equalizePanes`
 leave it, `resizePane` and dragging its border change it; it may be smaller
-than other panes can be). `focusPane(id)` focuses a pane, going to its tab
-page.
+than other panes can be). `scope: "screen"` (or `split("right",
+"screen")`) puts the new pane at that edge of the whole screen instead.
+`equalizePanes("width" | "height")` makes only the widths or the heights
+the same. `focusPane(id)` focuses a pane, going to its tab page.
+`panes()` gives each pane's `rect` (in cells from the screen's top left,
+its status line included, a float's frame not).
 
 ## Running code from the command line
 
@@ -1613,6 +1638,10 @@ temzdf eval -s NAME ...   # session NAME (else the one this runs in, else the on
 attached`, and `(current)` for the one it runs in); `-v` adds each
 server's pid and log file. What a session has open, `temzdf eval` asks:
 `temzdf eval -s NAME -p -c 'temzdf.action.buffers().map((b) => b.name)'`.
+`temzdf attach [NAME]` attaches to a session (the only one when NAME is
+left out); `-c` creates session NAME (with FILE, or a shell) when it does
+not exist. `temzdf kill-all-sessions [--force]` ends every session, as
+`kill-session` each one.
 
 ## Testing scripts
 
@@ -1645,12 +1674,16 @@ variables:
 |---|---|
 | `TERMPIX_BACKEND` | `layered` or `composited`: how frames reach the terminal (default: detected) |
 | `TERMPIX_MEDIUM` | `direct`, `shm` or `file`: how pixels are transferred (default: detected; `direct` mimics SSH) |
-| `TERMPIX_GRAPHICS` | `off`: run as in a terminal without the kitty graphics protocol (text only; see below) |
+| `TERMPIX_GRAPHICS` | `off`: run as in a terminal without the kitty graphics protocol (text only; see "Terminals without graphics" above) |
 | `TEMZDF_ZLIB_LEVEL` | zlib level (0-9) of inline transfers, default 2 (do not use 1 with Ghostty 1.3.1, see doc/terminals/terminal-compat.md) |
 | `TEMZDF_LOG_DIR` | where logs go (default `$XDG_STATE_HOME/temzdf`; on Windows without `XDG_STATE_HOME`, `%LOCALAPPDATA%\temzdf\state`, as are the swap and undo directories): `temzdf.log` for viewers and clients, `NAME.log` for session NAME. Logs are the user's alone (0600; they name the files opened and the sessions' sockets); the directory is made 0700, and the default one is made so if it is not |
 | `TEMZDF_PIXELS` | `shared` (default) or `socket`: how a client takes frames' pixels from the session, in shared memory or inside the messages (`doc/design/session-server.md`); always inside the messages on Windows |
 | `TEMZDF_TIMING` | set: the session server and clients log how long frames take (`timing:` lines; `scripts/timing.sh`, `doc/dev/performance.md`) |
 | `TEMZDF_GUI` | the `temzdf-gui` that `temzdf ls-fonts` runs (default: next to `temzdf`, else on `PATH`) |
+| `TEMZDF_SESSION_NAME` | set by a session in its panes' programs: the session `temzdf copy`, `paste`, `eval`, `action` and `ls-fonts` run in talk to |
+| `XDG_RUNTIME_DIR` | where sessions' sockets go (else the per-user temporary directory on macOS, `<temp dir>/temzdf-<uid>` on other Unix, `%LOCALAPPDATA%` on Windows) |
+| `SHELL` (`COMSPEC` on Windows) | the shell a new terminal pane runs (default `/bin/sh`, `cmd.exe`) |
+| `TERMPIX_TRACE` | `FILE`: record every byte written to the terminal there (`doc/dev/debugging.md`) |
 
 `temzdf ls-fonts` shows the fonts GUI clients use, as `wezterm ls-fonts`
 does: each font of `guifont` and `guifontwide` with its file (`<built-in>`
