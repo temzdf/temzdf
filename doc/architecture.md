@@ -24,7 +24,7 @@ Each crate lives in `crates/NAME` (`crates/termpix-core`, `crates/termpix-ui`,
 | `temzdf-client` | `temzdf-paths`, `temzdf-protocol`, `temzdf-scene`, `termpix-core` |
 | `temzdf-paths` | - |
 | `temzdf-watchfs` | `temzdf-paths` (and `notify`) |
-| `temzdf-pdfcore` | `temzdf-scene`, `temzdf-paths`, `temzdf-watchfs` |
+| `temzdf-pdfcore` | `temzdf-scene`, `temzdf-paths`, `temzdf-watchfs` (and `temzdf-fixtures` with the feature `test-support`) |
 | `temzdf-pdfview` | `temzdf-pdfcore`, `temzdf-paths`, `temzdf-watchfs`, `temzdf-scene`, `termpix-core`, `termpix-ui` |
 | `temzdf-term` | `temzdf-scene`, `termpix-core` (and `libghostty-vt`, `portable-pty`) |
 | `temzdf-texteditor` | `temzdf-scene` (and `ropey`) |
@@ -36,10 +36,10 @@ Each crate lives in `crates/NAME` (`crates/termpix-core`, `crates/termpix-ui`,
 | `temzdf-script-runner` | `temzdf-protocol`, `temzdf-script` (and wasmtime; builds the guest) |
 | `temzdf-server` | `temzdf-paths`, `temzdf-protocol`, `temzdf-pdfview`, `temzdf-pdfcore`, `temzdf-term`, `temzdf-texteditor`, `temzdf-markdown`, `temzdf-mdview`, `temzdf-webview`, `temzdf-watchfs`, `temzdf-script-runner`, `temzdf-scene`, `termpix-core`, `termpix-ui` (and `libtexprintf`) |
 | `temzdf-tty` | `temzdf-client`, `temzdf-scene`, `termpix` |
-| `temzdf` (bin) | `temzdf-server`, `temzdf-client`, `temzdf-protocol`, `temzdf-pdfview`, `temzdf-script`, `temzdf-tty`, `temzdf-scene`, `termpix` |
+| `temzdf` (bin) | `temzdf-server`, `temzdf-client`, `temzdf-protocol`, `temzdf-pdfview`, `temzdf-script`, `temzdf-tty`, `temzdf-scene`, `termpix`, `termpix-core` |
 | `temzdf-gui` (bin) | `temzdf-client`, `temzdf-protocol`, `temzdf-scene`, `termpix-core` (and winit, wgpu, glyphon) |
 | `temzdf-testhelper` (tests only) | none of ours (a program for tests to run instead of `sh`) |
-| `tuitest` (tests only) | none of ours (`libghostty-vt`, `portable-pty`; `temzdf` uses it in `tests/tui.rs`) |
+| `tuitest` (tests only) | `termpix-core`, `termpix-ui` (and `libghostty-vt`, `portable-pty`; `temzdf` uses it in `tests/tui.rs`) |
 | `wlinput` (tests only) | none of ours (Wayland virtual keyboard and pointer) |
 | `temzdf-fixtures` (tests only) | none of ours (builds `target/fixtures/` with latexmk) |
 | `xtask` | `temzdf-fixtures` (repository tasks: `cargo xtask help`) |
@@ -135,9 +135,10 @@ Each crate lives in `crates/NAME` (`crates/termpix-core`, `crates/termpix-ui`,
   `Screen`, text cells, notices for terminals without graphics).
 - `temzdf`: the binary: `temzdf [FILE]` starts a session (named alfa,
   bravo, ... unless `-s NAME`), session commands and client (zellij
-  names: `attach`, `ls`, `kill-session`, `action`), the standalone viewer
-  (`temzdf standalone pdf`), config, `ls-fonts`, headless rendering
-  (`--render-frame`). The standalone viewer, its `--render-frame` and the
+  names: `attach`, `ls`, `kill-session`, `kill-all-sessions`, `action`),
+  `eval`, `copy` and `paste`, the script tests' runner (`test`), the
+  standalone viewer (`temzdf standalone pdf`), config, `ls-fonts`,
+  headless rendering (`--render-frame`). The standalone viewer, its `--render-frame` and the
   session server all run a `Session`.
 - `temzdf-gui`: the GUI client, a winit window drawing the session with
   wgpu and glyphon (draw list, renderer, fonts with built-in fallbacks
@@ -226,7 +227,11 @@ typed; we only receive committed text.
   waiter (`temzdf-term`), the server's accept hub (one thread waiting on
   the session's socket and every forward-search socket,
   `crates/temzdf-server/src/accept.rs`) with its forward-search worker,
-  its per-client threads, and termpix's input, signal and output threads. The session loop runs
+  its per-client threads, the script host's thread with its file and
+  process workers, the server's storage, watchdog and signal threads, the
+  file watcher, the Markdown pane's image loader, the web page's DevTools
+  reader, a client's reader of the server's messages, and termpix's input,
+  signal and output threads. The session loop runs
   on the main thread. Channels in between.
 - Display: continuous vertical layout. Pages are rendered as tiles into an LRU
   cache; uploaded images are kept by the terminal; neighbours are pre-rendered.
