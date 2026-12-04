@@ -96,8 +96,8 @@ that part follows tmux and zellij (see "Prior art").
 - Consequently focus, the current mode, pending key sequences, counts and
   messages are **session state** (they belong to the operator), and frames
   stay composed once per session as today. The session size, frontend hints
-  and side effects (opening a link, copying, running the editor) follow the
-  operator. CLI actions act as the operator.
+  and side effects (opening a link, copying) follow the operator. CLI
+  actions act as the operator.
 - When control moves, pending keys and counts are dropped; the mode and focus
   carry over.
 - Focus gained/lost reports from the outer terminal are to be used: gaining
@@ -386,10 +386,11 @@ with the plan.
   mode): moving to another pane returns to that pane's mode (the history
   rule), `<Esc>` too; no timeout.
 - (u) The default prefix is `<C-b>` (configurable).
-- (u) With the script host down or the configuration failed, a fixed Rust
-  keymap works: `<C-b>d` detach, `<C-b>q` end the session (quit when
-  standalone), `<C-b>r` restart the host and reload; every other key goes to
-  a terminal pane and does nothing in other panes; the notice lists these
+- (u) With the script host down, a fixed Rust keymap works (a failed
+  configuration leaves the host up with what it registered, 2026-12-04):
+  `<C-b>d` detach, `<C-b>q` end the session (quit when standalone),
+  `<C-b>r` restart the host and reload; every other key goes to a terminal
+  pane and does nothing in other panes; the notice lists these
   three. (u, 2026-11-22) PDF panes no longer keep a fallback table of their
   page-view keys meanwhile: every pane's keys are the scripts' mappings, so
   with the host down only a terminal takes keys; the mouse still works, and
@@ -645,7 +646,8 @@ was (2026-10-26). They keep the numbers of the first list (1-7 became
 10. *Decided (2026-10-26)*: **escape hatches**: (1) CLI commands keep working
     without scripts (`temzdf action -s NAME detach`, `temzdf kill-session
     NAME`); (2) a minimal Rust keymap active only when the script host is
-    down or the configuration failed: detach, quit, and restarting the host
+    down (not when the configuration only failed: the host keeps what it
+    registered, 2026-12-04): detach, quit, and restarting the host
     (reloading the configuration); when the host goes down, the error window
     (11) says so and lists those keys; (3) `temzdf --clean` (implemented).
     Needed once the Rust keymaps go away (with modes and mappings).
@@ -750,7 +752,7 @@ was (2026-10-26). They keep the numbers of the first list (1-7 became
     client redirects its stdout and stderr while it draws, and only it sees
     its terminal detection (the `geometry ...` line, read by
     `scripts/e2e.sh`), the output of effects it runs in the user's
-    environment (link opener, inverse-search editor) and its own errors
+    environment (link opener) and its own errors
     (before connecting, failed connections). *Decided (2026-10-26)*:
     environment variables and command-line options only, for now
     (`TERMPIX_BACKEND`, `TERMPIX_MEDIUM`, `TEMZDF_LOG_DIR`); the rest
