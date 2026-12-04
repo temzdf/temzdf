@@ -35,15 +35,13 @@ pub const MEMORY_LIMIT: usize = 1 << 30;
 /// How a [`ScriptHost`] runs.
 #[derive(Clone, Copy, Debug)]
 pub struct Options {
-    /// `temzdf_script::UNATTENDED_LIMIT` (shorter in tests).
-    pub unattended_limit: Duration,
     /// Past this, growing the guest's memory traps and the guest ends.
     pub memory_limit: usize,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Self { unattended_limit: temzdf_script::UNATTENDED_LIMIT, memory_limit: MEMORY_LIMIT }
+        Self { memory_limit: MEMORY_LIMIT }
     }
 }
 
@@ -184,7 +182,7 @@ impl ScriptHost {
             .name("temzdf-script".into())
             .spawn(move || {
                 here.store(AT_GUEST, Ordering::SeqCst);
-                let ran = run(&linker, module, &mut store, options.unattended_limit);
+                let ran = run(&linker, module, &mut store);
                 here.store(AT_RETURNED, Ordering::SeqCst);
                 let why = match ran {
                     Ok(0) => "it ended".to_owned(),
@@ -255,14 +253,14 @@ impl Drop for ScriptHost {
     }
 }
 
-fn run(linker: &Linker<Data>, module: &Module, store: &mut Store<Data>, limit: Duration) -> wasmtime::Result<i32> {
+fn run(linker: &Linker<Data>, module: &Module, store: &mut Store<Data>) -> wasmtime::Result<i32> {
     let instance = linker.instantiate(&mut *store, module)?;
     // A reactor (cdylib): its constructors first.
     if let Ok(init) = instance.get_typed_func::<(), ()>(&mut *store, "_initialize") {
         init.call(&mut *store, ())?;
     }
-    let run = instance.get_typed_func::<u64, i32>(&mut *store, "run")?;
-    run.call(&mut *store, limit.as_millis().try_into().unwrap_or(u64::MAX))
+    let run = instance.get_typed_func::<(), i32>(&mut *store, "run")?;
+    run.call(&mut *store, ())
 }
 
 /// WASI, and the imports of crates/temzdf-script-guest.

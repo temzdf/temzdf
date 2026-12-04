@@ -24,12 +24,7 @@ pub(crate) struct Session {
 
 impl Session {
     fn start(files: &[(&str, &str)]) -> Self {
-        Self::start_with_limit(files, temzdf_script::UNATTENDED_LIMIT)
-    }
-
-    /// With another limit for timers and promise jobs.
-    fn start_with_limit(files: &[(&str, &str)], limit: Duration) -> Self {
-        Self::start_with(files, |host_in, host_out| crate::spawn_host(host_in, host_out, limit))
+        Self::start_with(files, crate::spawn_host)
     }
 
     /// With the host started by `spawn` (given its input and output).
@@ -714,12 +709,36 @@ keymap.add("normal", "x", () => action.message("ran"));
         other => panic!("{other:?}"),
     }
     assert_eq!(log, ["call1 message(ran)"]);
-    // Nobody pressing <C-c>: the timer is stopped at the limit.
-    let mut s = Session::start_with_limit(&[("config.js", config)], Duration::from_millis(200));
+}
+
+#[test]
+fn an_endless_chain_of_promise_jobs_is_stopped_by_an_interrupt() {
+    // Each `await` is a job of its own: the user's <C-c> stops the one
+    // running, and with it the chain; the calls behind it then run.
+    let config = r#"import { action, dispatch, keymap } from "temzdf";
+setTimeout(() => dispatch(async () => { for (;;) await null; }), 0);
+keymap.add("normal", "x", () => action.message("ran"));
+"#;
+    let mut s = Session::start(&[("config.js", config)]);
     s.load("config.js");
     ready_ok(s.serve(&mut Vec::new()));
-    s.send(ToHost::Call { id: 2, func: user(0), args: vec![], nested: false });
-    assert!(matches!(s.serve(&mut Vec::new()), FromHost::Done { id: 2, result: Ok(ScriptValue::Null) }));
+    std::thread::sleep(Duration::from_millis(100));
+    s.send(ToHost::Call { id: 1, func: user(0), args: vec![], nested: false });
+    s.send(ToHost::Interrupt);
+    for id in [1, 2] {
+        if id == 2 {
+            s.send(ToHost::Call { id, func: user(0), args: vec![], nested: false });
+        }
+        let mut log = Vec::new();
+        loop {
+            match s.serve(&mut log) {
+                FromHost::TaskStart(_) | FromHost::TaskDone { .. } => {}
+                FromHost::Done { id: done, result: Ok(ScriptValue::Null) } if done == id => break,
+                other => panic!("{other:?}"),
+            }
+        }
+        assert_eq!(log, [format!("call{id} message(ran)")]);
+    }
 }
 
 /// As home-manager links configurations into ~/.config. WASI's sandbox
@@ -1075,10 +1094,6 @@ dispatch(async (ctx) => {
   ctx.atomic(() => { for (;;) {} });
 });
 "#;
-    // At the limit, nobody pressing <C-c>.
-    let mut s = Session::start_with_limit(&[("config.js", config)], Duration::from_millis(200));
-    s.load("config.js");
-    assert_eq!(task_story(&mut s), ["begin Task(1)", "end Task(1)", "done1 failed=true"]);
     // The user's <C-c> (the session sends it: an atomic section makes it busy).
     let mut s = Session::start(&[("config.js", config)]);
     s.load("config.js");
@@ -1121,30 +1136,6 @@ dispatch(async (ctx) => {
     let FromHost::Request { token: Token::Call(7), .. } = s.recv() else { panic!() };
     s.send(ToHost::Interrupt);
     assert!(matches!(s.recv(), FromHost::Done { id: 7, result: Err(_) }));
-}
-
-#[test]
-fn a_call_inside_a_tasks_wait_gets_its_own_time() {
-    let config = r#"import { dispatch, keymap } from "temzdf";
-keymap.add("normal", "x", () => { const t = Date.now(); while (Date.now() - t < 100) {} });
-dispatch(async (ctx) => { await new Promise((r) => setTimeout(r, 30)); ctx.action.message("wait"); });
-"#;
-    let mut s = Session::start_with_limit(&[("config.js", config)], Duration::from_millis(300));
-    s.load("config.js");
-    let req = loop {
-        match s.recv() {
-            FromHost::Request { req, token: Token::Task(1), .. } => break req,
-            FromHost::Request { req, .. } => s.send(ToHost::Reply { req, result: Ok(ScriptValue::Null) }),
-            _ => {}
-        }
-    };
-    // The task has waited past the limit when a call runs (one the
-    // session sent while answering, as for a deferred close's hooks).
-    std::thread::sleep(Duration::from_millis(400));
-    s.send(ToHost::Call { id: 9, func: user(0), args: vec![], nested: true });
-    assert!(matches!(s.recv(), FromHost::Done { id: 9, result: Ok(ScriptValue::Null) }));
-    s.send(ToHost::Reply { req, result: Ok(ScriptValue::Null) });
-    assert!(matches!(s.serve(&mut Vec::new()), FromHost::TaskDone { task: 1, result: Ok(()) }));
 }
 
 #[test]
@@ -1403,35 +1394,22 @@ waitResolved(async (ctx) => {
 }
 
 #[test]
-fn code_the_input_waits_for_has_no_time_limit() {
-    let config = r#"import { waitResolved } from "temzdf";
-waitResolved(async (ctx) => {
-  await new Promise((r) => setTimeout(r, 10));
-  const t = Date.now();
-  while (Date.now() - t < 400) {}
-  ctx.action.message("ran on");
-});
-"#;
-    let mut s = Session::start_with_limit(&[("config.js", config)], Duration::from_millis(150));
-    s.load("config.js");
-    assert_eq!(wait_story(&mut s), ["start1", "waiting1", "task1 message(ran on)", "done1 failed=false"]);
-}
-
-#[test]
-fn the_time_limit_comes_back_once_nothing_is_waited_for() {
-    // (In an atomic section: one the limit stops still reports its end.)
+fn code_nobody_waits_for_has_no_time_limit() {
+    // Once nothing holds the input: in a timer, in an atomic section, in a
+    // promise job, each running longer than the limits tests gave the host
+    // when it had one (150 to 300 ms; 10 s in the server).
     let config = r#"import { dispatch, waitResolved } from "temzdf";
+const busy = () => { const t = Date.now(); while (Date.now() - t < 400) {} };
 waitResolved(async (ctx) => { ctx.action.message("waited"); });
 dispatch(async (ctx) => {
-  await new Promise((r) => setTimeout(r, 50));
-  ctx.atomic(() => {
-    const t = Date.now();
-    while (Date.now() - t < 2000) {}
-  });
+  await new Promise((r) => setTimeout(() => { busy(); r(); }, 50));
+  ctx.atomic(busy);
+  await null;
+  busy();
   ctx.action.message("ran on");
 });
 "#;
-    let mut s = Session::start_with_limit(&[("config.js", config)], Duration::from_millis(150));
+    let mut s = Session::start(&[("config.js", config)]);
     s.load("config.js");
     let mut seen = Vec::new();
     while !seen.iter().any(|e: &String| e.starts_with("done2")) {
@@ -1445,7 +1423,7 @@ dispatch(async (ctx) => {
             other => panic!("{other:?}"),
         }
     }
-    assert_eq!(seen, ["task1 message(waited)", "done1 failed=false", "done2 failed=true"], "the runaway is stopped");
+    assert_eq!(seen, ["task1 message(waited)", "done1 failed=false", "task2 message(ran on)", "done2 failed=false"]);
 }
 
 /// temzdf/internal's plugin() on files (runtime/internal.test.ts has the

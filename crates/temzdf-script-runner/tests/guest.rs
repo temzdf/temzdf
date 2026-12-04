@@ -16,9 +16,8 @@ mod cases;
 
 /// The cases' transport: messages from `host_in` go to the guest, the
 /// guest's to `host_out`; when the guest ends, `host_out` closes.
-fn spawn_host(host_in: Stream, mut host_out: Stream, limit: Duration) {
-    let options = Options { unattended_limit: limit, ..Options::default() };
-    let host = ScriptHost::start(options, move |e| match e {
+fn spawn_host(host_in: Stream, mut host_out: Stream) {
+    let host = ScriptHost::start(Options::default(), move |e| match e {
         Event::Msg(msg) => {
             let _ = temzdf_protocol::send(&mut host_out, &msg);
         }
@@ -105,7 +104,7 @@ dispatch(async () => { for (;;) { for await (const _ of readDir("/")) {} } });
 #[test]
 fn the_memory_cap_ends_the_guest() {
     // Low, so the test is quick: the guest starts in a few MiB.
-    let options = Options { memory_limit: 32 << 20, ..Options::default() };
+    let options = Options { memory_limit: 32 << 20 };
     let (host, rx, dir) = start("const a = []; for (;;) a.push(new Array(100000).fill(1));", options);
     let why = exited(&host, &rx);
     assert!(why.contains("memory"), "{why}");

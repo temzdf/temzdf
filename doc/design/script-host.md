@@ -112,11 +112,20 @@ dependencies are cached apart from the server.
   raises an uncatchable error; it sees the interrupt as soon as the session
   sends it, through the import `interrupts`, a count of those sent) and drops the held typeahead, as Vim's CTRL-C.
   A function blocked in a command is interrupted as well. Commands it already
-  ran keep their effect. What the session waits for has no timeout; a
-  timer or promise job nobody waits for (so nobody can interrupt it) is
-  interrupted after 10 s (`UNATTENDED_LIMIT` in
-  `crates/temzdf-script/src/lib.rs`), and the log says so: the interrupt
-  is uncatchable, so whatever awaited that job never goes on.
+  ran keep their effect.
+- **No time limit**, on what the session waits for or on code nobody
+  waits for (a timer, a promise job, a dispatched task): making what it
+  starts halt is its writer's part. A runaway nobody waits for is stopped
+  by pressing a mapped key (the session, waiting for that call, becomes
+  busy) and then `<C-c>`, which stops the job running at that moment, or
+  by restarting the host (`temzdf action reload-config`, held while the
+  session is busy). The log says "a job was stopped: interrupted": the
+  interrupt is uncatchable, so whatever awaited that job never goes on.
+  An interrupt is used up by the code nobody waits for that it stopped,
+  not left to fail the call behind it. (Such code was interrupted after
+  10 s from `10be512`, counted per job from `5101b1f`, which a chain of
+  jobs such as `for (;;) await null;` slipped through; the user dropped
+  the limit on 2026-12-04.)
 - **Hooks run as Vim's autocmds**: synchronously, at the moment the event
   happens, nested inside the command that caused it (the host runs the hook
   while it waits for that command's answer). Events caused inside a hook only
@@ -131,8 +140,7 @@ dependencies are cached apart from the server.
   waits for (`doc/design/scripting.md`). The host says so
   (`FromHost::Waiting` after `TaskStart`) and the session holds input
   (`holds_input`, not `busy`: frames and other tasks' commands go on) until
-  its `TaskDone`. While any is waited for, the host sets no unattended
-  deadline (which task's code a job is cannot be told apart). `<C-c>` makes
+  its `TaskDone`. `<C-c>` makes
   the session drop the held input, revoke the tasks' tokens and send
   `ToHost::Interrupt`; the host, reading it wherever it is
   (`take_interrupt_message`), aborts their `ctx.signal`s at the next
@@ -272,9 +280,8 @@ action`'s rules for words; `doc/config.md` has how to use it).
   first that throws. The task's `TaskDone` is always a success: an eval's
   error goes to its caller, not to the session's messages and log. A task
   cut off by an interrupt in its atomic section answers "interrupted"
-  (`close_cut_off`); one stopped by the unattended limit outside one
-  leaves its caller to its `--timeout` (nothing tells which task a stopped
-  job belonged to).
+  (`close_cut_off`); one interrupted outside one leaves its caller to
+  its `--timeout` (nothing tells which task a stopped job belonged to).
 - **One scope per eval, not the globals.** Each step is compiled
   (`host.compile`, `src/eval.rs`) into `(function (scope, view) { with
   (scope) { return async function () { "use strict"; STEP } } })`, `scope`

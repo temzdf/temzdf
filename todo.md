@@ -237,7 +237,7 @@ server on one `Session`). Next and open:
   shell needs (opening a file: `new-pane FILE` resolves paths against the
   caller's directory, which `eval` does not): the user decides
   (`doc/design/scripting.md`, "temzdf eval").
-- `temzdf eval` whose task the unattended limit stopped outside an atomic
+- `temzdf eval` whose task an interrupt stopped outside an atomic
   section answers only when its `--timeout` runs out (the host cannot tell
   which task a stopped promise job was; `doc/design/script-host.md`,
   "temzdf eval").

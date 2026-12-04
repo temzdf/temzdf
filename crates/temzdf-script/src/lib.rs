@@ -21,8 +21,4 @@ mod text_codec;
 pub mod types;
 
 #[cfg(feature = "host")]
-pub use host::{run_link, run_with_limit, run_with_log};
-
-/// How long a timer or a promise job (code nobody waits for, so nobody can
-/// interrupt) may run before it is interrupted.
-pub const UNATTENDED_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
+pub use host::{run_link, run_stream, run_with_log};

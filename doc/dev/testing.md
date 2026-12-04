@@ -252,8 +252,8 @@ of CPUs by default). The output is each file's TAP in one piece (its
 stderr too when it failed: `console.log` and script errors go there),
 then the totals; the exit status is 1 when a test failed. A file printing
 no TAP line for `--timeout` seconds (30) is stopped and failed: a
-synchronous loop in a test (the script host stops a synchronous job after
-10 s, which breaks QUnit's chain, and the file goes quiet).
+synchronous endless loop in a test (the script host has no time limit, so
+the file goes quiet).
 
 **Writing one.** `runtime/vim/vim.test.ts` is a short example.
 

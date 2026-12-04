@@ -280,8 +280,8 @@ Decided (the whole model was settled with the user on 2026-10-26):
   since holding their commands would block the host's only thread and with
   it the task's own continuation. A mark keeps the place where a result
   goes against edits made meanwhile. No time limit (a command may take
-  long; the busy notice says how to stop it), and its code is exempt from
-  the host's unattended limit. `<C-c>` gives it up as Vim's CTRL-C does:
+  long; the busy notice says how to stop it), as for any code the host
+  runs (`doc/design/script-host.md`). `<C-c>` gives it up as Vim's CTRL-C does:
   the held input is dropped, `ctx.signal` aborted (what honours it stops:
   `temzdf/process`'s `run` kills the command), the task's token revoked
   (its further commands fail), and code running at that moment

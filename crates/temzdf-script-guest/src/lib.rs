@@ -122,12 +122,11 @@ impl Link for GuestLink {
     }
 }
 
-/// Run the host until the session goes away or says `Shutdown`, with
-/// `unattended_ms` as `temzdf_script::UNATTENDED_LIMIT`. 0 when it ended
-/// normally; otherwise why it could not run is in stderr.
+/// Run the host until the session goes away or says `Shutdown`. 0 when it
+/// ended normally; otherwise why it could not run is in stderr.
 #[unsafe(no_mangle)]
-pub extern "C" fn run(unattended_ms: u64) -> i32 {
-    match temzdf_script::run_link(Box::new(GuestLink::default()), Duration::from_millis(unattended_ms)) {
+pub extern "C" fn run() -> i32 {
+    match temzdf_script::run_link(Box::new(GuestLink::default())) {
         Ok(()) => 0,
         Err(e) => {
             eprintln!("temzdf script: {e}");

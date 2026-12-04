@@ -90,8 +90,8 @@ planned work stays in `todo.md`.
   trap apart, restart the host on its own and say which call recursed too
   deep, instead of leaving the mappings off until `<C-b>r`.
 - **An interrupted task may not report that it ended (part of SCR-4).** When
-  the host interrupts a script (past `UNATTENDED_LIMIT`, or on the session's
-  interrupt), QuickJS's interrupt is uncatchable: `finally` blocks and promise
+  the host interrupts a script (on the session's interrupt), QuickJS's
+  interrupt is uncatchable: `finally` blocks and promise
   handlers are skipped, so an async task cut off mid-way never sends
   `taskDone` itself. Inside `atomic` this used to wedge the session (all input
   held, SCR-N1); now the host closes an atomic section left open once no code

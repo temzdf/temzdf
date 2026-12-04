@@ -83,6 +83,12 @@ as TypeScript's do: `./util` finds `util.ts` or `util.js`, `./util.js` finds
 `util.ts`, a directory its `index.ts` or `index.js`. `console.log` goes to the
 log, as do promise rejections nothing handled (by the time the promise jobs
 waiting to run have run: a handler added later in the same turn counts).
+Scripts have no time limit, timers, promise jobs and dispatched tasks
+included: make what you start halt, since a script that never does keeps
+the script host to itself (mappings and hooks wait). To stop one, press a
+mapped key (the session then waits for the host and says so) and `<C-c>`,
+which stops what runs at that moment; or restart the host with `temzdf
+action reload-config`.
 
 Paths: `temzdf/path` is JSR's [`@std/path`](https://jsr.io/@std/path)
 (its functions and constants, with its documentation in the declarations)

@@ -1,7 +1,7 @@
 //! Round trips between a mapped script function and the server, in three
 //! forms (doc/survey/script-host-transport.md):
 //!
-//! - A: the real script host (`temzdf_script::run_with_limit`, what `temzdf
+//! - A: the real script host (`temzdf_script::run_stream`, what `temzdf
 //!   script-host` ran before the server ran the WebAssembly guest) in a child process over pipes, this program playing
 //!   the server as crates/temzdf-server/src/session/script.rs does (a reader
 //!   thread feeding a channel, replies written from the main thread);
@@ -37,11 +37,7 @@ const WARMUP: usize = 200;
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     match args.get(1).map(String::as_str) {
-        Some("host") => temzdf_script::run_with_limit(
-            std::io::stdin(),
-            std::io::stdout(),
-            temzdf_script::UNATTENDED_LIMIT,
-        ).unwrap(),
+        Some("host") => temzdf_script::run_stream(std::io::stdin(), std::io::stdout()).unwrap(),
         Some("run") => {
             let opt = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
             let guest = opt("--guest").expect("--guest GUEST.wasm");

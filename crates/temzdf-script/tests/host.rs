@@ -11,18 +11,18 @@ use temzdf_protocol::script::{FromHost, ScriptValue, ToHost};
 #[path = "host/cases.rs"]
 mod cases;
 
-fn spawn_host(host_in: Stream, host_out: Stream, limit: Duration) {
-    std::thread::spawn(move || temzdf_script::run_with_limit(host_in, host_out, limit).unwrap());
+fn spawn_host(host_in: Stream, host_out: Stream) {
+    std::thread::spawn(move || temzdf_script::run_stream(host_in, host_out).unwrap());
 }
 
 /// A session whose host keeps its log lines (in the second value).
-fn start_logged(files: &[(&str, &str)], limit: Duration) -> (cases::Session, Arc<Mutex<Vec<String>>>) {
+fn start_logged(files: &[(&str, &str)]) -> (cases::Session, Arc<Mutex<Vec<String>>>) {
     let lines = Arc::new(Mutex::new(Vec::new()));
     let kept = lines.clone();
     let session = cases::Session::start_with(files, move |host_in, host_out| {
         std::thread::spawn(move || {
             let log = move |line: &str| kept.lock().unwrap().push(line.to_owned());
-            temzdf_script::run_with_log(host_in, host_out, limit, log).unwrap();
+            temzdf_script::run_with_log(host_in, host_out, log).unwrap();
         });
     });
     (session, lines)
@@ -60,7 +60,7 @@ caught("load");
 setTimeout(() => caught("timer"), 0);
 keymap.add("normal", "x", () => caught("call"));
 "#;
-    let (mut s, lines) = start_logged(&[("config.js", config)], temzdf_script::UNATTENDED_LIMIT);
+    let (mut s, lines) = start_logged(&[("config.js", config)]);
     s.load("config.js");
     cases::ready_ok(s.serve(&mut Vec::new()));
     s.send(ToHost::Call { id: 1, func: cases::user(0), args: vec![], nested: false });
@@ -75,35 +75,34 @@ keymap.add("normal", "x", () => caught("call"));
 }
 
 #[test]
-fn a_job_the_limit_or_an_interrupt_stops_is_logged() {
+fn a_job_or_a_timer_an_interrupt_stops_is_logged() {
     // Jobs that end with an error of their own (not a rejection): a
-    // microtask that throws, and endless ones, stopped by the limit, then by
-    // the session's interrupt. The jobs after them still run. And an endless
-    // timer.
+    // microtask that throws, and an endless one, stopped by the session's
+    // interrupt (nothing stops it by time). The jobs after them still run.
     let config = r#"setTimeout(() => {
   queueMicrotask(() => { throw new Error("thrown-by-a-microtask"); });
   Promise.resolve().then(() => { for (;;) {} });
   Promise.resolve().then(() => console.log("ran-after-the-endless-one"));
 }, 0);
 "#;
-    let timer = format!("{config}setTimeout(() => {{ for (;;) {{}} }}, 0);\n");
-    let (mut s, lines) = start_logged(&[("config.js", &timer)], Duration::from_millis(200));
-    s.load("config.js");
-    cases::ready_ok(s.serve(&mut Vec::new()));
-    let log = log_with(&lines, &["ran-after-the-endless-one", "a timer"]);
-    let line = |l: &str| log.iter().any(|x| x == l);
-    let failed = "temzdf script: a job failed: Error: thrown-by-a-microtask\n    at ";
-    assert!(log.iter().any(|l| l.starts_with(failed)), "{log:#?}");
-    assert!(line("temzdf script: a job was stopped: it ran longer than the unattended limit (200 ms)"), "{log:#?}");
-    assert!(line("temzdf script: a timer was stopped: it ran longer than the unattended limit (200 ms)"), "{log:#?}");
-    // The user's <C-c> stops it before the limit.
-    let (mut s, lines) = start_logged(&[("config.js", config)], Duration::from_secs(60));
+    let (mut s, lines) = start_logged(&[("config.js", config)]);
     s.load("config.js");
     cases::ready_ok(s.serve(&mut Vec::new()));
     std::thread::sleep(Duration::from_millis(100));
     s.send(ToHost::Interrupt);
     let log = log_with(&lines, &["ran-after-the-endless-one"]);
+    let failed = "temzdf script: a job failed: Error: thrown-by-a-microtask\n    at ";
+    assert!(log.iter().any(|l| l.starts_with(failed)), "{log:#?}");
     assert!(log.iter().any(|l| l == "temzdf script: a job was stopped: interrupted"), "{log:#?}");
+    // An endless timer.
+    let config = "setTimeout(() => { for (;;) {} }, 0);\nsetTimeout(() => console.log(\"ran-after-the-timer\"), 0);\n";
+    let (mut s, lines) = start_logged(&[("config.js", config)]);
+    s.load("config.js");
+    cases::ready_ok(s.serve(&mut Vec::new()));
+    std::thread::sleep(Duration::from_millis(100));
+    s.send(ToHost::Interrupt);
+    let log = log_with(&lines, &["ran-after-the-timer"]);
+    assert!(log.iter().any(|l| l == "temzdf script: a timer was stopped: interrupted"), "{log:#?}");
 }
 
 #[test]
@@ -119,7 +118,7 @@ keymap.add("normal", "x", () => {
   });
 });
 "#;
-    let (mut s, lines) = start_logged(&[("config.js", config)], temzdf_script::UNATTENDED_LIMIT);
+    let (mut s, lines) = start_logged(&[("config.js", config)]);
     s.load("config.js");
     cases::ready_ok(s.serve(&mut Vec::new()));
     s.send(ToHost::Call { id: 1, func: cases::user(0), args: vec![], nested: false });

@@ -43,55 +43,46 @@ const DEFAULTS_NAME: &str = "temzdf:defaults";
 const TEMZDF_MODULE: &str = include_str!(concat!(env!("OUT_DIR"), "/temzdf.js"));
 
 /// Run the host over a byte stream ([`StreamLink`]) until the session goes
-/// away or says [`ToHost::Shutdown`], with `limit` as the
-/// [`UNATTENDED_LIMIT`](crate::UNATTENDED_LIMIT) (tests pass a shorter one). The server runs the
-/// WebAssembly guest instead; the tests and experiments/script-host-bench
-/// use this.
-pub fn run_with_limit(
-    input: impl Read + Send + 'static,
-    output: impl Write + 'static,
-    limit: Duration,
-) -> Result<(), String> {
+/// away or says [`ToHost::Shutdown`]. The server runs the WebAssembly guest
+/// instead; the tests and experiments/script-host-bench use this.
+pub fn run_stream(input: impl Read + Send + 'static, output: impl Write + 'static) -> Result<(), String> {
     let link = StreamLink::new(input, output).map_err(|e| e.to_string())?;
-    run_link(Box::new(link), limit)
+    run_link(Box::new(link))
 }
 
-/// As [`run_with_limit`], with the host's log lines (stderr otherwise) going
+/// As [`run_stream`], with the host's log lines (stderr otherwise) going
 /// to `log`: for tests.
 #[doc(hidden)]
 pub fn run_with_log(
     input: impl Read + Send + 'static,
     output: impl Write + 'static,
-    limit: Duration,
     log: impl Fn(&str) + 'static,
 ) -> Result<(), String> {
     let link = StreamLink::new(input, output).map_err(|e| e.to_string())?;
-    run(Box::new(link), limit, Box::new(log))
+    run(Box::new(link), Box::new(log))
 }
 
 /// Run the host over `link` until the session goes away or says
-/// [`ToHost::Shutdown`], with `limit` as the [`UNATTENDED_LIMIT`](crate::UNATTENDED_LIMIT).
-pub fn run_link(link: Box<dyn Link>, limit: Duration) -> Result<(), String> {
+/// [`ToHost::Shutdown`].
+pub fn run_link(link: Box<dyn Link>) -> Result<(), String> {
     // stderr is the session's log file.
-    run(link, limit, Box::new(|line| eprintln!("{line}")))
+    run(link, Box::new(|line| eprintln!("{line}")))
 }
 
-fn run(link: Box<dyn Link>, limit: Duration, log: Box<dyn Fn(&str)>) -> Result<(), String> {
+fn run(link: Box<dyn Link>, log: Box<dyn Fn(&str)>) -> Result<(), String> {
     let interrupt = Interrupts { sent: link.interrupts().into(), cleared: Arc::default() };
     let rt = Runtime::new().map_err(|e| e.to_string())?;
-    let unattended = Unattended::new(limit);
-    let stopped: Rc<Cell<Option<Stop>>> = Rc::default();
+    // No time limit, on code someone waits for or not: making what it
+    // starts halt is its writer's part. The session's interrupt (the
+    // user's <C-c>) stops whatever runs then.
+    let stopped: Rc<Cell<bool>> = Rc::default();
     {
-        let (interrupt, unattended, stopped) = (interrupt.clone(), unattended.clone(), stopped.clone());
+        let (interrupt, stopped) = (interrupt.clone(), stopped.clone());
         rt.set_interrupt_handler(Some(Box::new(move || {
-            let why = if interrupt.raised() {
-                Stop::Interrupt
-            } else if unattended.overdue() {
-                Stop::Limit
-            } else {
+            if !interrupt.raised() {
                 return false;
-            };
-            stopped.set(Some(why));
+            }
+            stopped.set(true);
             true
         })));
     }
@@ -128,7 +119,6 @@ fn run(link: Box<dyn Link>, limit: Duration, log: Box<dyn Fn(&str)>) -> Result<(
         next_req: Cell::new(1),
         next_task: Cell::new(1),
         next_timer: Cell::new(1),
-        unattended,
         interrupts_read: Cell::new(0),
         interrupts_used: Cell::new(0),
         funcs: RefCell::new(BTreeMap::new()),
@@ -281,7 +271,6 @@ struct State {
     next_req: Cell<u64>,
     next_task: Cell<TaskId>,
     next_timer: Cell<u64>,
-    unattended: Unattended,
     /// Interrupts by number: those sent (`interrupt`, raising the flag),
     /// those whose message was read here, and the last one used up
     /// (by the flag stopping code nobody waited for, or by its message
@@ -303,8 +292,7 @@ struct State {
     open_atomic: RefCell<Vec<Token>>,
     running_tasks: RefCell<std::collections::BTreeSet<TaskId>>,
     /// `waitResolved`'s tasks holding the user's input, each with the
-    /// function aborting its `ctx.signal`: code runs unattended no longer
-    /// (the user waits, <C-c> at hand).
+    /// function aborting its `ctx.signal` (the user waits, <C-c> at hand).
     waits: RefCell<BTreeMap<TaskId, Persistent<Function<'static>>>>,
     /// An interrupt came while some held the input: abort them before
     /// anything else runs.
@@ -340,8 +328,9 @@ struct State {
     /// The session went away.
     gone: Cell<bool>,
     rejections: Rc<Rejections>,
-    /// Why the interrupt handler last stopped the interpreter.
-    stopped: Rc<Cell<Option<Stop>>>,
+    /// The interrupt handler stopped the interpreter (cleared before code
+    /// runs).
+    stopped: Rc<Cell<bool>>,
     /// Where log lines go (stderr, the session's log file, but in tests).
     log: Box<dyn Fn(&str)>,
     /// File access ([`Link::files`]).
@@ -368,15 +357,6 @@ thread_local! {
     /// The directories relative imports of `temzdf eval`'s steps start
     /// from, by step name (`-c 1`, `[stdin]`; a file's is its own).
     static EVAL_BASES: RefCell<std::collections::HashMap<String, String>> = RefCell::default();
-}
-
-/// Why the interrupt handler stopped the interpreter.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Stop {
-    /// The session's interrupt (the user's <C-c>).
-    Interrupt,
-    /// Code nobody waits for ran past the [`UNATTENDED_LIMIT`](crate::UNATTENDED_LIMIT).
-    Limit,
 }
 
 /// Promises rejected with no handler: the promise and its reason, in the
@@ -769,7 +749,7 @@ fn run_code(ctx: &Ctx<'_>, st: &Rc<State>, id: u64, code: Code) {
         }
     });
     let steps = json(&code.steps);
-    st.stopped.set(None);
+    st.stopped.set(false);
     let started = st.unattended(|| {
         ctx.globals().get::<_, Function>("__temzdfEval").and_then(|f| f.call::<_, f64>((steps, code.print)))
     });
@@ -1018,69 +998,57 @@ fn request<'js>(ctx: &Ctx<'js>, st: &Rc<State>, token: &str, op: &str, payload: 
         Ok(op) => op,
         Err(e) => return throw(&e),
     };
-    // Waiting for the session is not running code: no deadline meanwhile
-    // (calls run here, nested, are attended).
-    let unattended = st.unattended.clone();
-    unattended.paused(|| {
-        let req = st.next_req.get();
-        st.next_req.set(req + 1);
-        st.send(&FromHost::Request { req, token, op });
-        let answer = |result: Result<ScriptValue, String>| match result {
-            Ok(v) => Ok(json(&from_script(&v))),
-            // Marked, so that one nothing catches shows as the command's.
-            Err(e) => Err(Exception::from_message(ctx.clone(), &e).and_then(|x| {
-                x.as_object().set(COMMAND_FAILED, true)?;
-                Ok(x.throw())
-            })?),
-        };
-        loop {
-            if st.gone.get() {
+    let req = st.next_req.get();
+    st.next_req.set(req + 1);
+    st.send(&FromHost::Request { req, token, op });
+    let answer = |result: Result<ScriptValue, String>| match result {
+        Ok(v) => Ok(json(&from_script(&v))),
+        // Marked, so that one nothing catches shows as the command's.
+        Err(e) => Err(Exception::from_message(ctx.clone(), &e).and_then(|x| {
+            x.as_object().set(COMMAND_FAILED, true)?;
+            Ok(x.throw())
+        })?),
+    };
+    loop {
+        if st.gone.get() {
+            return throw("the session is gone");
+        }
+        // Answered while a nested call waited for its own.
+        if let Some(result) = st.replies.borrow_mut().remove(&req) {
+            return answer(result);
+        }
+        match st.recv(None) {
+            Ok(ToHost::Reply { req: r, result }) if r == req => return answer(result),
+            // An outer request's answer: kept for it.
+            Ok(ToHost::Reply { req: r, result }) if r < req => {
+                st.replies.borrow_mut().insert(r, result);
+            }
+            Ok(ToHost::Call { id, func, args, nested: true }) => run_call(ctx, st, id, func, args),
+            Ok(ToHost::Eval { id, funcs, args, nested: true }) => run_eval(ctx, st, id, &funcs, args),
+            Ok(ToHost::Call { id, func, args, nested: false }) => {
+                st.queued_calls.borrow_mut().push_back(QueuedCall::Call { id, func, args });
+            }
+            Ok(ToHost::Eval { id, funcs, args, nested: false }) => {
+                st.queued_calls.borrow_mut().push_back(QueuedCall::Eval { id, funcs, args });
+            }
+            // Started once nothing runs.
+            Ok(ToHost::RunCode { id, code }) => st.queued_code.borrow_mut().push_back((id, code)),
+            // Settled once nothing runs (as timers fire).
+            Ok(ToHost::Resolve { promise, result }) => {
+                st.settled.borrow_mut().push_back(Settled::Command(promise, result));
+            }
+            // One that already stopped a timer is not for this call.
+            Ok(ToHost::Interrupt) if !st.take_interrupt_message() => {}
+            // The flag is set too: if the script catches this error, the
+            // interrupt handler stops it at its next step anyway.
+            Ok(ToHost::Interrupt) => return throw("interrupted"),
+            Ok(ToHost::Shutdown) | Err(_) => {
+                st.gone.set(true);
                 return throw("the session is gone");
             }
-            // Answered while a nested call waited for its own.
-            if let Some(result) = st.replies.borrow_mut().remove(&req) {
-                return answer(result);
-            }
-            match st.recv(None) {
-                Ok(ToHost::Reply { req: r, result }) if r == req => return answer(result),
-                // An outer request's answer: kept for it.
-                Ok(ToHost::Reply { req: r, result }) if r < req => {
-                    st.replies.borrow_mut().insert(r, result);
-                }
-                Ok(ToHost::Call { id, func, args, nested: true }) => run_call(ctx, st, id, func, args),
-                Ok(ToHost::Eval { id, funcs, args, nested: true }) => run_eval(ctx, st, id, &funcs, args),
-                Ok(ToHost::Call { id, func, args, nested: false }) => {
-                    st.queued_calls.borrow_mut().push_back(QueuedCall::Call { id, func, args });
-                }
-                Ok(ToHost::Eval { id, funcs, args, nested: false }) => {
-                    st.queued_calls.borrow_mut().push_back(QueuedCall::Eval { id, funcs, args });
-                }
-                // Started once nothing runs.
-                Ok(ToHost::RunCode { id, code }) => st.queued_code.borrow_mut().push_back((id, code)),
-                // Settled once nothing runs (as timers fire).
-                Ok(ToHost::Resolve { promise, result }) => {
-                    st.settled.borrow_mut().push_back(Settled::Command(promise, result));
-                }
-                // One that already stopped a timer is not for this call.
-                Ok(ToHost::Interrupt) if !st.take_interrupt_message() => {}
-                // The flag is set too: if the script catches this error, the
-                // interrupt handler stops it at its next step anyway.
-                Ok(ToHost::Interrupt) => return throw("interrupted"),
-                Ok(ToHost::Shutdown) | Err(_) => {
-                    st.gone.set(true);
-                    return throw("the session is gone");
-                }
-                Ok(other) => st.log(&format!("temzdf script: unexpected {other:?} while waiting for an answer")),
-            }
+            Ok(other) => st.log(&format!("temzdf script: unexpected {other:?} while waiting for an answer")),
         }
-    })
-}
-
-/// Run a registered function as call `id` and report it done.
-fn run_call(ctx: &Ctx<'_>, st: &Rc<State>, id: u64, func: FuncId, args: Vec<ScriptValue>) {
-    // Someone waits for it (<C-c> interrupts it), even nested in a task's
-    // wait: not on that task's deadline.
-    st.unattended.clone().paused(|| run_call_now(ctx, st, id, func, args));
+    }
 }
 
 /// A registered function, `Ok(None)` when it was let go: the session may
@@ -1094,7 +1062,8 @@ fn func_of(st: &State, func: FuncId) -> Result<Option<Persistent<Function<'stati
     }
 }
 
-fn run_call_now(ctx: &Ctx<'_>, st: &Rc<State>, id: u64, func: FuncId, args: Vec<ScriptValue>) {
+/// Run a registered function as call `id` and report it done.
+fn run_call(ctx: &Ctx<'_>, st: &Rc<State>, id: u64, func: FuncId, args: Vec<ScriptValue>) {
     let f = func_of(st, func);
     let result = as_call(st, id, || match f {
         Err(e) => Err(e),
@@ -1114,10 +1083,6 @@ fn run_call_now(ctx: &Ctx<'_>, st: &Rc<State>, id: u64, func: FuncId, args: Vec<
 /// Evaluate conditions (registered with `register(fn, what, true)`, which
 /// return booleans) as call `id`, and report their values.
 fn run_eval(ctx: &Ctx<'_>, st: &Rc<State>, id: u64, funcs: &[FuncId], args: Vec<ScriptValue>) {
-    st.unattended.clone().paused(|| run_eval_now(ctx, st, id, funcs, args));
-}
-
-fn run_eval_now(ctx: &Ctx<'_>, st: &Rc<State>, id: u64, funcs: &[FuncId], args: Vec<ScriptValue>) {
     let args = args_json(&args);
     let results = as_call(st, id, || {
         funcs
@@ -1159,7 +1124,7 @@ fn abort_waits(ctx: &Ctx<'_>, st: &Rc<State>) {
     }
     let waits = std::mem::take(&mut *st.waits.borrow_mut());
     for (_, abort) in waits {
-        st.stopped.set(None);
+        st.stopped.set(false);
         if let Err(e) = st.unattended(|| abort.restore(ctx).and_then(|f| f.call::<_, ()>(()))) {
             log_failure(ctx, st, "aborting a task", e);
         }
@@ -1178,7 +1143,7 @@ fn fire_timers(ctx: &Ctx<'_>, st: &Rc<State>) {
             }
         };
         let Some(f) = due else { return };
-        st.stopped.set(None);
+        st.stopped.set(false);
         if let Err(e) = st.unattended(|| f.restore(ctx).and_then(|f| f.call::<_, ()>(()))) {
             log_failure(ctx, st, "a timer", e);
         }
@@ -1348,8 +1313,12 @@ fn file_info_json(i: &FileInfo) -> serde_json::Value {
 /// more but from code that runs later (a timer, a call).
 fn run_jobs(ctx: &Ctx<'_>, st: &Rc<State>) {
     loop {
-        st.stopped.set(None);
-        match st.unattended(|| run_job(ctx)) {
+        st.stopped.set(false);
+        // QuickJS asks the interrupt handler once in many steps, which can
+        // span thousands of short jobs (`for (;;) await null;`): an
+        // interrupt is used up by the job it stopped, not by one that ended
+        // before it was seen (the chain would never stop).
+        match st.run_unattended(|| run_job(ctx), true) {
             Ok(true) => {}
             Ok(false) => break,
             // A job's own error rejects its promise; this one ended the job
@@ -1358,6 +1327,9 @@ fn run_jobs(ctx: &Ctx<'_>, st: &Rc<State>) {
             Err(e) => log_failure(ctx, st, "a job", e),
         }
     }
+    // No job left: one that came meanwhile is used up still, as by any
+    // code nobody waits for.
+    st.unattended(|| ());
     report_rejections(ctx, st);
 }
 
@@ -1381,21 +1353,12 @@ fn run_job(ctx: &Ctx<'_>) -> rquickjs::Result<bool> {
 /// interrupt handler, or failed.
 fn log_failure(ctx: &Ctx<'_>, st: &State, what: &str, e: rquickjs::Error) {
     let error = error_of(ctx, e);
-    let line = match st.stopped.take() {
-        Some(Stop::Limit) => format!(
-            "temzdf script: {what} was stopped: it ran longer than the unattended limit ({})",
-            duration_text(st.unattended.limit)
-        ),
-        Some(Stop::Interrupt) => format!("temzdf script: {what} was stopped: interrupted"),
-        None => format!("temzdf script: {what} failed: {error}"),
+    let line = if st.stopped.take() {
+        format!("temzdf script: {what} was stopped: interrupted")
+    } else {
+        format!("temzdf script: {what} failed: {error}")
     };
     st.log(&line);
-}
-
-/// "10 s", "200 ms".
-fn duration_text(d: Duration) -> String {
-    let ms = d.as_millis();
-    if ms.is_multiple_of(1000) { format!("{} s", ms / 1000) } else { format!("{ms} ms") }
 }
 
 /// Log the rejections nobody handled, unless a configuration loads.
@@ -1427,55 +1390,21 @@ fn rejection_text(reason: &Value<'_>) -> String {
     error.or_else(|| reason.get::<rquickjs::Coerced<String>>().ok().map(|c| c.0)).unwrap_or_default()
 }
 
-/// When code nobody waits for (timers, promise jobs) must stop: see
-/// [`UNATTENDED_LIMIT`](crate::UNATTENDED_LIMIT).
-#[derive(Clone)]
-struct Unattended {
-    start: Instant,
-    limit: Duration,
-    /// Milliseconds since `start` it must stop at; 0 while none runs.
-    deadline: Arc<std::sync::atomic::AtomicU64>,
-}
-
-impl Unattended {
-    fn new(limit: Duration) -> Self {
-        Self { start: Instant::now(), limit, deadline: Arc::default() }
-    }
-
-    /// No deadline while `f` runs (a call someone waits for, or a wait for
-    /// the session's answer); after it, the time that was left.
-    fn paused<R>(&self, f: impl FnOnce() -> R) -> R {
-        let now = || self.start.elapsed().as_millis() as u64;
-        let before = self.deadline.swap(0, Ordering::SeqCst);
-        let left = before.saturating_sub(now());
-        let r = f();
-        if before != 0 {
-            self.deadline.store((now() + left).max(1), Ordering::SeqCst);
-        }
-        r
-    }
-
-    fn overdue(&self) -> bool {
-        let d = self.deadline.load(Ordering::SeqCst);
-        d != 0 && self.start.elapsed().as_millis() as u64 > d
-    }
-}
-
 impl State {
-    /// Run code nobody waits for: interrupted past the limit, and an
-    /// interrupt that reached it (the user's <C-c> while a call waited
-    /// behind it) is used up, not left for the next call.
+    /// Run code nobody waits for (a timer, a promise job, a dispatched
+    /// task's start), with no time limit: an interrupt that stopped it (the
+    /// user's <C-c> while a call waited behind it) is used up, not left for
+    /// the next call.
     fn unattended<R>(&self, f: impl FnOnce() -> R) -> R {
-        let u = &self.unattended;
-        // While a task holds the user's input, the user waits for what
-        // runs (and has <C-c>): no limit. Which task's code runs is not
-        // known, so none has one.
-        let deadline =
-            if self.waits.borrow().is_empty() { (u.start.elapsed() + u.limit).as_millis() as u64 } else { 0 };
-        u.deadline.store(deadline, Ordering::SeqCst);
+        self.run_unattended(f, false)
+    }
+
+    /// As [`State::unattended`]; with `stopped_only`, an interrupt is used
+    /// up only if it stopped `f`.
+    fn run_unattended<R>(&self, f: impl FnOnce() -> R, stopped_only: bool) -> R {
         let r = f();
-        u.deadline.store(0, Ordering::SeqCst);
         if self.tokens.borrow().is_empty()
+            && (self.stopped.get() || !stopped_only)
             && let (true, sent) = self.interrupt.take()
         {
             self.interrupts_used.set(self.interrupts_used.get().max(sent));

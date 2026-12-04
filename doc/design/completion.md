@@ -103,8 +103,7 @@ interface Decoration { start: number; length: number; style?: string }
   takes the session's next message (JavaScript's event loop: microtasks
   before the next task), so a chain of `yield`s alone would keep mapped
   functions waiting; a timer lets the host take messages in between
-  (vim-fall does the same with `delay(0)`). Each job also stays far below
-  the 10 s unattended limit.
+  (vim-fall does the same with `delay(0)`).
 - A new query also aborts the matcher's signal; the engine itself drops
   whatever a match of an older query still yields (it compares
   generations), so a matcher that ignores the signal only wastes time.
