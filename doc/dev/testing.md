@@ -773,8 +773,8 @@ vitro, ssh or QMP used directly pass. `status` shows the holder.
   does not try MSYS2's native build (its GCC, its libraries): `check` and
   CI do.
 - One test program run many times (a flaky test, 2026-12-04): cross-build
-  only it (`scripts/windows-cross.sh cargo test --no-run -p CRATE --test
-  NAME --target x86_64-pc-windows-gnu`, with
+  only it (`env -u IN_NIX_SHELL scripts/windows-cross.sh cargo test
+  --no-run -p CRATE --test NAME --target x86_64-pc-windows-gnu`, with
   `CARGO_TARGET_DIR=target/windows-cross`), `cp-in` it with a PowerShell
   script that loops over it and writes a log, run the script, and
   `cp-out` the log. `run` is poor for anything longer: it prints only
@@ -920,8 +920,9 @@ Rules for scenarios:
   headless side draws with the shipped defaults, so the terminal must
   too; with `--config` both sides load that file on top of them
   (`expect` passes it on to `--render-frame`); `scripts/e2e.sh` refuses a
-  COMMAND running temzdf with neither. Inside `sh -c 'COMMAND; exec sh'`
-  for the shell `NAME.cells` needs (the harness reads COMMAND out of it).
+  COMMAND running temzdf with neither. With `shellAfter: true` (it runs
+  as `sh -c 'COMMAND; exec sh'`, `scripts/e2e/command.ts`) for the shell
+  `NAME.cells` needs (the harness reads COMMAND out of it).
 - Forward searches go through the `forward("LINE:FILE", PDF)` helper (`temzdf
   --forward` from another process): temzdf records the search it got, the
   replay sends it at the same time, and the helper's record times the
@@ -982,10 +983,10 @@ written apart from temzdf-tty's own encoding) and which cells to judge
 drawing hides, and for cells of the default background over images, where
 the image shows through and the drawing has none). After the actions the
 harness ends temzdf (Esc until the viewer quits; it kills the sessions
-left) and, in the shell COMMAND leaves behind (`sh -c '...; exec sh'`;
-`scripts/e2e-all.sh` runs every viewer scenario so), types `r NAME` for
-each expect: a shell function that clears the screen, `cat`s `NAME.ansi`
-and waits in `read` (no prompt over the cells). Once the screen stands
+left) and, in the shell COMMAND leaves behind (`shellAfter: true`, `sh -c
+'...; exec sh'`; `scripts/e2e-all.sh` runs every viewer scenario so),
+types `r NAME` for each expect: a shell function that clears the screen,
+`cat`s `NAME.ansi` and waits in `read` (no prompt over the cells). Once the screen stands
 still (`waitStill`) it takes `NAME.ref.png` and compares the screenshot of
 the expect with it inside `NAME.cells.png` (`-fuzz 3%`, no pixel may
 differ): `PASS NAME.cells (N cells)` or `FAIL NAME.cells` in

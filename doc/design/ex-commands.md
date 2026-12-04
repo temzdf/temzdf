@@ -143,7 +143,7 @@ Undecided (2026-11-19):
 
 `command.execute(line: string, opts?: { mods?: Mods })` runs a command
 line. It is the one way in: the Vim mode's command line, `@:` and macros,
-and later the CLI, call it.
+and the CLI (through `temzdf eval`), call it.
 
 It parses the range and the name, picks the command, and then:
 
@@ -205,9 +205,6 @@ commands' `when` about the pane the line runs in, not the prompt.
 
 ## Left for later
 
-- Running JavaScript from the CLI (`temzdf action eval`, say), which then
-  reaches commands through `command.execute` without an entry point of
-  its own.
 - Completing file paths (no way to read directories from scripts yet).
 
 ## Alternatives considered

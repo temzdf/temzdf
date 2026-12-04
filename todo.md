@@ -105,8 +105,8 @@ server on one `Session`). Next and open:
   QuickJS in WebAssembly; `doc/design/scripting.md`, `doc/design/script-host.md`, `doc/config.md`): the
   host, modes and mappings, options, hooks, buffers, floating panes and tab
   pages are implemented, and every question in `doc/design/scripting.md` is
-  decided. Decided but not built: `temzdf eval` (27 there), the
-  escape-hatch menu on non-focusable panes (13) and a read-only attach
+  decided. Decided but not built: the escape-hatch menu on non-focusable
+  panes (13) and a read-only attach
   ("Clients" there). Worked out but not planned: asynchronous mapped and
   hook functions ("Future" there). Next: default mappings for
   switching buffers; status and title bars on panes and the window

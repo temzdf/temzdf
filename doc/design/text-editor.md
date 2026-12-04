@@ -261,9 +261,9 @@ types, about 100.
   follow the current branch; querying the tree and jumping in it come
   later.
 - Default grouping: one step per invocation (see "Events"), consecutive
-  typing merged. `undo.begin()`/`undo.end()` group across invocations (a
-  Vim Insert session), nestable, closed by `undo()` if left open;
-  `undo.boundary()` splits inside one.
+  typing merged. `text.undoBegin()`/`text.undoEnd()` group across
+  invocations (a Vim Insert session), nestable, closed by `undo()` if left
+  open; `text.undoBoundary()` splits inside one.
 - After undo the cursor and selection go back to where they were before the
   change (in the pane that ran it), and `undo()` returns the changed ranges
   (a Vim script moves to their start).
@@ -405,7 +405,7 @@ hook's own `dispatch`. Events are sent only while someone subscribes.
   stays until the key). Not yet: buffers without a file. `o.directory`
   and `o.undodir` (Vim's names, one path each, `~/` expanded) choose
   where swap and undo files go.
-- `write(buffer, { path?, encoding?, force? })` writes a temporary file and
+- `write({ path?, force?, buffer? })` writes a temporary file and
   renames it over the target, copying permissions, replacing a symlink's
   target, writing in place when the directory is not writable. It keeps the
   encoding, BOM, line endings and whether the file ends with a newline
