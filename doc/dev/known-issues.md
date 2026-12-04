@@ -165,6 +165,17 @@ planned work stays in `todo.md`.
   script; the tests that wait for one frame after one change (that one,
   the hidden page's last step, the first test's scroll and zoom) fail on
   Windows meanwhile.
+- **On Windows a new page's title sometimes never comes in time**
+  (2026-12-04, Edge on the GitHub Windows runner, CI run 47309535658,
+  once in two runs of the same commit). In
+  `a_pinch_in_chromium_magnifies_the_page_moves_inside_it_first_and_clicks_hit_what_is_shown`
+  the page's title ("Grid", from `Target.targetInfoChanged`) did not
+  come within 60 s of opening it, while the other three real-browser
+  tests, one of them waiting for a title the same way, passed; the job
+  run again passed. Nothing on the way from opening a page to its title
+  had changed since the last green run. No log of the messages was kept
+  (`WEBVIEW_TEST_DEBUG` prints them), so whether the browser sent nothing
+  at all, as with the screencast frame above, is not known.
 
 ## GUI client
 
