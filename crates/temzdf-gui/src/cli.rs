@@ -13,7 +13,7 @@ use temzdf_scene::FontEntry;
 pub struct Cli {
     #[command(subcommand)]
     pub command: Option<Command>,
-    /// PDF file for a new session.
+    /// File for a new session (a PDF by its extension, otherwise text).
     pub file: Option<PathBuf>,
     /// The session to show.
     #[arg(short, long, value_name = "NAME")]

@@ -32,7 +32,7 @@ use termpix::geom::{CellSize, Geometry};
 struct Cli {
     #[command(subcommand)]
     command: Option<Cmd>,
-    /// PDF file to open.
+    /// File to open (a PDF by its extension, otherwise text).
     file: Option<PathBuf>,
     /// Call the new session NAME (named after the file when NAME is the file:
     /// `temzdf -s doc.pdf`).
@@ -293,7 +293,8 @@ enum Cmd {
         #[arg(long, value_name = "PNG")]
         cells: Option<PathBuf>,
     },
-    /// Print TypeScript declarations of the scripting API (temzdf.d.ts).
+    /// Print the TypeScript declarations of the scripting API
+    /// (crates/temzdf-script/ts-types/temzdf-all.d.ts).
     #[command(hide = true)]
     PrintTypes,
     /// Run a session server (started when `temzdf`, `attach -c` or
