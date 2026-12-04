@@ -418,8 +418,8 @@ it only while needed. As `addEventListener`'s, `once` removes it after it
 ran once, and aborting `signal` removes it (an aborted one adds none):
 `on("ModeChanged", fn, { signal: ctx.signal })` in `waitResolved` hears
 the mode only while the input waits for the task (`fn` is not called
-after `<C-c>`). Hooks may only call what `when` above lists, except
-where an event says its hooks may act; `schedule(fn)` runs `fn` at the safe
+after `<C-c>`). Hooks may only call what `when` above lists (and
+`action.message()`), except where an event says its hooks may act; `schedule(fn)` runs `fn` at the safe
 point (after the current invocation and its hooks, before the next key,
 in the order scheduled), where it may change things. The events are
 `Events` in `temzdf print-types`; besides those this document describes,
@@ -509,7 +509,7 @@ panes and the Markdown graphics mode do not fire it.
 | `input` | `<BS>` `<C-h>` / `<Del>` `<C-d>` | delete the character before / after the caret; `<BS>` `<C-h>` on an empty `<C-b>:` command line cancels it, as the Vim mode's `:` does |
 | `input` | `<Left>` / `<Right>` / `<Home>` `<C-a>` / `<End>` `<C-e>` | caret: a character left / right, the start / end |
 | `input` | `<M-b>` `<C-Left>` / `<M-f>` `<C-Right>` | caret: a word left / right |
-| `input` | `<Up>` / `<Down>` | caret: a line up / down (in `<C-b>:` and the commands finder's `edit`: the history, "Prompt history"; the searches' prompts of PDF panes and the `visual` mode have none) |
+| `input` | `<Up>` / `<Down>` | caret: a line up / down (in `<C-b>:` and the commands finder's `edit`: the history, "Prompt history"; the Vim mode's `:`, `/` and `?` have it in `vim/cmdline`; the search prompts of PDF panes, the Markdown graphics mode and the `visual` mode have none) |
 | `input` | `<C-w>` / `<C-u>` / `<C-k>` | delete the word before the caret / to the start / to the end |
 | `input` | `<CR>` / `<Esc>` | accept / cancel the prompt (a search: search / cancel; the input closes) |
 | `input` | `<C-S-v>`, `<D-v>` | paste the clipboard (GUI clients) |
@@ -1668,7 +1668,7 @@ terminal with graphics attached to the same session sees everything.
 ## Environment
 
 Settings a client needs before it talks to a session are environment
-variables:
+variables, as are a few the session and its panes read or set:
 
 | Variable | |
 |---|---|
