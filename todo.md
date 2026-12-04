@@ -155,6 +155,14 @@ server on one `Session`). Next and open:
   browser drawing, PNG frames decoded, messages sent): pacing it, as
   long as no other client waits on it, is for later (2026-12-03; it keeps
   only the last image of each key since, `doc/design/gui-client.md`).
+- A page on screen shown on a new tab too (`new-tab` with the same page,
+  `<C-w>T` on a web pane) stops and starts again for a moment
+  (stopScreencast, minimise, restore, startScreencast): `open_tab` enters
+  the new tab and lays it out while it is still empty, so the page is
+  out of sight then (since pages draw only while on screen, 2026-12-04,
+  `crates/temzdf-server/src/session/webview.rs`). Its last frame stays
+  drawn meanwhile. Laying the new tab out only once its pane is in would
+  avoid it.
 - Watching files (`crates/temzdf-watchfs`, one watcher per process since
   2026-12-04), left out of that change: Windows' finer points of case
   (`ß` and `ẞ`) and 8.3 short names when names are compared; falling back
