@@ -116,6 +116,8 @@ pub(super) fn session() -> (Session, Receiver<SessionEvent>) {
     let sink: EventSink = channel_sink(tx, |e| e);
     let settings = Settings { serve_forward: false, script: None };
     let mut s = Session::new("test".into(), GEOMETRY, Hints::default(), settings, sink);
+    // As the daemon's session with a client attached (pages draw).
+    s.clients_attached(true);
     default_mappings(&mut s.modes);
     s.open(&pdf::fixture("sample.pdf")).unwrap();
     while s.is_starting() {

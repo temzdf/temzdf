@@ -70,6 +70,8 @@ pub fn run(path: &Path, mut opts: Options) -> Result<()> {
     // Listens on the document's forward-search socket (`temzdf --forward`).
     let hub = temzdf_server::accept::Hub::start()?;
     let mut session = Session::new(name, front.geometry(), front.hints(), settings, sink(&tx, AppEvent::Session));
+    // This terminal is its client, attached throughout.
+    session.clients_attached(true);
     session.set_forward_hub(hub.handle());
     session.start(PaneSpec::File(path.to_owned()), None)?;
     // TEMZDF_RECORD_INPUT=FILE: what this viewer handles, for replaying

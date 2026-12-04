@@ -253,18 +253,49 @@ impl Session {
             return;
         }
         e.sized_for = Some(id);
-        let _ = e.page.set_shown(b, true);
+        // (Laid out is not shown: every tab's panes and every float are
+        // laid out; `webview_visibility` says whether it draws.)
         let _ = e.page.resize(b, size);
     }
 
-    /// A page no pane shows any more: its frames stop.
-    pub(super) fn webview_hidden(&mut self, buf: BufferId) {
-        if self.shown(buf) {
-            return;
+    /// Pages draw only while a pane on screen shows them and a client is
+    /// attached to see them: the others' frames stop (and their windows
+    /// are minimised, `Page::set_shown`), and start again once shown.
+    /// Called whenever what is on screen may have changed. A page just
+    /// opened is told before the browser attached it (its `show_in` lays
+    /// it out): one not to be shown does not start at all.
+    pub(super) fn webview_visibility(&mut self) {
+        self.webview_shown(true);
+    }
+
+    /// Stop the pages not to be shown, start none: before the panes are
+    /// laid out, so that a page going out of sight is not resized (its
+    /// screencast restarted) first.
+    pub(super) fn webview_stop_unseen(&mut self) {
+        self.webview_shown(false);
+    }
+
+    /// [`Session::webview_visibility`], starting pages only if `start`.
+    fn webview_shown(&mut self, start: bool) {
+        let Some(b) = self.browser.as_ref() else { return };
+        let here: Vec<BufferId> = self.here_panes().into_iter().filter_map(|p| self.pane_buffer(p)).collect();
+        for (buf, e) in &mut self.webviews {
+            let shown = self.attached && here.contains(buf);
+            if start || !shown {
+                let _ = e.page.set_shown(b, shown);
+            }
         }
-        if let (Some(e), Some(b)) = (self.webviews.get_mut(&buf), self.browser.as_ref()) {
-            let _ = e.page.set_shown(b, false);
+    }
+
+    /// Whether any client is attached (the daemon says when that
+    /// changes; a frontend of its own is attached from the start): with
+    /// none, no page draws.
+    pub fn clients_attached(&mut self, any: bool) -> Outcome {
+        if self.attached != any {
+            self.attached = any;
+            self.webview_visibility();
         }
+        Outcome::None
     }
 
     /// End the browser, and forget what it was to answer.
@@ -547,6 +578,8 @@ pub(super) mod tests {
     use serde_json::{Value, json};
     use termpix_core::input::ScrollPhase;
 
+    use super::super::Spot;
+    use super::super::floats::FloatSpec;
     use super::*;
 
     /// What would be sent to a browser; ids from 1.
@@ -794,5 +827,96 @@ pub(super) mod tests {
         assert_eq!(ctrl_wheel_notches(&MouseEventKind::Scroll(ScrollDirection::Left)), None);
         assert_eq!(ctrl_wheel_notches(&by(300, 0, ScrollUnit::Pixel)), None, "sideways only");
         assert_eq!(ctrl_wheel_notches(&MouseEventKind::Move), None);
+    }
+
+    /// How many screencasts start and stop while `f` runs.
+    fn screencasts(s: &mut Session, sent: &Sent, f: impl FnOnce(&mut Session)) -> (usize, usize) {
+        let mark = sent.0.lock().unwrap().len();
+        f(s);
+        let v = sent.0.lock().unwrap();
+        let count = |m: &str| v[mark..].iter().filter(|(_, x, _)| x == m).count();
+        (count("Page.startScreencast"), count("Page.stopScreencast"))
+    }
+
+    /// The session's PDF document (its first pane's).
+    fn pdf_buf(s: &Session) -> BufferId {
+        *s.docs.keys().next().unwrap()
+    }
+
+    const STARTS: (usize, usize) = (1, 0);
+    const STOPS: (usize, usize) = (0, 1);
+    const NOTHING: (usize, usize) = (0, 0);
+
+    #[test]
+    #[cfg_attr(miri, ignore = "Miri cannot spawn processes (fixtures, programs)")]
+    #[cfg_attr(not(unix), ignore = "the fixtures need TeX (none on Windows yet)")]
+    fn a_page_on_another_tab_stops_drawing_until_its_tab_is_current_again() {
+        let (mut s, _rx, sent, _) = shown_page();
+        let doc = pdf_buf(&s);
+        assert_eq!(
+            screencasts(&mut s, &sent, |s| {
+                s.add_pane(doc, Spot::NewTab).unwrap();
+            }),
+            STOPS
+        );
+        // Laid out again (every tab's panes are), it stays stopped.
+        assert_eq!(screencasts(&mut s, &sent, |s| s.relayout()), NOTHING);
+        assert_eq!(screencasts(&mut s, &sent, |s| s.enter_tab(0)), STARTS);
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "Miri cannot spawn processes (fixtures, programs)")]
+    #[cfg_attr(not(unix), ignore = "the fixtures need TeX (none on Windows yet)")]
+    fn a_page_shown_on_two_tabs_draws_on_either() {
+        let (mut s, _rx, sent, _) = shown_page();
+        let page = s.pane_buffer(s.focus()).unwrap();
+        s.add_pane(page, Spot::NewTab).unwrap();
+        assert_eq!(s.cur_ws().tab, 1);
+        let (_, stops) = screencasts(&mut s, &sent, |s| {
+            s.enter_tab(0);
+            s.enter_tab(1);
+        });
+        assert_eq!(stops, 0, "stopped on the way");
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "Miri cannot spawn processes (fixtures, programs)")]
+    #[cfg_attr(not(unix), ignore = "the fixtures need TeX (none on Windows yet)")]
+    fn a_page_in_hidden_floats_stops_drawing_until_they_show_again() {
+        let (mut s, _rx, sent, _) = shown_page();
+        let tiled = s.focus();
+        let page = s.pane_buffer(tiled).unwrap();
+        s.add_pane(page, Spot::Float(FloatSpec::default())).unwrap();
+        s.show_in(tiled, pdf_buf(&s)).unwrap();
+        assert_eq!(screencasts(&mut s, &sent, |s| s.toggle_floats().unwrap()), STOPS);
+        assert_eq!(screencasts(&mut s, &sent, |s| s.toggle_floats().unwrap()), STARTS);
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "Miri cannot spawn processes (fixtures, programs)")]
+    #[cfg_attr(not(unix), ignore = "the fixtures need TeX (none on Windows yet)")]
+    fn pages_stop_drawing_while_no_client_is_attached() {
+        let (mut s, _rx, sent, _) = shown_page();
+        assert_eq!(
+            screencasts(&mut s, &sent, |s| {
+                s.clients_attached(false);
+            }),
+            STOPS
+        );
+        // Laid out again (a resize), nobody sees it still.
+        assert_eq!(screencasts(&mut s, &sent, |s| s.relayout()), NOTHING);
+        assert_eq!(
+            screencasts(&mut s, &sent, |s| {
+                s.clients_attached(true);
+            }),
+            STARTS
+        );
+        assert_eq!(
+            screencasts(&mut s, &sent, |s| {
+                s.clients_attached(true);
+            }),
+            NOTHING,
+            "attached already"
+        );
     }
 }

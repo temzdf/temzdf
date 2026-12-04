@@ -77,6 +77,8 @@ pub(super) fn host_session(
     let sink: EventSink = channel_sink(tx, |e| e);
     let settings = Settings { serve_forward: false, script: Some(ScriptSettings { config, clean: false }) };
     let mut s = Session::new("host".into(), GEOMETRY, Hints::default(), settings, sink);
+    // As the daemon's session with a client attached (pages draw).
+    s.clients_attached(true);
     s.shell = Some(super::tests::test_shell());
     s.start(spec, None).map_err(|e| format!("{e:#}"))?;
     settle(&mut s, &rx, true, None);

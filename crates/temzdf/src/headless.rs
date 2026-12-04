@@ -321,6 +321,8 @@ pub fn render_frame(pdf_path: &Path, out: &Path, opts: &FrameOptions) -> Result<
     let settings = crate::config::settings(false, script);
     // A Layered terminal over inline transfers, like the mock terminal.
     let mut session = Session::new(name, opts.geometry, Hints::default(), settings, sink);
+    // The frames rendered are its client's.
+    session.clients_attached(true);
     session.start(temzdf_server::action::PaneSpec::File(pdf_path.to_owned()), None)?;
     // Simulated clock, so animations started by keys settle deterministically.
     let mut now = Instant::now();

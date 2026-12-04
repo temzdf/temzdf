@@ -131,6 +131,8 @@ fn serve(
     let mut latest: Option<ClientId> = None;
     // What the programs were told last about the clients' focus.
     let mut told_focus: Option<bool> = None;
+    // Whether the session was told last that a client is attached.
+    let mut told_attached = false;
     let mut last_frame: Option<(u64, Arc<Frame>, bool)> = None;
     // How GUI clients look, as last sent.
     let mut looks = session.appearance();
@@ -484,6 +486,10 @@ fn serve(
         if let Some(gained) = focus_change(&clients, &mut told_focus) {
             outcome = outcome.merge(session.client_focus(gained));
         }
+        // Pages draw only while someone can see them.
+        if let Some(any) = attached_change(&clients, &mut told_attached) {
+            outcome = outcome.merge(session.clients_attached(any));
+        }
         match outcome {
             Outcome::Quit => {
                 // What it asked for happened (the session ends with it).
@@ -754,6 +760,16 @@ fn focus_change(clients: &HashMap<ClientId, Client>, told: &mut Option<bool>) ->
     (*told != Some(now)).then(|| {
         *told = Some(now);
         now
+    })
+}
+
+/// Whether any client is attached, when that changed since `told`: the
+/// first attached, the last detached or gone.
+fn attached_change(clients: &HashMap<ClientId, Client>, told: &mut bool) -> Option<bool> {
+    let any = clients.values().any(|c| c.attached);
+    (any != *told).then(|| {
+        *told = any;
+        any
     })
 }
 
@@ -1438,6 +1454,38 @@ mod tests {
         clients.get_mut(&3).unwrap().attached = false;
         assert_eq!(focus_change(&clients, &mut told), Some(false), "nobody has it");
         assert_eq!(focus_change(&clients, &mut told), None, "told already");
+    }
+
+    #[test]
+    fn the_session_hears_when_the_first_client_attaches_and_the_last_goes() {
+        let client = |attached| Client {
+            tx: mpsc::channel().0,
+            attached,
+            pending: HashMap::new(),
+            awaiting: None,
+            shared_memory: Default::default(),
+            shown: 0,
+            geometry: None,
+            hints: None,
+            focused: None,
+            inside: None,
+        };
+        let mut told = false;
+        let mut clients = HashMap::from([(1, client(false))]);
+        assert_eq!(attached_change(&clients, &mut told), None, "connected, not attached yet");
+        clients.get_mut(&1).unwrap().attached = true;
+        assert_eq!(attached_change(&clients, &mut told), Some(true), "the first attached");
+        clients.insert(2, client(true));
+        assert_eq!(attached_change(&clients, &mut told), None, "another");
+        clients.get_mut(&1).unwrap().attached = false;
+        assert_eq!(attached_change(&clients, &mut told), None, "one detached, one stays");
+        clients.remove(&2);
+        assert_eq!(attached_change(&clients, &mut told), Some(false), "the last went");
+        assert_eq!(attached_change(&clients, &mut told), None, "told already");
+        clients.get_mut(&1).unwrap().attached = true;
+        assert_eq!(attached_change(&clients, &mut told), Some(true), "attached again");
+        clients.get_mut(&1).unwrap().attached = false;
+        assert_eq!(attached_change(&clients, &mut told), Some(false), "the last detached");
     }
 
     #[test]

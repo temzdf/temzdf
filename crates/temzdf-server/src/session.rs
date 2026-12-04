@@ -354,6 +354,8 @@ pub struct Session {
     /// `Target.createTarget`'s id, the target closed once the reply comes
     /// (dropped with the browser).
     webviews_closing: HashSet<u64>,
+    /// A client is attached (`clients_attached`): pages draw only then.
+    attached: bool,
     /// Where swap files go (o.swapfile; tests set their own).
     swap_dir: Option<PathBuf>,
     /// The scripts' storage (`storage.*`).
@@ -467,6 +469,7 @@ impl Session {
             webviews: HashMap::new(),
             browser: None,
             webviews_closing: HashSet::new(),
+            attached: false,
             // (Unit tests set theirs: none in the user's state directory.)
             swap_dir: if cfg!(test) { None } else { swap::swap_dir() },
             // (Unit tests set theirs too.)
@@ -991,7 +994,7 @@ impl Session {
                 }
                 self.md_collect(doc);
             }
-            Kind::Webview { buf } => self.webview_hidden(buf),
+            Kind::Webview { .. } => self.webview_visibility(),
         }
     }
 
@@ -1225,6 +1228,7 @@ impl Session {
 
     /// Give every pane its rectangle (after the layout or the screen changed).
     fn relayout(&mut self) {
+        self.webview_stop_unseen();
         let area = self.area();
         // Every workspace's tiled panes (they share the panes' buffers).
         let rects: Vec<(PaneId, Rect)> =
@@ -1237,6 +1241,9 @@ impl Session {
         if self.dragging.is_none() && self.float_drag.is_none() {
             self.fit_terms();
         }
+        // What is on screen may have changed (another tab, floats shown
+        // or hidden, panes opened or closed): pages start or stop.
+        self.webview_visibility();
     }
 
     /// Give pane `id` its rectangle (in cells).

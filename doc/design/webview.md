@@ -107,7 +107,10 @@ is in `todo.md` ("Deferred").
   `http://` and `https://` **(user)**; anything else, or no URL, is an
   error.
 - A page is a buffer of the kind `webview` **(user)**: replaced or closed,
-  its pane's page stays hidden (`:b` shows it again) with its screencast
+  its pane's page stays hidden (`:b` shows it again). A page draws only
+  while a pane on screen shows it (the current tab's panes and its shown
+  floats) and a client is attached **(user)**: on another tab, in hidden
+  floats, hidden or with every client detached, it has its screencast
   stopped and its window minimised (`Browser.setWindowBounds`, the window
   from `Browser.getWindowForTarget`; restored before the screencast
   starts again): the page sees itself hidden (`document.visibilityState`)
