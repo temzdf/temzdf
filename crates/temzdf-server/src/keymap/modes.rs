@@ -570,7 +570,7 @@ impl History {
         }
     }
 
-    /// `exit-current-mode`: back to the previous mode (the operating mode
+    /// `exit-mode`: back to the previous mode (the operating mode
     /// when the history is empty).
     pub fn pop(&mut self) {
         self.stack.pop_back();
