@@ -1,8 +1,8 @@
 //! What every temzdf client shares (the terminal client in `crates/temzdf`,
 //! the GUI in `crates/temzdf-gui`): finding sessions and starting their
 //! servers, the connection to a session, where logs go, and carrying out
-//! effects the session asks for in the client's environment (links, inverse
-//! search). No terminal and no window code.
+//! effects the session asks for in the client's environment (links). No
+//! terminal and no window code.
 
 mod connection;
 
@@ -331,9 +331,9 @@ pub fn resolve(name: Option<&str>) -> Result<String> {
 }
 
 /// Keep this process's standard handles from the programs it starts (a
-/// server, a link's handler, inverse search) on Windows, where a program
-/// starts with every inheritable handle of its parent, whatever its own
-/// standard handles are: a session server started by a client would hold
+/// server, a link's handler) on Windows, where a program starts with
+/// every inheritable handle of its parent, whatever its own standard
+/// handles are: a session server started by a client would hold
 /// the client's output open as long as it runs (a pipe a script or an
 /// editor waits on for its end, a file redirected to). The programs that
 /// are meant to get them still do (`Stdio::inherit` duplicates them for

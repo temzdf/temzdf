@@ -23,7 +23,7 @@ use termpix::geom::{CellSize, Geometry};
 ///
 /// `temzdf [FILE]` starts a new session showing FILE (a shell without FILE),
 /// named alfa, bravo, ... unless `-s NAME` names it, and attaches to it. A
-/// session survives detaching (`C-s d`) and can be attached again from
+/// session survives detaching (`<C-b>d`) and can be attached again from
 /// anywhere (`temzdf attach NAME`). `temzdf standalone pdf FILE` shows FILE in
 /// this terminal without a session. The session commands follow zellij's
 /// names.
