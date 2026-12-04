@@ -322,10 +322,9 @@ server on one `Session`). Next and open:
     old one (as fzf does): measured, one query over 100k items takes
     seconds with npm `fzf` in the script host ("Speed" there).
   - Path completion and a files finder on `temzdf/fs` and `temzdf/path`
-    (built 2026-11-23). Still open: a working directory for scripts
-    (`cwd()`, `temzdf/path`'s `resolve`, left out until where one is
-    comes from is settled: "Absolute paths only" below); an
-    `AbortSignal` for long reads; writing files.
+    (built 2026-11-23). Still open: an `AbortSignal` for long reads;
+    writing files. (The scripts' working directory is `temzdf/pwd`,
+    2026-11-28.)
   - Floats with `focusable: false` (popups, the list) are also left out
     of `toggleFloats` and of its count. If a float ever should not take
     the focus yet still hide and show with the user's floats (a small
@@ -540,9 +539,9 @@ server on one `Session`). Next and open:
   are resolved by whoever knows what they are relative to. The command
   line already sends absolute paths. To settle first:
   - the scripts resolve what users type (the Vim mode's `:e foo.txt`,
-    `~/`), so they need a base to resolve against: the buffer's
-    directory, a terminal pane's working directory (OSC 7), where the
-    session started, or a session-wide one set by `:cd`;
+    `~/`): the ex commands' file names and `:preview` go through
+    `temzdf/pwd`'s `resolve` since 2026-11-28; the rest is in "Working
+    directories" above;
   - `temzdf action ...` sends words as typed: the client would have to
     know which arguments are paths (from
     `crates/temzdf-script/ts-types/temzdf-actions.d.ts`) to make them
@@ -590,8 +589,8 @@ server on one `Session`). Next and open:
   with it. Without one, `nix build` builds crane's `.#deps` and the guest
   every run, and the dev shells build libghostty-vt. Cachix would keep the
   store outside GitHub's cache (an account and a signing key needed).
-- Watch the maintenance of JSR's `@std/path` (the planned `temzdf/path`,
-  2026-11-23): Deno the company announced the end of its maintenance of
+- Watch the maintenance of JSR's `@std/path` (`temzdf/path` follows it,
+  built 2026-11-23): Deno the company announced the end of its maintenance of
   Deno next year; a community may carry on, but what becomes of `@std/path`
   is unknown. Path handling is mature, so this may never matter.
 - Terminal panes: wait for a program's output to pause before a frame.
@@ -655,7 +654,8 @@ server on one `Session`). Next and open:
   `crates/temzdf-texteditor` (text, positions, edits, marks, the undo
   tree, motions, layout and drawing, files), the `edit` pane with
   `text.*`, `openFile`/`newBuffer`/`write`, `fallback` (with functions),
-  `basemode`, mode-less editing in `defaults.ts` and the mouse (click,
+  `basemode`, mode-less editing (`temzdf/edit/notepad`; the defaults
+  enable the Vim mode) and the mouse (click,
   drag, wheel). Also built: the events and hooks of sections 9 and 10
   (invocations, `TextChanged`, `KeyTyped`, `schedule`, hooks that only
   read, cancelling "before" hooks and unsaved changes,
