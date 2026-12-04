@@ -31,6 +31,16 @@ server on one `Session`). Next and open:
   and ends the script host (a trap, not a JavaScript error): QuickJS has
   no stack limit set below it. Found with `temzdf/command`'s depth limit
   (200 nested commands trap, 150 fit; 2026-11-19).
+- [ ] Restarting the script host from the command line (for example
+  `temzdf restart-host [-s NAME]`), which the server accepts even while
+  the host is busy (the configuration loading, a mapped function
+  running): scripts have no time limit (2026-12-04), and
+  `temzdf action reload-config` waits while the session is busy.
+- [ ] A worker thread (script host) per plugin, and a way to stop every
+  task of one worker: stopping a job with `<C-c>` can catch a
+  long-running plugin (an LSP client) that shares the thread with the
+  runaway. Whether it can be done is not checked (one wasmtime guest per
+  plugin is a candidate).
 - [ ] What pane status lines say, from the configuration (a string or a
   function, as Vim's `statusline`; `doc/design/floating-panes.md`); today a PDF
   pane's says what its old status bar said and a terminal's is blank. To
