@@ -98,10 +98,14 @@ dependencies are cached apart from the server.
   the guest has no environment of its own); the host evaluates the shipped defaults, then the
   configuration. The configuration's top level should only
   register things; a top-level `await` that does not settle at once is an
-  error ("use dispatch"). The session waits up to 5 s for the host to finish,
-  then opens its first pane and fires `SessionReady`. A configuration that
-  fails (syntax, exception, timeout) is reported in the log and in a message,
-  and the session runs without scripts.
+  error ("use dispatch"). The session waits for the host to finish, with
+  no time limit (input is held; after 8 s the busy notice says that
+  `<C-c>` interrupts, which ends the load), then opens its first pane and
+  fires `SessionReady`. A configuration that fails (syntax, exception,
+  interrupt) is reported in the log and in a message, and the session runs
+  with what was registered before the failure (the shipped defaults at
+  least). (The wait had 5 s, after which the host was stopped, until the
+  user dropped the limit on 2026-12-04.)
 - **Mapped and hook functions are synchronous.** One that returns a Promise
   is an error. Their commands are synchronous requests: the host waits for
   the answer. Meanwhile the session holds user input (keys, mouse, paste,

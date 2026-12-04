@@ -298,6 +298,42 @@ fn with_the_host_down_pdf_keys_do_nothing_but_the_escape_keys_work() {
     assert_eq!(press(&mut s, "<C-b>q"), Outcome::Quit);
 }
 
+/// Loading the configuration has no time limit (it had 5 s until
+/// 2026-12-04); `<C-c>` ends it, and the first pane opens.
+#[test]
+#[cfg_attr(miri, ignore = "the script host (WebAssembly)")]
+fn the_configuration_loads_without_a_time_limit_until_ctrl_c() {
+    let dir = TempDir::new("endless-load");
+    let config = dir.0.join("config.ts");
+    std::fs::write(&config, "for (;;) {}\n").unwrap();
+    let file = dir.0.join("case.txt");
+    std::fs::write(&file, "text\n").unwrap();
+    let (tx, rx) = mpsc::channel();
+    let sink: EventSink = channel_sink(tx, |e| e);
+    let settings =
+        Settings { serve_forward: false, script: Some(ScriptSettings { config: Some(config), clean: false }) };
+    let mut s = Session::new("host".into(), GEOMETRY, Hints::default(), settings, sink);
+    s.clients_attached(true);
+    s.start(PaneSpec::File(file), None).unwrap();
+    // A minute on (as the clock goes; the host runs meanwhile): still
+    // loading, the first pane still waiting.
+    std::thread::sleep(Duration::from_millis(200));
+    let _ = s.poll(Instant::now() + Duration::from_secs(60));
+    assert!(s.script.running() && s.script.loading && s.config_error().is_none());
+    assert!(s.script.first.is_some(), "the first pane waits for the configuration");
+    s.key(&KeyEvent::new(KeyCode::Char('c'), Modifiers::CTRL), Instant::now());
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while s.script.loading {
+        assert!(Instant::now() < deadline, "<C-c> did not end the load");
+        if let Ok(ev) = rx.recv_timeout(Duration::from_millis(20)) {
+            s.handle(ev, Instant::now());
+        }
+    }
+    assert!(s.script.first.is_none(), "the first pane opened");
+    assert!(s.config_error().is_some_and(|e| e.contains("interrupted")), "{:?}", s.config_error());
+    assert!(s.script.running(), "the host stays");
+}
+
 /// `q` closes a PDF pane and a Markdown viewer's graphics mode alike (in a
 /// split beside a terminal), with no error shown.
 #[test]

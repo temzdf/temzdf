@@ -300,8 +300,9 @@ test("dd deletes a line and u brings it back", async (assert, t) => {
   helpers then throw instead of typing.
 - `test.hooks(event)` (`t.action.test.hooks`) counts the hooks on an
   event, to see that a module took its own away.
-- The file's top level only registers tests (no top-level `await`; it
-  must load within 5 s). They start once the session is ready.
+- The file's top level only registers tests (no top-level `await`; a
+  load that never ends leaves the file quiet until `--timeout`). They
+  start once the session is ready.
 
 **Independence.** The tests of a file share its session. Before each
 test the session is brought back to a known state: settled,

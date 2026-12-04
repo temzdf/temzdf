@@ -39,8 +39,6 @@ pub struct ScriptSettings {
     pub clean: bool,
 }
 
-/// How long startup (and a reload) waits for the configuration.
-const LOAD_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long frames wait for a running script (counted from `busy_since`):
 /// after this, what it has done so far shows.
 const FRAME_HOLD: Duration = Duration::from_secs(1);
@@ -113,8 +111,9 @@ pub struct Bridge {
     host: Option<ScriptHost>,
     /// Which host is current (one is started per load).
     pub(super) generation: u32,
-    /// Loading the configuration, until this time.
-    loading: Option<Instant>,
+    /// Loading the configuration (startup's first pane waits for it). No
+    /// time limit: `<C-c>` ends it.
+    pub(super) loading: bool,
     /// The first pane, created once the configuration has loaded.
     pub(super) first: Option<(PaneSpec, Option<PathBuf>)>,
     frames: Vec<Frame>,
@@ -209,7 +208,7 @@ impl Bridge {
     }
 
     pub(super) fn busy(&self) -> bool {
-        self.loading.is_some() || !self.frames.is_empty() || self.atomic.is_some()
+        self.loading || !self.frames.is_empty() || self.atomic.is_some()
     }
 
     fn send(&mut self, msg: &ToHost) -> bool {
@@ -253,7 +252,7 @@ impl Bridge {
 
     fn token_valid(&self, token: Token) -> bool {
         match token {
-            Token::Load => self.loading.is_some(),
+            Token::Load => self.loading,
             Token::Call(id) => self
                 .frames
                 .iter()
@@ -337,7 +336,7 @@ impl Session {
         self.script.load_error = None;
         self.script.exit_reason = None;
         self.clear_host_notice();
-        self.script.loading = Some(Instant::now() + LOAD_TIMEOUT);
+        self.script.loading = true;
         self.script.busy_since = Some(Instant::now());
         let env =
             self.script.env.get_or_insert_with(|| host_env(&StdDirs::of_env(), std::env::current_dir().ok())).clone();
@@ -395,7 +394,7 @@ impl Session {
             self.script.evaluated.push((id, CodeResult { printed: Vec::new(), result }));
         }
         self.script.host = None;
-        self.script.loading = None;
+        self.script.loading = false;
         self.script.tasks.clear();
         self.script.atomic = None;
         self.script.forget_waits();
@@ -420,8 +419,8 @@ impl Session {
         self.notify(super::notices::Kind::Host, &text);
     }
 
-    /// Why the configuration failed to load (an error, an exception, the
-    /// load timeout), if it did.
+    /// Why the configuration failed to load (an error, an exception, an
+    /// interrupt), if it did.
     pub fn config_error(&self) -> Option<&str> {
         self.script.load_error.as_deref()
     }
@@ -480,7 +479,7 @@ impl Session {
             // As Vim's CTRL-C: typeahead is dropped too.
             self.matcher.cancel();
             self.script.held.clear();
-            if !self.script.send(&ToHost::Interrupt) && self.script.loading.is_some() {
+            if !self.script.send(&ToHost::Interrupt) && self.script.loading {
                 self.finish_loading(Err(ScriptError::new("interrupted")));
             }
             // A task's atomic section is let go at once: an interrupted one
@@ -1032,7 +1031,7 @@ impl Session {
         }
         eprintln!("temzdf: the script host ended: {why}");
         self.script.exit_reason = Some(why.to_owned());
-        let loading = self.script.loading.is_some();
+        let loading = self.script.loading;
         let mut out = self.drop_host();
         self.host_down("the script host exited");
         if loading {
@@ -1042,7 +1041,7 @@ impl Session {
     }
 
     fn finish_loading(&mut self, result: Result<(), ScriptError>) -> Outcome {
-        if self.script.loading.take().is_none() {
+        if !std::mem::take(&mut self.script.loading) {
             return Outcome::None;
         }
         if let Err(e) = result {
@@ -1094,20 +1093,9 @@ impl Session {
         }
     }
 
-    /// Timers: the load timeout and the busy notice. Returns whether to redraw.
+    /// Timers: the busy notice (loading the configuration has no time
+    /// limit). Returns whether to redraw.
     pub(super) fn script_tick(&mut self, now: Instant) -> Outcome {
-        if self.script.loading.is_some_and(|d| now >= d) {
-            self.script.host = None;
-            self.script.forget_waits();
-            self.script.startup_error =
-                Some(format!("the configuration did not finish loading within {} s", LOAD_TIMEOUT.as_secs()));
-            eprintln!("temzdf: {}", self.script.startup_error.as_deref().unwrap_or_default());
-            self.script.load_error.clone_from(&self.script.startup_error);
-            self.script.loading = Some(now);
-            let out = self.finish_loading(Ok(()));
-            self.host_down("the configuration did not finish loading");
-            return out;
-        }
         if self.script.busy()
             && !self.script.notice_shown
             && self.script.busy_since.is_some_and(|t| now >= t + BUSY_NOTICE)
@@ -1129,7 +1117,7 @@ impl Session {
             .then(|| self.script.busy_since.map(|t| t + BUSY_NOTICE))
             .flatten();
         let wait = (!self.script.wait_notice_shown).then(|| self.script.wait_since.map(|t| t + BUSY_NOTICE)).flatten();
-        [self.script.loading, notice, wait].into_iter().flatten().min()
+        [notice, wait].into_iter().flatten().min()
     }
 
     /// A request from the host: do it, run the hooks it caused, answer.

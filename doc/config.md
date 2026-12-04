@@ -41,10 +41,11 @@ vim.disable();
 notepad.enable(); // text panes without modes
 ```
 
-A broken configuration (a syntax error, an exception, a top-level `await`,
-taking longer than 5 s) is reported in a floating message and the log, and
-temzdf runs with what was registered before the problem (at least the
-defaults).
+A broken configuration (a syntax error, an exception, a top-level `await`)
+is reported in a floating message and the log, and temzdf runs with what
+was registered before the problem (at least the defaults). Loading has no
+time limit: one that never ends holds the session (after 8 s a notice says
+so) until `<C-c>` ends it, as such a problem.
 
 ```ts
 import { action, defineMode, keymap, o, on } from "temzdf";
@@ -83,8 +84,8 @@ as TypeScript's do: `./util` finds `util.ts` or `util.js`, `./util.js` finds
 `util.ts`, a directory its `index.ts` or `index.js`. `console.log` goes to the
 log, as do promise rejections nothing handled (by the time the promise jobs
 waiting to run have run: a handler added later in the same turn counts).
-Scripts have no time limit, timers, promise jobs and dispatched tasks
-included: make what you start halt, since a script that never does keeps
+Scripts have no time limit, loading the configuration, timers, promise
+jobs and dispatched tasks included: make what you start halt, since a script that never does keeps
 the script host to itself (mappings and hooks wait). To stop one, press a
 mapped key (the session then waits for the host and says so) and `<C-c>`,
 which stops what runs at that moment; or restart the host with `temzdf
@@ -575,8 +576,8 @@ moves the cursor, a drag selects characters (double click a word, triple
 click a row) without copying, the wheel scrolls with the cursor kept in
 view. `switchMode("visual")` refuses panes that are not terminals.
 
-When the script host is down (it exited, or the configuration never finished
-loading), mappings are off and a fixed keymap works: `<C-b>d` detaches,
+When the script host is down (it exited: a trap, the memory cap), mappings
+are off and a fixed keymap works: `<C-b>d` detaches,
 `<C-b>q` ends the session, `<C-b>r` restarts the host. Other keys go to a
 terminal pane as typed and do nothing in other panes (a PDF pane's keys too:
 they are all mappings); the mouse works as usual. A floating message says so.
