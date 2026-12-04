@@ -1,8 +1,9 @@
 // `temzdf/path`: JSR's `@std/path` as the session's OS writes paths (the
 // guest is one build for every OS: the host names the style, in
 // `globalThis.__temzdfPathStyle`, before any module loads), but `resolve`:
-// scripts have no working directory (where one would be is not settled
-// yet; `relative` and others reaching it throw a TypeError).
+// scripts have no process working directory (`temzdf/pwd`'s `resolve`
+// takes the one in effect; `relative` and others reaching one throw a
+// TypeError).
 // `temzdf/path/posix` and `temzdf/path/windows` are either style anywhere.
 // Export by export, each typed as the POSIX one (the two take and give the
 // same), so that the declarations name no module object.

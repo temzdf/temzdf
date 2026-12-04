@@ -1,6 +1,7 @@
 // `temzdf/path/windows`: JSR's `@std/path/windows` (Windows paths on any OS),
-// but `resolve`: scripts have no working directory (where one would be is
-// not settled yet; `relative` and others reaching it throw a TypeError).
+// but `resolve`: scripts have no process working directory
+// (`temzdf/pwd`'s `resolve` takes the one in effect; `relative` and others
+// reaching one throw a TypeError).
 export {
   basename,
   common,
