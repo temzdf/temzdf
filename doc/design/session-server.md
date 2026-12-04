@@ -294,7 +294,7 @@ git log), and why:
 
 - **Which client leads.** The latest client to attach or use the session
   (keys, clicks, scrolling, paste) sets its size and frontend hints and runs
-  the effects (copy, opening links, inverse search). The pointer merely
+  the effects (copy, opening links). The pointer merely
   passing over a window does not count, since terminals report it even when
   unfocused (it is ignored from other clients), nor does resizing a window,
   which window managers do in the background. Programs are told they have
@@ -397,10 +397,9 @@ git log), and why:
   2026-11-24). `temzdf` also runs servers (`temzdf server`, which
   temzdf-gui starts), the client commands (`ls`, `kill-session`,
   `action`, `eval`, ...) and `render-session` (the mock terminal).
-  Inverse search runs
-  `cmd /S /C "COMMAND"`, and links open with `rundll32
-  url.dll,FileProtocolHandler` (`explorer` exits with 1 when it worked;
-  `cmd /C start` would take `&` in a link as its own).
+  Links open with `rundll32 url.dll,FileProtocolHandler` (`explorer`
+  exits with 1 when it worked; `cmd /C start` would take `&` in a link
+  as its own).
 - **Nesting.** A client says which session's pane it runs in (`Hello`), and
   a session lists those of its clients (`SessionInfo::shown_in`); `attach`
   from a pane refuses that session and every session showing it, directly

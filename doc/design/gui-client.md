@@ -62,8 +62,8 @@ configuration script, as `temzdf --clean`. Closing the window detaches, and so d
   compositor or virtual pointer here can make one, so they are tested
   from the event on), focus, IME (preedit drawn at the cursor, the candidate window
   placed there with `request_ime_update`, commits as `Text`), the clipboard
-  through arboard (primary selection on Linux), links and inverse search
-  through `temzdf-client`. `<C-S-v>` and `<D-v>` paste in terminal panes.
+  through arboard (primary selection on Linux), links through
+  `temzdf-client`. `<C-S-v>` and `<D-v>` paste in terminal panes.
   Keys held as the window gains the focus (winit reports them as synthetic
   presses on X11 and Windows) were pressed for another window: they, their
   repeats and their release are dropped (`Input::keyboard`;
@@ -144,7 +144,7 @@ What the TTY client does and what the GUI does instead:
 | Layers | kitty placements or composited strips | textured quads: z order, clipped to their rectangle, scaled |
 | Text grids | escape sequences and characters (only what changed) | glyphs from a font atlas, cell backgrounds, decorations |
 | Cursor, title, pointer | escape sequences | drawn cursor (shape), window title, cursor icon |
-| Effects | OSC 52 copy, `xdg-open`/`open`, `sh -c` | the native clipboard, the same commands |
+| Effects | OSC 52 copy, `xdg-open`/`open` | the native clipboard, the same commands |
 | Input | parsed escape sequences into `KeyEvent`/`MouseEvent` | window events translated into the same types |
 | Pacing | `FrameAck` after the terminal took the bytes | `FrameAck` after presenting |
 
@@ -292,7 +292,7 @@ inferred.
 - Fonts (gap 5) are session options (`o.guifont`, `o.guifontwide`, lists
   of `{ font, size? }`), read by GUI clients.
 - Pasting (gap 6) is a mapping to a `paste` command; the client answers the
-  `paste` effect with `ClientMsg::Paste` (the primary selection too).
+  `paste` effect with `ClientMsg::Clipboard` (the primary selection too).
 - winit 0.31 beta, pinned exactly, updated as betas come.
 - A separate crate and binary, `temzdf-gui`, spawning sessions with
   `temzdf` (next to itself, else on `PATH`).

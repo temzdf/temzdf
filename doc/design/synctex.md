@@ -130,6 +130,7 @@ any compile hook can do the same with `temzdf --forward LINE:FILE doc.pdf`.
   (`termpix::tty::StdioRedirect`).
 - Tests: `synctex::tests` (forward and inverse on the fixture) and
   `tests/e2e/synctex.ts` (a second process sends a forward search to a
-  running viewer; Ctrl+click runs the editor command) and
+  running viewer; Ctrl+click reaches the configuration's `SynctexInverse`
+  hook, `tests/e2e/configs/synctex.ts`) and
   `tests/e2e/synctex-reload.ts` (a forward search sent right after the
   PDF and SyncTeX data were replaced lands in the new version).
