@@ -1,5 +1,5 @@
 # cargo-nextest's settings for this workspace (`cargo xtask check` runs the
-# tests on it when it is installed; "Rust tests" in doc/dev/testing.md).
+# tests on it when it is installed; "The gate" in doc/dev/testing.md).
 # The tests mostly wait (for a screen, a child, a reply), so the gate runs
 # more of them at once than there are CPUs (`--test-threads`, set by
 # xtask unless NEXTEST_TEST_THREADS is, as CI sets it).
