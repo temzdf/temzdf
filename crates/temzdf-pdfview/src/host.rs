@@ -347,9 +347,12 @@ impl DocumentHost {
         changed
     }
 
-    /// When [`DocumentHost::poll`] has something to do next.
+    /// When [`DocumentHost::poll`] has something to do next. None while a
+    /// reload is in flight: a change seen meanwhile waits for it to end
+    /// (its `Reloaded` or `ReloadFailed` wakes the event loop, which polls
+    /// then), and its past deadline would spin the event loop until then.
     pub fn next_deadline(&self) -> Option<Instant> {
-        self.reload.due
+        self.reload.due.filter(|_| !self.reload.in_flight)
     }
 
     /// Hand this frame's work (from every pane showing the file, most urgent
@@ -710,6 +713,57 @@ mod tests {
         std::fs::copy(pdf::fixture("sample.pdf"), &path).unwrap();
         wait(|e| matches!(e, DocEvent::FileChanged), "change seen by the new watcher");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "Miri cannot spawn processes (fixtures, programs)")]
+    #[cfg_attr(not(unix), ignore = "the fixtures need TeX (none on Windows yet)")]
+    fn a_change_during_a_reload_waits_for_it_without_a_past_deadline() {
+        use std::sync::mpsc;
+        use termpix_core::geom::{CellSize, Geometry};
+        let path = pdf::fixture("sample.pdf");
+        let doc = pdf::open(&path).unwrap();
+        let info = pdf::doc_info(&doc).unwrap();
+        let geometry = Geometry { cols: 90, rows: 30, cell: CellSize { width: 10, height: 20 } };
+        let mut pane = PdfPane::new("sample.pdf".into(), info.clone(), geometry);
+        let (tx, rx) = mpsc::channel();
+        let sink = temzdf_scene::sink::channel_sink(tx, |e| e);
+        let mut host =
+            Opening::start(&path, sink).unwrap().finish(info, pane.viewer.doc.clone(), HostOptions::default());
+        let mut images = Images::new();
+        let reloaded = || {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            loop {
+                let left = deadline.saturating_duration_since(Instant::now());
+                match rx.recv_timeout(left).expect("no reload") {
+                    ev @ DocEvent::Reloaded(_) => return ev,
+                    DocEvent::ReloadFailed(e) => panic!("reload failed: {e}"),
+                    _ => {}
+                }
+            }
+        };
+        let now = Instant::now();
+        host.reload_now(&mut [&mut pane], now);
+        host.poll(&mut [&mut pane], now);
+        assert!(host.reload.in_flight);
+        // The file changes while it is read: nothing to do before the
+        // reload ends, even once the debounce is over.
+        let debounce = host.options.debounce;
+        host.handle(DocEvent::FileChanged, &mut [&mut pane], &mut images, now);
+        let later = now + debounce + Duration::from_secs(1);
+        assert_eq!(host.next_deadline(), None, "a deadline while the reload is in flight");
+        assert!(!host.poll(&mut [&mut pane], later));
+        // Once it ends, the next reload starts at the next poll.
+        let ev = reloaded();
+        host.handle(ev, &mut [&mut pane], &mut images, later);
+        assert!(pane.reloading, "another reload is due");
+        assert_eq!(host.next_deadline(), Some(now + debounce));
+        host.poll(&mut [&mut pane], later);
+        assert!(host.reload.in_flight, "the next reload started");
+        let ev = reloaded();
+        host.handle(ev, &mut [&mut pane], &mut images, later);
+        assert!(!pane.reloading);
+        assert_eq!(host.next_deadline(), None);
     }
 
     #[test]
