@@ -169,8 +169,8 @@ Recording actions rather than keys makes these possible:
 
 ## Open
 
-- Whether macros (`q`) record keys (users edit them as register text)
-  or the same actions as `.`.
+- Macros (`q`) record keys, as register text (built:
+  `doc/design/vim-mode.md`), not the same actions as `.`.
 - Visual-mode repeats: the region as a relative extent (lines, columns on
   the last line) taken from the cursor, as Vim does; to confirm when the
   visual mode of the editor is designed.

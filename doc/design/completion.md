@@ -348,7 +348,7 @@ settled, for the user to review.
   `split`, `vsplit`, `delete`), `lines` of the current text buffer
   (`jump`) and `commands` (from `command.list({ live: true, pane })`;
   `execute`, `edit`). No help topics (temzdf has no help yet) and no files
-  (`fs.readDir` is deferred). Previewers are in the definition's type and
+  finder yet (`temzdf/fs`'s `readDir` is there; `todo.md`). Previewers are in the definition's type and
   ignored until a previewer's UI is designed.
 
 ## Speed

@@ -420,9 +420,13 @@ with the plan.
   normal`; `normal` maps `%`/`"` (split right/down), `h j k l` and arrows
   (focus), `o` (next pane), `x` (close), `d` (detach), `<C-b>` (send C-b to
   the terminal, then exit the mode), `<Esc>` (exit the mode).
-- API: `defineMode(name, { inherit, unmapped, count })` (built-in modes'
-  properties can be changed too), `map(mode | modes, lhs, rhs, { nowait,
-  desc })`, `unmap(mode, lhs)`; `rhs` is a function (2026-11-19; until
+- API (as decided then; now `keymap.add(mode | modes, lhs, rhs, {
+  nowait, desc, when, namespace, priority })`, `keymap.remove(mode, lhs,
+  { namespace })` and `defineMode(name, { fallback, count, transient,
+  keepalive, timeout })`: `doc/design/keymaps.md`): `defineMode(name, {
+  inherit, unmapped, count })` (built-in modes' properties can be changed
+  too), `map(mode | modes, lhs, rhs, { nowait, desc })`, `unmap(mode,
+  lhs)`; `rhs` is a function (2026-11-19; until
   then also an action description or an array of them); `feedkeys(keys, { remap = true })`, `currentMode()`;
   options through a Neovim-like `o` (`o.timeoutlen = 500`); a mapping
   starting with `<C-c>` throws.
@@ -629,16 +633,16 @@ was (2026-10-26). They keep the numbers of the first list (1-7 became
    `:unmap` or zellij's `unbind`).
 
 9. *Decided (2026-10-26)*: **a mode history.** `switch-mode` pushes a mode;
-   `exit-current-mode` pops back to the previous one. The history is never
+   `exit-mode` (`action.exitMode()`) pops back to the previous one. The history is never
    cleared; it holds at most a configurable number of entries, dropping the
    oldest. A focus change rebuilds it from the new pane's default mode. The
-   temzdf operating mode is always below it: `exit-current-mode` with an
+   temzdf operating mode is always below it: `exit-mode` with an
    empty history returns there (and does nothing when already there). No
    "run in another mode" action is needed: mappings run actions, which work
    in any mode (sending keys to a terminal writes to its pty), so a
    tmux-like prefix is a multi-key mapping in the pass-through mode
    (`<C-s>x`) or a user mode entered with `switch-mode` whose mappings end
-   with `exit-current-mode`. Not for now: a mode property "run one mapping,
+   with `exit-mode`. Not for now: a mode property "run one mapping,
    then exit the mode" (as a tmux key table, so that inherited mappings
    return too). A **`ModeChanged`** event (old and new mode) is to be added,
    so scripts can show the current mode.

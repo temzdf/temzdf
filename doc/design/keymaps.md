@@ -3,7 +3,7 @@
 The key mapping system as agreed with the user on 2026-10-28, and why;
 decision 8 was deferred (see there and `todo.md`). How to use it is in
 `doc/config.md` ("Modes and keys"); the code is in
-`crates/temzdf-server/src/keymap/` (modes, the matcher), `session.rs`
+`crates/temzdf-server/src/keymap/` (modes, the matcher), `session/input.rs`
 (`drive`, `layers`) and `session/script.rs` (conditions through the script
 host). This document supersedes decision 8
 (`inherit`) of `doc/design/scripting.md`; the rest of that document's decisions on
@@ -39,7 +39,8 @@ configurations are written with the same system.
 - **Built-in modes stay**: `normal` (operating: keys act on temzdf, unmapped
   keys are dropped, counts), `terminal` (pass-through: unmapped keys go to
   the pane, no counts), `pdf` (PDF panes: unmapped keys dropped, counts),
-  `markdown` (Markdown viewers: unmapped keys dropped, counts), `edit`
+  `markdown` (Markdown viewers: unmapped keys dropped, counts), `webview`
+  (web pages: unmapped keys dropped, counts), `edit`
   (text panes: pass-through, no counts; the shipped Vim editor makes
   `vim/normal` their base mode instead, `o.basemode`) and `input`
   (prompts, `openPrompt`: text panes whose buffer's base mode it is;

@@ -346,8 +346,7 @@ git log), and why:
   attached yet ended under load. Consequence: a server whose whole
   directory went (a test's temporary directory) makes it again and lives
   on until it is killed.
-- **Windows (2026-11-23, transport only, the server not yet run
-  there).** Sessions and forward search use Unix domain sockets there
+- **Windows (2026-11-23 on).** Sessions and forward search use Unix domain sockets there
   too: `temzdf-protocol`'s `Stream` and `Listener` (`transport.rs`) wrap
   std's on Unix and `uds_windows`'s (AF_UNIX, Windows 10 1803 and later)
   on Windows, so the server and the clients name no platform's socket.
@@ -364,8 +363,11 @@ git log), and why:
   user, 2026-11-23). A socket or lock file is told from one replaced at
   the same path by its volume serial number and file index
   (`winapi-util`, the file opened as a reparse point; not yet run on
-  Windows). Logs get no mode. `file:` links do not open, and path
-  comparisons are not case-insensitive yet. Terminal panes run their
+  Windows). Logs get no mode. `file:` links to documents and pictures
+  open; other local files are shown selected in Explorer, and files on
+  another computer (UNC, a network drive) are refused. Path comparisons
+  ignore case where the file system does (`o.fileIgnoreCase`, default
+  `"auto"`; `temzdf_paths::fs_ignores_case`). Terminal panes run their
   programs in Windows' in-box ConPTY through portable-pty, as on Unix
   through its pty (decided with the user, 2026-11-23; no `conpty.dll`
   shipped, so images from programs in panes are lost:

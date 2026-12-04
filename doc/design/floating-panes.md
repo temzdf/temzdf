@@ -41,7 +41,7 @@ Second round (the user, 2026-10-26), all as proposed:
 7. `toggleFloats` with no float opens a floating shell (zellij's Alt f).
 8. Splitting or `new-pane` while a float has the focus opens a new float,
    2 cells right and down of the focused one (zellij).
-9. `resizePane` (`H` `J` `K` `L`) on a float moves its right or bottom edge;
+9. `resizePane` (`+` `-` `<` `>`; `H` `J` `K` `L` when this was decided) on a float moves its right or bottom edge;
    no keys to move a float for now (the mouse does).
 10. `toggleFloating` on the last tiled pane is refused with a message.
 11. A `modal` flag sits in the model, unused, for modal floats later.

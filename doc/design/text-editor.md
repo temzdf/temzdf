@@ -21,8 +21,9 @@ below); how it is built is in "Implementation" at the end.
   Vim. The default mode-less editing (typing inserts, arrows and Home/End
   move, Shift with arrows selects, `<C-s>` saves, `<C-z>`/`<C-y>` undo and
   redo, `<C-b>` the prefix as in other panes) is the shipped
-  `crates/temzdf-script/runtime/defaults.ts`, in the same position as a Vim
-  plugin.
+  `temzdf/edit/notepad` (`crates/temzdf-script/runtime/edit/notepad.ts`),
+  in the same position as a Vim plugin; the defaults enable the Vim mode
+  instead.
 - Policies (the default undo grouping, where the cursor goes after undo)
   are framework defaults scripts can change.
 
@@ -362,8 +363,10 @@ hook's own `dispatch`. Events are sent only while someone subscribes.
 
 ## 12. A pane's base mode
 
-- Today `pane_mode()` in `crates/temzdf-server/src/session.rs` fixes it to
-  the pane kind's name. It is built in because focus changes rebuild the
+- Before `basemode`, `pane_mode()` fixed it to the pane kind's name; it
+  is now in `crates/temzdf-server/src/session/input.rs` and picks the
+  buffer's `basemode`, else `o.basemode` for the kind, else the kind's own
+  mode. It is built in because focus changes rebuild the
   mode history synchronously in the server; a hook calling `switchMode`
   would need the host, run in the middle of a mapping
   (`[moveFocus(), exitMode()]` pops what the hook pushed) and have to fire
@@ -389,7 +392,9 @@ hook's own `dispatch`. Events are sent only while someone subscribes.
   written only to a path given), `unlisted` (a script's own: not listed);
   unknown names are errors, more come as needed. `openFile(path, { encoding?, basemode? })`:
   errors when unreadable; returns the existing buffer for the same file.
-  Choosing PDF or text by extension is `defaults.ts`'s policy.
+  Choosing PDF or text by extension is the server's when a path is
+  opened (`is_pdf` in `crates/temzdf-server/src/session/pdf.rs`);
+  `temzdf/preview`'s `previewKind` chooses the viewer for `:preview`.
 - Swap files (2026-11-08; on by default **(user)**, as Neovim;
   `session/swap.rs`): the mechanism is the server's, the asking the
   scripts'. Named as Neovim's in `$XDG_STATE_HOME/temzdf/swap/`, JSON

@@ -23,9 +23,10 @@ attaches. `temzdf standalone pdf --forward ... doc.pdf` starts the standalone
 viewer in the current terminal instead.
 
 `FILE` is matched against the input names SyncTeX recorded: the same file
-on disk (through symlinks and `..`, ignoring case on macOS), then the same
-absolute path, then a name ending with the given path's components, then the
-same file name (`choose_input` in `crates/temzdf-pdfcore/src/synctex.rs`).
+on disk (through symlinks, hard links and `..`), then by name, ignoring
+case where the file system does (`o.fileIgnoreCase`): the same absolute
+path, then a name ending with the given path's components, then the same
+file name (`choose_input` in `crates/temzdf-pdfcore/src/synctex.rs`).
 
 A request that arrives while a reload is pending or running (the PDF just
 changed) waits until the new version is open and its SyncTeX data is re-read,

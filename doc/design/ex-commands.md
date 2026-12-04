@@ -205,7 +205,8 @@ commands' `when` about the pane the line runs in, not the prompt.
 
 ## Left for later
 
-- Completing file paths (no way to read directories from scripts yet).
+- Completing file paths (`temzdf/fs`'s `readDir` is there; a `complete`
+  for paths is not built).
 
 ## Alternatives considered
 
