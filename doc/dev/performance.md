@@ -29,7 +29,8 @@ Tiles per second by pool size, 2026-10-25:
 - Image-heavy pages scale almost linearly (decoding and scaling images dominate).
 - Either way a whole screen (about 12 tiles at HiDPI) takes a few milliseconds,
   far below what reaching the terminal costs. The pool stays at
-  `min(available_parallelism, 4)` (`DocumentHost` in
+  `min(available_parallelism, 4)` (`tiles::default_threads` in
+  `crates/temzdf-scene/src/tiles.rs`, used by `Opening::start` in
   `crates/temzdf-pdfview/src/host.rs`) as a compromise.
 - Tiles are rendered into RGBA pixmaps (on opaque white, premultiplied equals
   straight alpha) and copied out. Converting RGB to RGBA pixel by pixel was

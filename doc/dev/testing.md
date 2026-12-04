@@ -45,7 +45,7 @@ scripts/e2e.sh tests/e2e/scroll_demo.ts
 
 Scenarios in `tests/e2e/` drive the app (wheel, drag, click, keys) and save
 screenshots to `target/e2e/`; read the PNGs or measure pixels to verify. For
-key-driven checks prefer `expect NAME KEYS`, which compares the terminal with
+key-driven checks prefer `expect(NAME, KEYS)`, which compares the terminal with
 a headless render and fails the run on a mismatch (`tests/e2e/expect.ts`,
 "Judged e2e scenarios" below). `scripts/e2e/helpers.ts` documents the
 helpers, `scripts/e2e/main.ts` the options. `temzdf standalone pdf FILE --render-frame out.png` renders one
@@ -185,14 +185,14 @@ The `Session` tests in `crates/temzdf-server` come in three kinds, by what
 they exercise:
 
 - **Commands**: what a command does is tested by calling it, with
-  `run_command` (the helper `cmd` in `session.rs`'s tests), in a session
+  `run_command` (the helper `cmd` in `session/tests.rs`), in a session
   without a script host. Pressing the shipped keys there would test
   mappings that are not the shipped ones.
 - **The matcher and the modes** (sequences, counts, transient modes,
   fallbacks, the recursion guard, `feedkeys`, text from input methods
   matched as keys, the visual mode stacked under the normal mode): tests'
   mappings of commands, the data form of a mapping (`Target::Actions`,
-  `default_mappings` in `session.rs`), which the session runs at once. It
+  `default_mappings` in `session/tests.rs`), which the session runs at once. It
   exists under `#[cfg(test)]` only: scripts map functions, so the release
   build has no such mappings.
 - **The shipped keys** (`crates/temzdf-script/runtime/`: the prefix, the
@@ -951,7 +951,7 @@ Rules for scenarios:
   input is not judged there: multiplexers report cells).
 
 In a session (COMMAND is `temzdf --clean -s NAME ...` rather than the
-standalone viewer, often inside `sh -c`), `expect NAME` takes no keys:
+standalone viewer, often inside `sh -c`), `expect(NAME)` takes no keys:
 `temzdf render-session` (hidden) attaches to the session as a terminal
 client of the same geometry and hints (from `temzdf.log`), waits for its
 frame to settle, and writes what a terminal should show: the images through
