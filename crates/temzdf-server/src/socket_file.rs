@@ -73,6 +73,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg_attr(miri, ignore = "Miri has no Unix sockets")]
     fn socket_files_have_the_sticky_bit() {
         use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("temzdf-sticky-{}", std::process::id()));
