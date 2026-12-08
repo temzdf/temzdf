@@ -7,7 +7,10 @@
 //!   queued bytes, input is dropped).
 //! - A reader thread sends output, and waits while more than
 //!   [`OUTPUT_LIMIT`] bytes it sent are not consumed yet (backpressure: a
-//!   flood cannot pile up in memory or ahead of the clients' input).
+//!   flood cannot pile up in memory or ahead of the clients' input). On
+//!   Unix it sleeps until output comes or the terminal goes (a pipe of its
+//!   own wakes it up: jobs left in the background may keep the pty open
+//!   and quiet, so no end-of-file says so).
 //! - A waiter thread reaps the program and reports its exit (not the pty's
 //!   end-of-file: jobs left in the background may keep the pty open, and
 //!   ConPTY keeps its output open until it is closed).
@@ -32,7 +35,7 @@ use std::fs::File;
 use std::io;
 use std::io::{Read, Write};
 #[cfg(unix)]
-use std::os::fd::{AsFd, BorrowedFd};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
@@ -46,7 +49,8 @@ const INPUT_LIMIT: usize = 16 << 20;
 /// Output sent to the session and not consumed yet at most; the reader
 /// waits beyond.
 const OUTPUT_LIMIT: usize = 4 << 20;
-/// How often blocked threads look whether the terminal is gone.
+/// How often the writer held up by a full pty, and the reader held up by
+/// the session, look whether the terminal is gone.
 const POLL: Duration = Duration::from_millis(200);
 /// After the program exits, how long its last output may take to arrive.
 const LAST_OUTPUT: Duration = Duration::from_millis(300);
@@ -58,6 +62,10 @@ pub(crate) struct Pty {
     backlog: Arc<Backlog>,
     /// The terminal is gone: threads stop.
     stop: Arc<AtomicBool>,
+    /// Wakes the reader up when the terminal goes (`None` only when it
+    /// could not be made: then the threads do not start).
+    #[cfg(unix)]
+    wake: Option<Arc<WakePipe>>,
     /// The program was reaped: its PID may be someone else's now, so no
     /// hang-up goes to it (Unix), and nothing is ended (Windows).
     #[cfg_attr(not(unix), allow(dead_code))]
@@ -153,6 +161,8 @@ impl Pty {
         child: Box<dyn Child + Send + Sync>,
         sink: Sink,
     ) -> io::Result<Self> {
+        #[cfg(unix)]
+        let wake = WakePipe::new().map(Arc::new);
         let pty = Self {
             pid: child.process_id().map(|p| p as i32),
             #[cfg(windows)]
@@ -164,10 +174,16 @@ impl Pty {
             backlog: Arc::new(Backlog::default()),
             stop: Arc::new(AtomicBool::new(false)),
             reaped: Arc::new(AtomicBool::new(false)),
+            #[cfg(unix)]
+            wake: wake.as_ref().ok().cloned(),
         };
         // The program until the waiter has it.
         let mut child = Some(child);
-        match pty.start_threads(&mut child, sink) {
+        #[cfg(unix)]
+        let started = wake.and_then(|_| pty.start_threads(&mut child, sink));
+        #[cfg(windows)]
+        let started = pty.start_threads(&mut child, sink);
+        match started {
             Ok(()) => Ok(pty),
             Err(e) => {
                 // The threads stop, the program is hung up.
@@ -188,6 +204,8 @@ impl Pty {
         #[cfg(windows)]
         let writer = Arc::new(Mutex::new(writer));
         let reader_done = Arc::new((Mutex::new(false), Condvar::new()));
+        #[cfg(unix)]
+        let wake = self.wake.clone().expect("made before the threads");
         {
             let (input, stop) = (self.input.clone(), self.stop.clone());
             #[cfg(windows)]
@@ -203,7 +221,7 @@ impl Pty {
             let wrote = self.wrote.clone();
             std::thread::Builder::new().name("temzdf-pty-read".into()).spawn(move || {
                 #[cfg(unix)]
-                read_loop(reader, &sink, &backlog, &stop);
+                read_loop(reader, &wake, &sink, &backlog, &stop);
                 #[cfg(windows)]
                 read_loop(reader, &sink, &backlog, &stop, &writer, &wrote);
                 *done.0.lock().unwrap_or_else(|p| p.into_inner()) = true;
@@ -280,6 +298,10 @@ impl Drop for Pty {
         // (the user's choice, 2026-12-04), and the waiter reaps it once it
         // ends.
         self.stop.store(true, Ordering::SeqCst);
+        #[cfg(unix)]
+        if let Some(wake) = &self.wake {
+            wake.wake();
+        }
         self.input.close();
         self.backlog.wake();
         #[cfg(unix)]
@@ -489,19 +511,69 @@ impl Backlog {
     }
 }
 
+/// Wakes a thread waiting on a descriptor up: a pipe, both ends
+/// close-on-exec (no program in a pane gets them; portable-pty also closes
+/// every other descriptor in its children) and non-blocking (waking up
+/// never waits, nor does emptying it). The ends stay together, so a write
+/// never finds the reading end closed (no `EPIPE`, no `SIGPIPE`).
 #[cfg(unix)]
-fn read_loop(mut pty: File, sink: &Sink, backlog: &Backlog, stop: &AtomicBool) {
+struct WakePipe {
+    read: OwnedFd,
+    write: OwnedFd,
+}
+
+#[cfg(unix)]
+impl WakePipe {
+    fn new() -> io::Result<Self> {
+        // std's pipes are close-on-exec everywhere (on macOS set right after
+        // `pipe`, which has no flags there).
+        let (read, write) = std::io::pipe()?;
+        let (read, write) = (OwnedFd::from(read), OwnedFd::from(write));
+        rustix::io::ioctl_fionbio(&read, true)?;
+        rustix::io::ioctl_fionbio(&write, true)?;
+        Ok(Self { read, write })
+    }
+
+    fn wake(&self) {
+        // Full (`EAGAIN`): already woken up.
+        let _ = rustix::io::write(&self.write, &[1]);
+    }
+
+    fn empty(&self) {
+        let mut buf = [0u8; 64];
+        while matches!(rustix::io::read(&self.read, &mut buf), Ok(n) if n > 0) {}
+    }
+}
+
+#[cfg(all(test, unix))]
+thread_local! {
+    /// Times [`read_loop`]'s wait came back on this thread.
+    static READER_WAKEUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Read the program's output until the pty ends or the terminal goes
+/// (`stop`, with `wake` written to).
+#[cfg(unix)]
+fn read_loop(mut pty: File, wake: &WakePipe, sink: &Sink, backlog: &Backlog, stop: &AtomicBool) {
+    use rustix::event::{PollFd, PollFlags};
     let mut buf = vec![0u8; 64 << 10];
     while !stop.load(Ordering::SeqCst) {
-        // Wait in slices, to notice the terminal going away even while jobs
-        // keep the pty open and quiet.
-        let mut fds = [rustix::event::PollFd::new(&pty, rustix::event::PollFlags::IN)];
-        let timeout = rustix::event::Timespec { tv_sec: 0, tv_nsec: POLL.as_nanos() as _ };
-        match rustix::event::poll(&mut fds, Some(&timeout)) {
-            Ok(0) => continue,
+        // No timeout: jobs may keep the pty open and quiet, and the
+        // terminal going away wakes this up.
+        let mut fds = [PollFd::new(&pty, PollFlags::IN), PollFd::new(&wake.read, PollFlags::IN)];
+        match rustix::event::poll(&mut fds, None) {
             Ok(_) => {}
             Err(rustix::io::Errno::INTR) => continue,
             Err(_) => return,
+        }
+        #[cfg(test)]
+        READER_WAKEUPS.with(|n| n.set(n.get() + 1));
+        if !fds[1].revents().is_empty() {
+            wake.empty();
+            continue;
+        }
+        if fds[0].revents().is_empty() {
+            continue;
         }
         match pty.read(&mut buf) {
             // End of file, or EIO once no process has the pty open.
@@ -728,6 +800,81 @@ mod tests {
         stop.store(true, Ordering::SeqCst);
         q.close();
         assert!(done.recv_timeout(Duration::from_secs(1)).is_ok(), "the writer ended, its descriptor closed");
+    }
+
+    /// A quiet pty held open (by a job left in the background, say) does
+    /// not wake the reader up; the terminal going does, at once. A pipe
+    /// stands in for the pty.
+    #[test]
+    #[cfg(unix)]
+    #[cfg_attr(miri, ignore = "Miri cannot poll file descriptors")]
+    fn the_reader_sleeps_until_output_comes_or_the_terminal_goes() {
+        let (pty, _held_open) = std::io::pipe().unwrap();
+        let wake = Arc::new(WakePipe::new().unwrap());
+        let stop = Arc::new(AtomicBool::new(false));
+        let (done_tx, done) = std::sync::mpsc::channel();
+        let (w, s) = (wake.clone(), stop.clone());
+        std::thread::spawn(move || {
+            let sink: Sink = Arc::new(|_| true);
+            read_loop(File::from(OwnedFd::from(pty)), &w, &sink, &Backlog::default(), &s);
+            let _ = done_tx.send(READER_WAKEUPS.with(|n| n.get()));
+        });
+        std::thread::sleep(Duration::from_millis(500));
+        let t = std::time::Instant::now();
+        stop.store(true, Ordering::SeqCst);
+        wake.wake();
+        let wakeups = done.recv_timeout(Duration::from_secs(1)).expect("the reader ended");
+        assert!(t.elapsed() < Duration::from_millis(50), "{:?}", t.elapsed());
+        assert_eq!(wakeups, 1, "woke up only when the terminal went");
+    }
+
+    /// Dropping a terminal whose program ignores the hang-up (as a job
+    /// left in the background may: the pty stays open) ends the reader at
+    /// once.
+    #[test]
+    #[cfg(unix)]
+    #[cfg_attr(miri, ignore = "Miri cannot spawn processes")]
+    fn the_reader_ends_with_the_terminal_while_the_pty_stays_open() {
+        use portable_pty::{CommandBuilder, native_pty_system};
+        /// Kills the program when the test ends, passed or not: it
+        /// outlives the terminal.
+        struct Killed(Option<u32>);
+        impl Drop for Killed {
+            fn drop(&mut self) {
+                if let Some(pid) = self.0.and_then(|p| rustix::process::Pid::from_raw(p as i32)) {
+                    let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
+                }
+            }
+        }
+        let pair = native_pty_system().openpty(PtySize::default()).unwrap();
+        let mut cmd = CommandBuilder::new("sh");
+        cmd.args(["-c", "trap '' HUP; exec sleep 30"]);
+        let child = pair.slave.spawn_command(cmd).unwrap();
+        drop(pair.slave);
+        let program = Killed(child.process_id());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let sink: Sink = temzdf_scene::sink::channel_sink(tx, |e| e);
+        let alive = Arc::downgrade(&sink);
+        let pty = Pty::start(pair.master, child, sink).unwrap();
+        // The reader waits for output, the waiter for the program.
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!rx.try_iter().any(|e| matches!(e, TermEvent::Exited)), "the program is still there");
+        assert_eq!(alive.strong_count(), 2, "the reader and the waiter");
+        let t = std::time::Instant::now();
+        drop(pty);
+        // The waiter keeps the sink until the program ends.
+        while alive.strong_count() > 1 && t.elapsed() < Duration::from_millis(500) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(alive.strong_count() <= 1, "the reader did not end");
+        assert!(t.elapsed() < Duration::from_millis(50), "{:?}", t.elapsed());
+        assert_eq!(alive.strong_count(), 1, "the program ignoring the hang-up goes on");
+        // Ended here, and reaped by the waiter.
+        drop(program);
+        while alive.strong_count() > 0 && t.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(alive.strong_count(), 0, "reaped");
     }
 
     #[test]

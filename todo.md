@@ -798,6 +798,14 @@ server on one `Session`). Next and open:
   input comes or a pipe wakes it up. Waiting on the console's input
   handle together with an event set by `stop_input` (and resizes taken
   from the console's input records) would let it sleep too.
+- Idle wakeups of a minimised GUI window on X11 (not confirmed yet): a
+  redraw there seems to time out after wgpu waited a second (FIFO), and
+  `on_skip` (`crates/temzdf-gui/src/app.rs`) retries `RETRY_AFTER`
+  (100 ms) later, so a minimised window would try to draw about every
+  1.1 s for as long as it stays so. Check first (count the redraws of a
+  minimised window, e.g. under `scripts/e2e.sh -t gui`); if so, skip
+  redraws and their retries while the window is hidden (minimised or
+  occluded), and draw once it shows again.
 - Markdown viewer (`doc/design/markdown-viewer.md`): built (2026-11-09:
   text and graphics modes, links, images, search, zoom, the outline; in the
   graphics mode pinch zoom and, since 2026-11-18, text selection and copy).
