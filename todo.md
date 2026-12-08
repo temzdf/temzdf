@@ -179,6 +179,33 @@ server on one `Session`). Next and open:
   `crates/temzdf-server/src/session/webview.rs`). Its last frame stays
   drawn meanwhile. Laying the new tab out only once its pane is in would
   avoid it.
+- A PDF no pane shows (a hidden buffer) is still read again each time its
+  file is written, holding about two copies of the PDF in memory and its
+  document's threads (about seven) meanwhile (`FileChanged` in
+  `crates/temzdf-pdfview/src/host.rs`, `poll`). Possible optimisation,
+  put off by the user (2026-12-09): while no pane shows it, only mark it
+  changed and read it again when it is shown (perhaps also close it and
+  stop its threads, measuring memory first). What scripts could then miss
+  must be settled first: `DocumentReloaded` now means both "the file was
+  written" and "what is shown was replaced", and plugins can rely on the
+  first even for a hidden document:
+  - knowing a build finished (a notice, the time of the last update in a
+    status line, a build's success);
+  - showing the PDF again once rebuilt, after its pane was closed (a pane,
+    a float, another tab): it would never fire;
+  - reading the document (an outline in another pane, page or word
+    counts, a list of TODOs or undefined references in the text, link
+    checks): reads of a hidden document would answer from the old version,
+    silently;
+  - doing something per version (pages changed since the last one,
+    thumbnails, copying it elsewhere): versions while hidden are missed
+    (debounced writes are merged even while shown, though);
+  - running something after each build (a post-processing command).
+  A way out: an event for "the file changed" sent even while hidden (the
+  watcher goes on, so it is cheap), `DocumentReloaded` only when read
+  again, reads of a stale hidden document reading it again first or
+  saying it is stale; and the buffer id in these events (it now gives only
+  the path).
 - Watching files (`crates/temzdf-watchfs`, one watcher per process since
   2026-12-04), left out of that change: Windows' finer points of case
   (`ß` and `ẞ`) and 8.3 short names when names are compared; falling back
