@@ -275,6 +275,49 @@ fn a_shell_session_runs_commands_and_ends_when_the_shell_exits() {
     assert_eq!(t.wait_exit(), 0);
 }
 
+/// The terminal is as before temzdf started: the alternate screen left,
+/// mouse reports and the other input modes off, the cursor shown.
+fn assert_terminal_put_back(t: &Term) {
+    // Alternate screen, any-motion and SGR (pixel) mouse, bracketed paste,
+    // focus events.
+    for mode in [1049, 1003, 1006, 1016, 2004, 1004] {
+        assert!(!t.dec_mode(mode), "mode {mode} still on");
+    }
+    assert!(t.dec_mode(25), "the cursor is hidden");
+}
+
+#[test]
+fn sigint_and_sigquit_detach_and_put_the_terminal_back() {
+    // Sent from outside (in raw mode Ctrl+C sends none): they end the
+    // client as SIGTERM does, which detaches and puts the terminal back.
+    for sig in ["INT", "QUIT"] {
+        let env = Env::new(&format!("sig{sig}"));
+        let mut t = Term::spawn(&[bin(), "-s", "s"], &env.options());
+        t.wait_for("the prompt", prompt);
+        assert!(t.dec_mode(1049) && t.dec_mode(1003), "the alternate screen and mouse reports are on");
+        t.signal(sig);
+        let status = t.wait_exit_status();
+        assert!(status.signal().is_none() && status.success(), "SIG{sig}: {status:?}");
+        assert_terminal_put_back(&t);
+        assert!(t.screen().contains("[detached"), "SIG{sig}: detached");
+    }
+}
+
+#[test]
+fn sigterm_while_the_terminal_is_probed_puts_it_back() {
+    let env = Env::new("sigprobe");
+    let mut t = Term::spawn(&[bin(), "-s", "p"], &env.options());
+    // The probe's queries end with DA1. Not interpreted, they get no
+    // replies: the client waits for them (up to a second).
+    t.wait_raw("the terminal probe", b"\x1b[c");
+    t.signal("TERM");
+    let status = t.wait_exit_status();
+    assert_terminal_put_back(&t);
+    // Ended by the signal, as without a handler (not the graceful way out
+    // once the client takes input, which would mean the probe was over).
+    assert!(status.signal().is_some_and(|s| s.contains("Terminated")), "{status:?}");
+}
+
 #[test]
 fn ctrl_keys_reach_programs_in_both_keyboard_modes() {
     let env = Env::new("keys");

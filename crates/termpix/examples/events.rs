@@ -24,7 +24,7 @@ fn main() -> std::io::Result<()> {
     for ev in rx {
         writeln!(log, "{ev:?}")?;
         log.flush()?;
-        // SIGTERM/SIGHUP (e.g. the terminal window was closed).
+        // SIGTERM/SIGHUP/SIGINT/SIGQUIT (e.g. the terminal window was closed).
         if matches!(ev, TermEvent::Terminate) {
             break;
         }

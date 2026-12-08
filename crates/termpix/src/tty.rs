@@ -331,8 +331,10 @@ pub enum TermEvent {
     /// SIGWINCH (on Windows: the console's window size changed): re-read
     /// the window size.
     WindowChanged,
-    /// SIGTERM / SIGHUP, or the input thread ended (the terminal went, or
-    /// a bug): the application should exit.
+    /// SIGTERM, SIGHUP, SIGINT or SIGQUIT, or the input thread ended (the
+    /// terminal went, or a bug): the application should exit. (On Unix,
+    /// before [`spawn_input`], those signals put the terminal back and end
+    /// the program as they do by default.)
     Terminate,
 }
 

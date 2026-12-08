@@ -35,6 +35,7 @@ use libghostty_vt::terminal::{
     SecondaryDeviceAttributes, SizeReportSize, TertiaryDeviceAttributes,
 };
 use libghostty_vt::{RenderState, Terminal, TerminalOptions, key};
+pub use portable_pty::ExitStatus;
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use termpix_core::geom::Rect;
 use termpix_core::raster::{RgbaImage, RgbaRef, blit};
@@ -502,6 +503,9 @@ pub struct Term {
     eof: bool,
     /// Everything received (for the failure dump).
     received: Vec<u8>,
+    /// Received but not interpreted yet ([`Term::wait_raw`]): queries in it
+    /// are not answered until it is.
+    held: Vec<u8>,
     size: Rc<RefCell<(u16, u16, u32, u32)>>,
     tmux: Option<Tmux>,
     /// Text the program copied (OSC 52), oldest first.
@@ -670,6 +674,7 @@ impl Term {
             output,
             eof: false,
             received: Vec::new(),
+            held: Vec::new(),
             size,
             tmux,
             copied,
@@ -680,6 +685,11 @@ impl Term {
     /// Interpret output that arrived within `wait`. Returns whether any did.
     pub fn pump(&mut self, wait: Duration) -> bool {
         let mut got = false;
+        if !self.held.is_empty() {
+            let held = std::mem::take(&mut self.held);
+            self.terminal.vt_write(&held);
+            got = true;
+        }
         let deadline = Instant::now() + wait;
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
@@ -714,7 +724,7 @@ impl Term {
     pub fn frames_until(&mut self, what: &str, done: impl Fn(&Screen) -> bool) -> Vec<Screen> {
         const END: &[u8] = b"\x1b[?2026l";
         let mut out = Vec::new();
-        let mut pending: Vec<u8> = Vec::new();
+        let mut pending: Vec<u8> = std::mem::take(&mut self.held);
         let deadline = Instant::now() + TIMEOUT;
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
@@ -748,6 +758,53 @@ impl Term {
             let screen = self.snapshot();
             self.fail(&format!("waiting for a frame with {what}: {why} ({} frames)", out.len()), &screen);
         }
+    }
+
+    /// Wait until the program's output contains `needle`, without
+    /// interpreting it: the terminal answers none of its queries until the
+    /// next [`Term::pump`] (or anything that pumps), so a program probing the
+    /// terminal stays there meanwhile. Panics (with a dump) after
+    /// [`TIMEOUT`].
+    pub fn wait_raw(&mut self, what: &str, needle: &[u8]) {
+        let deadline = Instant::now() + TIMEOUT;
+        while !self.held.windows(needle.len()).any(|w| w == needle) {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let why = match self.output.recv_timeout(left) {
+                Ok(bytes) => {
+                    self.received.extend_from_slice(&bytes);
+                    self.held.extend_from_slice(&bytes);
+                    continue;
+                }
+                Err(RecvTimeoutError::Timeout) => "timed out",
+                Err(RecvTimeoutError::Disconnected) => {
+                    self.eof = true;
+                    "the program exited"
+                }
+            };
+            let screen = self.screen();
+            self.fail(&format!("waiting for {what} in the output: {why}"), &screen);
+        }
+    }
+
+    /// The program's process ID.
+    pub fn pid(&self) -> u32 {
+        self.child.process_id().expect("the program's process ID")
+    }
+
+    /// Send signal `name` (`TERM`, `INT`, ...) to the program, and only to
+    /// it (`kill -s`).
+    #[cfg(unix)]
+    pub fn signal(&self, name: &str) {
+        let status =
+            std::process::Command::new("kill").args(["-s", name, &self.pid().to_string()]).status().expect("kill");
+        assert!(status.success(), "kill -s {name} failed");
+    }
+
+    /// Whether DEC private mode `mode` (`CSI ? mode h`) is set, as
+    /// interpreted so far.
+    pub fn dec_mode(&self, mode: u16) -> bool {
+        use libghostty_vt::terminal::{Mode, ModeKind};
+        self.terminal.mode(Mode::new(mode, ModeKind::Dec)).unwrap_or(false)
     }
 
     /// What the terminal shows now (after interpreting what has arrived).
@@ -1076,12 +1133,18 @@ impl Term {
 
     /// Wait for the program to exit; its exit code.
     pub fn wait_exit(&mut self) -> u32 {
+        self.wait_exit_status().exit_code()
+    }
+
+    /// Wait for the program to exit; how it ended (its exit code, or the
+    /// signal that ended it).
+    pub fn wait_exit_status(&mut self) -> ExitStatus {
         let deadline = Instant::now() + TIMEOUT;
         loop {
             self.pump(Duration::from_millis(20));
             if let Ok(Some(status)) = self.child.try_wait() {
                 self.pump(Duration::from_millis(50));
-                return status.exit_code();
+                return status;
             }
             if Instant::now() >= deadline {
                 let screen = self.screen();

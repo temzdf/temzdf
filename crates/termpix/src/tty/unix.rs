@@ -1,5 +1,6 @@
 //! The terminal on Unix: termios raw mode, `select` on the file
-//! descriptor, SIGWINCH through signal-hook. The input thread sleeps until
+//! descriptor, signals (SIGWINCH, and those that end the program: SIGTERM,
+//! SIGHUP, SIGINT, SIGQUIT) through signal-hook. The input thread sleeps until
 //! input comes or a pipe of its own wakes it up ([`wake_input`]).
 
 use std::fs::{File, OpenOptions};
@@ -101,6 +102,9 @@ impl Tty {
         let writer = OpenOptions::new().write(true).open("/dev/tty")?;
         rustix::fs::fcntl_setfl(&writer, rustix::fs::OFlags::NONBLOCK)?;
         let out = Output::spawn(writer, trace)?;
+        // Signals put the terminal back from now on (until the application
+        // takes them over in `spawn_input`).
+        watch_signals()?;
         // Raw mode last: an error before leaves the terminal as it was.
         let mut raw = original.clone();
         raw.make_raw();
@@ -185,6 +189,8 @@ impl Drop for Tty {
     fn drop(&mut self) {
         // Stop the input thread first: the replies drained below are not input.
         super::stop_input();
+        // Signals from now on do what they do by default.
+        *SIGNAL_SINK.lock().unwrap_or_else(|e| e.into_inner()) = None;
         restore_now(true);
     }
 }
@@ -346,31 +352,90 @@ impl InputSource for InputReader {
     }
 }
 
-/// Spawn threads that parse terminal input and watch signals, sending events
-/// through `map(event)` into `tx`. They stop when the receiver is dropped.
+/// Where the signal thread sends events ([`TermEvent::WindowChanged`],
+/// [`TermEvent::Terminate`]); returns whether anybody listens. Set by
+/// [`spawn_input`], cleared when the [`Tty`] is dropped.
+type SignalSink = Box<dyn Fn(TermEvent) -> bool + Send>;
+
+static SIGNAL_SINK: Mutex<Option<SignalSink>> = Mutex::new(None);
+
+/// The signals the terminal's owner gets: the window's size changed
+/// (SIGWINCH), or the program is told to end (the others).
+const SIGNALS: [std::ffi::c_int; 5] = {
+    use signal_hook::consts::{SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGWINCH};
+    [SIGWINCH, SIGTERM, SIGHUP, SIGINT, SIGQUIT]
+};
+
+/// Watch [`SIGNALS`] on a thread of their own, from the first [`Tty::open`]
+/// to the end of the process ([`on_signal`] says what they do).
+///
+/// Never stopped: signal-hook leaves a signal whose last action was
+/// unregistered ignored (it does not put the default action back), and a
+/// program that cannot be told to end is worse than a thread that sleeps.
+fn watch_signals() -> io::Result<()> {
+    static STARTED: Mutex<bool> = Mutex::new(false);
+    let mut started = STARTED.lock().unwrap_or_else(|e| e.into_inner());
+    if *started {
+        return Ok(());
+    }
+    let mut signals = signal_hook::iterator::Signals::new(SIGNALS)?;
+    std::thread::Builder::new().name("termpix-signals".into()).spawn(move || {
+        for sig in signals.forever() {
+            on_signal(sig);
+        }
+    })?;
+    *started = true;
+    Ok(())
+}
+
+/// Once the application takes input ([`spawn_input`]), it gets signals as
+/// events and ends by itself, putting the terminal back. Before (while the
+/// terminal is probed, between [`Tty::open`] and [`spawn_input`]), after the
+/// [`Tty`] is dropped, or once nobody listens, a signal does what it does by
+/// default (SIGWINCH nothing, the others end the program), after the
+/// terminal is put back if it is still ours.
+///
+/// The sink is decided under its lock, which [`spawn_input`] takes to set
+/// it: a signal is handled one way or the other, never both or neither.
+fn on_signal(sig: std::ffi::c_int) {
+    let is_winch = sig == signal_hook::consts::SIGWINCH;
+    let mut sink = SIGNAL_SINK.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(send) = sink.as_ref() {
+        if send(if is_winch { TermEvent::WindowChanged } else { TermEvent::Terminate }) {
+            return;
+        }
+        *sink = None;
+    }
+    if is_winch {
+        return;
+    }
+    // The lock stays taken: nobody takes signals over while the program ends.
+    // Replies to the probe may be on their way: drained, so the shell does
+    // not show them as typed text. Not blocking: the probe reads the same
+    // terminal on another thread, and may take the bytes a wait here saw
+    // come (a blocking read would then wait for the next key). The program
+    // ends: the probe's reads may come back empty too.
+    if let Some(state) = RESTORE.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        let _ = rustix::io::ioctl_fionbio(&state.fd, true);
+    }
+    restore_now(true);
+    let _ = signal_hook::low_level::emulate_default_handler(sig);
+}
+
+/// Spawn threads that parse terminal input and pass signals on, sending
+/// events through `map(event)` into `tx`. They stop when the receiver is
+/// dropped.
 pub fn spawn_input<T: Send + 'static>(
     reader: TtyReader,
     pixel_mouse: bool,
     tx: Sender<T>,
     map: impl Fn(TermEvent) -> T + Send + Sync + Clone + 'static,
 ) -> io::Result<()> {
-    let mut signals = signal_hook::iterator::Signals::new([
-        signal_hook::consts::SIGWINCH,
-        signal_hook::consts::SIGTERM,
-        signal_hook::consts::SIGHUP,
-    ])?;
+    watch_signals()?;
     {
         let tx = tx.clone();
         let map = map.clone();
-        std::thread::Builder::new().name("termpix-signals".into()).spawn(move || {
-            for sig in signals.forever() {
-                let ev =
-                    if sig == signal_hook::consts::SIGWINCH { TermEvent::WindowChanged } else { TermEvent::Terminate };
-                if tx.send(map(ev)).is_err() {
-                    break;
-                }
-            }
-        })?;
+        *SIGNAL_SINK.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(move |ev| tx.send(map(ev)).is_ok()));
     }
     super::spawn_input_thread(InputReader::installed(reader)?, pixel_mouse, tx, map)
 }
