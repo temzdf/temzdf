@@ -10,8 +10,9 @@
 //   .       the last change
 //   ^       where the insert mode was left last
 //   < >     the last visual selection (state.lastVisual)
-// The jump list is per pane (the pane variable `vim.jumps`): what G, gg,
-// searches, marks and such left, <C-o> back and <C-i> forward.
+// The jump list is per pane (the pane variable `vim.jumps`, its marks the
+// pane's own decorations, gone with it): what G, gg, searches, marks and
+// such left, <C-o> back and <C-i> forward.
 import { action } from "temzdf";
 import type { Position } from "temzdf";
 import * as z from "zod/mini";
@@ -53,17 +54,22 @@ function marksOf(buf?: number): Marks {
   return isMarks(v) ? v : {};
 }
 
-/** Drop mark `id` of the shown buffer (gone already: nothing). */
-function forget(id: number): void {
+/** Drop mark `id` of buffer `buf` (gone already: nothing); `here` is the
+ * shown buffer's id. The shown buffer's go through the focused pane: a
+ * Markdown viewer's drawing has no id of its own (its document's is in
+ * the lists, so another viewer's marks are not reached; todo.md). */
+function forget(buf: number, id: number, here = buffer()): void {
   try {
-    action.buffer.deleteDecoration(id);
+    action.buffer.deleteDecoration(id, buf === here ? {} : { buffer: buf });
   } catch {
     // Not there.
   }
 }
 
-function newMark(p: Position): number {
-  return action.buffer.addDecoration({ start: p, end: p }, { namespace: NS });
+/** A mark at `p`; `own`: the focused pane's (it goes when the pane closes). */
+function newMark(p: Position, own = false): number {
+  const pane = own ? action.focusedPane() : undefined;
+  return action.buffer.addDecoration({ start: p, end: p }, { namespace: NS, ...(pane === undefined ? {} : { pane }) });
 }
 
 /** Where mark `id` of the shown buffer is (null: gone, or its text deleted). */
@@ -84,13 +90,14 @@ export function setMark(name: string, p: Position = cursor()): void {
       if (b.id === buf) continue;
       const m = marksOf(b.id);
       if (key in m) {
+        forget(b.id, m[key], buf);
         delete m[key];
         action.setVar("buffer", MARKS, m, b.id);
       }
     }
   }
   const m = marksOf(buf);
-  if (key in m) forget(m[key]);
+  if (key in m) forget(buf, m[key], buf);
   m[key] = newMark(p);
   action.setVar("buffer", MARKS, m, buf);
 }
@@ -143,7 +150,8 @@ export function markLine(name: string): number {
 
 /** :delm {marks} (a-z, ranges such as a-d) and :delm! (every a-z). */
 export function deleteMarks(arg: string, all: boolean): void {
-  const m = marksOf();
+  const here = buffer();
+  const m = marksOf(here);
   const names: string[] = [];
   if (all) names.push(...Object.keys(m).filter((k) => /^[a-z]$/.test(k)));
   for (const r of arg.replace(/\s+/g, "").matchAll(/([a-zA-Z0-9])-([a-zA-Z0-9])|./g)) {
@@ -156,19 +164,20 @@ export function deleteMarks(arg: string, all: boolean): void {
   for (const n of names) {
     const key = n === "`" ? "'" : n;
     if (key in m) {
-      forget(m[key]);
+      forget(here, m[key], here);
       delete m[key];
     } else if (/^[A-Z]$/.test(key)) {
       for (const b of action.buffers()) {
         const other = marksOf(b.id);
         if (key in other) {
+          forget(b.id, other[key], here);
           delete other[key];
           action.setVar("buffer", MARKS, other, b.id);
         }
       }
     }
   }
-  action.setVar("buffer", MARKS, m, buffer());
+  action.setVar("buffer", MARKS, m, here);
 }
 
 /** :marks: the marks set, as Vim lists them. */
@@ -216,13 +225,14 @@ function push(j: Jumps, p: Position): void {
     if (e.buffer !== buf) return true;
     const at = where(e.id);
     if (at !== null && at.line !== p.line) return true;
-    forget(e.id);
+    forget(buf, e.id, buf);
     return false;
   });
-  j.list.push({ buffer: buf, id: newMark(p) });
+  // The pane's own: they go when it closes (nothing copies its list).
+  j.list.push({ buffer: buf, id: newMark(p, true) });
   while (j.list.length > MAX_JUMPS) {
     const e = j.list.shift()!;
-    if (e.buffer === buf) forget(e.id);
+    forget(e.buffer, e.id, buf);
   }
   j.index = j.list.length;
 }

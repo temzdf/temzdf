@@ -65,7 +65,10 @@ user's.
   (exclusive) are motions; Ex ranges take `'x`; `:marks`, `:delm[arks][!]`,
   `:ma[rk]`/`:k`.
 - The jump list is per pane (the pane variable `vim.jumps`, at most 100
-  entries, each a mark): `G`, `gg`, `%`, `(`, `)`, `{`, `}`, `H`, `M`, `L`,
+  entries, each a mark, the pane's own decoration: the server removes it
+  when the pane closes; one pushed out of the list, of any buffer, is
+  deleted then, as is a file mark's old one when it is set again elsewhere
+  or deleted, 2026-12-09): `G`, `gg`, `%`, `(`, `)`, `{`, `}`, `H`, `M`, `L`,
   marks, searches (`/ ? n N * #`) and `:N` leave an entry where they began
   (others on that line go); `<C-o>` goes back (taking the cursor's place
   along first), `<C-i>` and `<Tab>` forward, showing another buffer's entry

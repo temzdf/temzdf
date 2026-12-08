@@ -46,6 +46,28 @@ server on one `Session`). Next and open:
   `replace`, `undo`, `redo`, `undoBegin`, `undoEnd`, `undoBoundary` and
   `recover` go: they use the editing pane for its cursor and undo steps
   (`text_apply` in `crates/temzdf-server/src/session/text.rs`).
+- [ ] The Vim mode's jump list and marks in a Markdown viewer's text mode
+  (the user, 2026-12-09): their entries hold the document's id with a
+  mark of the drawing (one text buffer per width, no id scripts see), so
+  `forget` in `crates/temzdf-script/runtime/vim/marks.ts` cannot free
+  them from elsewhere (jump marks are the pane's own and go with it) and
+  a new width loses them. Plan:
+  - an API converting between a drawing's lines and the document's
+    (e.g. `action.markdown.toSource(line, { pane })`, `fromSource(line,
+    { pane })` giving `{ first, last }`): line by line now
+    (`drawn.sources`), columns once the renderer keeps each inline's
+    source position; SyncTeX-like features could use it too;
+  - a document version, raised whenever it is drawn again from a
+    changed file;
+  - jump list entries as values: `{ buffer: document, source, width,
+    line, col, version }`, back to the drawing's place when the width
+    and version match, else from `source`;
+  - named marks (`vim.marks`) in the same form;
+  - following a rewritten file (whether to show scripts the server's
+    `temzdf_markdown::map_line`).
+- [ ] Vim copies the jump list into a window split off; the Vim mode does
+  not (2026-12-09). If it does, the marks are added again as the new
+  pane's own (`action.buffer.addDecoration(..., { pane })`).
 - [ ] Restarting the script host from the command line (for example
   `temzdf restart-host [-s NAME]`), which the server accepts even while
   the host is busy (the configuration loading, a mapped function
