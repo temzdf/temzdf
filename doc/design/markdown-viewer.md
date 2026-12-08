@@ -123,6 +123,18 @@ would fail the link rather than go unnoticed.
   painted in strips 256 pixels high, shared by its panes (64 MiB of
   strips a document, least recently used going first). Pages no pane
   needs go, and their strips.
+- Images are decoded once a document, not once a page (a page is laid
+  out again at each width, zoom step, reload and remote image arrived):
+  `ImageCache` (`crates/temzdf-mdview/src/page.rs`) keeps them decoded
+  as Blitz decodes them (the image crate, RGBA), by the URL the page asks
+  with. A local file's entry is read again when its modification time or
+  size changed, a fetched image's when it was fetched again; images the
+  text no longer shows go on a reload. Pages get them through Blitz's
+  public `load_resource` (by URL, as the responses to its own requests;
+  its own image cache is private), so a page's pixels are the cache's,
+  not a copy. SVG images and what the image crate cannot decode still go
+  to Blitz as bytes and are parsed again for every page (its SVG parser
+  is private).
 - Strips are painted as PDF tiles are (`temzdf_scene::tiles`, the same
   cache, schedule and kind of worker pool): a strip's drawing is recorded
   on the session's thread (`blitz_paint::paint_scene` into an

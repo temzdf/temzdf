@@ -3289,6 +3289,39 @@ fn a_markdown_document_rewritten_drops_the_images_it_no_longer_shows() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+#[cfg_attr(miri, ignore = "the file system, Blitz")]
+fn markdown_images_are_decoded_once_however_often_the_page_is_laid_out() {
+    let (mut s, path) = markdown_session("img.md", "Text.\n\n![a](画像.png) ![b](b.png)\n", &[]);
+    let dir = path.parent().unwrap().to_owned();
+    write_png(&dir.join("画像.png"), 30, 20);
+    write_png(&dir.join("b.png"), 20, 30);
+    s.run_command("markdown.set-mode", &[ScriptValue::Str("graphics".into())], Instant::now()).unwrap();
+    let md = *s.md_docs.keys().next().unwrap();
+    let pane = s.focus();
+    s.frame();
+    assert_eq!(s.md_docs[&md].decoded.decodes(), 2);
+    let layouts = s.md_docs[&md].layouts;
+    // Zoomed in and out, the window narrower and wider: laid out again
+    // each time, decoded no more.
+    for step in [1, 0, 1] {
+        s.md_zoom(pane, step, 1).unwrap();
+        s.frame();
+    }
+    for cols in [60, 90, 70] {
+        s.resize(Geometry { cols, ..GEOMETRY });
+        s.frame();
+    }
+    assert!(s.md_docs[&md].layouts >= layouts + 5, "{} {layouts}", s.md_docs[&md].layouts);
+    assert_eq!(s.md_docs[&md].decoded.decodes(), 2);
+    // An image the text no longer shows goes from the cache.
+    rewrite_markdown(&mut s, md, &path, "Text.\n\n![a](画像.png)\n", 5);
+    s.frame();
+    assert_eq!(s.md_docs[&md].decoded.len(), 1);
+    assert_eq!(s.md_docs[&md].decoded.decodes(), 2, "the one still shown kept");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Markdown `md` read again after its file became `src`.
 fn rewrite_markdown(s: &mut Session, md: super::markdown::MdId, path: &std::path::Path, src: &str, secs: u64) {
     std::fs::write(path, src).unwrap();

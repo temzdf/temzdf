@@ -16,6 +16,9 @@ blitz-traits = "=0.3.0-beta.4"
 anyrender = "0.14.0"
 anyrender_vello_cpu = "0.18.0"
 kurbo = "0.13.1"
+# Images decoded once per document (page.rs, ImageCache), as Blitz decodes
+# them: the same version, the formats temzdf-server has.
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 parley = "0.12.0"
 url = "2"
 # Math as SVG (glyphs as paths, KaTeX's fonts embedded).

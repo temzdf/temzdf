@@ -8,9 +8,12 @@
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
 
+use blitz_dom::net::{Resource, ResourceLoadResponse};
+use blitz_dom::util::ImageType;
 use blitz_dom::{BaseDocument, DocumentConfig, local_name};
 use blitz_html::HtmlDocument;
 use blitz_traits::net::{Bytes, NetHandler, NetProvider, Request};
@@ -103,21 +106,159 @@ impl Job for StripJob {
 /// and local files, never the network.
 pub type Fetched = Arc<HashMap<String, Arc<Vec<u8>>>>;
 
+/// Images decoded, kept by a document for its pages (a page is laid out
+/// again for each width and zoom, and on each reload): each is read and
+/// decoded once, not once a page, and its pixels are shared by the pages.
+/// Keyed by the URL a page asks with; a local file's entry is read again
+/// when its modification time or size changed, a fetched image's when its
+/// bytes were fetched again. SVG images are not kept: Blitz reads them.
+#[derive(Clone, Default)]
+pub struct ImageCache(Arc<Mutex<Images>>);
+
+#[derive(Default)]
+struct Images {
+    map: HashMap<String, Arc<Decoded>>,
+    /// Images decoded so far.
+    decodes: usize,
+}
+
+/// An image decoded, as Blitz decodes it: RGBA, 8 bits a channel.
+struct Decoded {
+    stamp: Stamp,
+    width: u32,
+    height: u32,
+    rgba: Arc<Vec<u8>>,
+}
+
+/// What an entry was decoded from, to tell whether it is still current.
+enum Stamp {
+    /// A file: its modification time and size.
+    File(Option<SystemTime>, u64),
+    /// Bytes fetched: these (the same allocation; fetched again, others).
+    Fetched(Arc<Vec<u8>>),
+}
+
+impl Stamp {
+    fn same(&self, other: &Stamp) -> bool {
+        match (self, other) {
+            (Stamp::File(t, n), Stamp::File(u, m)) => t == u && n == m,
+            (Stamp::Fetched(a), Stamp::Fetched(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+}
+
+impl ImageCache {
+    /// How many images were decoded so far (for tests).
+    pub fn decodes(&self) -> usize {
+        self.lock().decodes
+    }
+
+    /// How many images it keeps.
+    pub fn len(&self) -> usize {
+        self.lock().map.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Keep only the images of `urls` (as the Markdown wrote them,
+    /// relative ones from `dir`, as a page resolves them): those a
+    /// document shows.
+    pub fn retain(&self, dir: &Path, urls: &[String]) {
+        let base = url::Url::from_directory_path(dir).ok();
+        let shown: std::collections::HashSet<String> = urls
+            .iter()
+            .filter_map(|u| match &base {
+                Some(b) => b.join(u).ok(),
+                None => url::Url::parse(u).ok(),
+            })
+            .map(String::from)
+            .collect();
+        self.lock().map.retain(|url, _| shown.contains(url));
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Images> {
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The image at `url`, if decoded from what `stamp` says.
+    fn current(&self, url: &str, stamp: &Stamp) -> Option<Arc<Decoded>> {
+        self.lock().map.get(url).filter(|d| d.stamp.same(stamp)).cloned()
+    }
+
+    /// `bytes` decoded (and kept, as `url`'s from `stamp`); none for what
+    /// the image crate cannot decode (SVG, a broken file).
+    fn decode(&self, url: String, stamp: Stamp, bytes: &[u8]) -> Option<Arc<Decoded>> {
+        // As Blitz's ImageHandler decodes.
+        let image = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?.decode().ok()?;
+        let (width, height) = (image.width(), image.height());
+        let rgba = Arc::new(image.into_rgba8().into_raw());
+        let decoded = Arc::new(Decoded { stamp, width, height, rgba });
+        let mut images = self.lock();
+        images.decodes += 1;
+        images.map.insert(url, decoded.clone());
+        Some(decoded)
+    }
+}
+
+/// Images decoded for a page, by the URL it asked with, to give it
+/// ([`Page::give_images`]) instead of their bytes for Blitz to decode.
+type Ready = Arc<Mutex<Vec<(String, Arc<Decoded>)>>>;
+
 /// Resources from files (relative to the document) and fetched images.
 struct Net {
     fetched: Fetched,
+    images: ImageCache,
+    ready: Ready,
+    /// Hand every image's bytes to Blitz, as before the cache (for tests).
+    #[cfg(test)]
+    uncached: bool,
+}
+
+impl Net {
+    /// `decoded` given to the page as `url`'s.
+    fn ready(&self, url: String, decoded: Arc<Decoded>) {
+        self.ready.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((url, decoded));
+    }
+
+    /// `bytes` (from `stamp`) for `url`: decoded and given to the page, or
+    /// handed to Blitz when they are not an image we decode (SVG).
+    fn bytes(&self, url: String, stamp: Stamp, bytes: Vec<u8>, handler: Box<dyn NetHandler>) {
+        #[cfg(test)]
+        if self.uncached {
+            return handler.bytes(url, Bytes::from(bytes));
+        }
+        match self.images.decode(url.clone(), stamp, &bytes) {
+            Some(decoded) => self.ready(url, decoded),
+            None => handler.bytes(url, Bytes::from(bytes)),
+        }
+    }
 }
 
 impl NetProvider for Net {
     fn fetch(&self, _doc_id: usize, request: Request, handler: Box<dyn NetHandler>) {
         let url = request.url.to_string();
         if let Some(bytes) = fetched_for(&self.fetched, &request.url) {
-            handler.bytes(url, Bytes::from(bytes.as_ref().clone()));
+            let stamp = Stamp::Fetched(bytes.clone());
+            if let Some(decoded) = self.images.current(&url, &stamp) {
+                return self.ready(url, decoded);
+            }
+            self.bytes(url, stamp, bytes.as_ref().clone(), handler);
         } else if request.url.scheme() == "file"
             && let Ok(path) = request.url.to_file_path()
-            && let Ok(bytes) = std::fs::read(path)
+            && let Ok(meta) = std::fs::metadata(&path)
         {
-            handler.bytes(url, Bytes::from(bytes));
+            // Stamped before it is read: changed meanwhile, it is read
+            // again next time.
+            let stamp = Stamp::File(meta.modified().ok(), meta.len());
+            if let Some(decoded) = self.images.current(&url, &stamp) {
+                return self.ready(url, decoded);
+            }
+            if let Ok(bytes) = std::fs::read(path) {
+                self.bytes(url, stamp, bytes, handler);
+            }
         }
     }
 }
@@ -160,6 +301,8 @@ pub struct Page {
     lines: Vec<(f64, usize)>,
     /// The inline roots (nodes with a text layout), in reading order.
     roots: Vec<blitz_dom::NodeId>,
+    /// Images decoded for it, not given to the document yet.
+    ready: Ready,
 }
 
 /// The page's style: GitHub-like, light.
@@ -167,8 +310,29 @@ const CSS: &str = include_str!("markdown.css");
 
 impl Page {
     /// Lay out `body` (from `temzdf_markdown::html::body`) for a pane
-    /// `width` x `height` device pixels at `zoom`; relative URLs from `dir`.
-    pub fn new(body: &str, dir: &Path, width: u32, height: u32, zoom: f32, fetched: Fetched) -> Page {
+    /// `width` x `height` device pixels at `zoom`; relative URLs from `dir`,
+    /// images decoded once in `images` (the document's, for all its pages).
+    pub fn new(
+        body: &str,
+        dir: &Path,
+        width: u32,
+        height: u32,
+        zoom: f32,
+        fetched: Fetched,
+        images: &ImageCache,
+    ) -> Page {
+        let net = Net {
+            fetched,
+            images: images.clone(),
+            ready: Ready::default(),
+            #[cfg(test)]
+            uncached: false,
+        };
+        Self::with_net(body, dir, width, height, zoom, net)
+    }
+
+    fn with_net(body: &str, dir: &Path, width: u32, height: u32, zoom: f32, net: Net) -> Page {
+        let ready = net.ready.clone();
         let html = format!(
             "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><style>{CSS}</style></head>\
              <body><article class=\"markdown-body\">{body}</article></body></html>"
@@ -182,13 +346,13 @@ impl Page {
                 zoom,
             }),
             base_url: base,
-            net_provider: Some(Arc::new(Net { fetched })),
+            net_provider: Some(Arc::new(net)),
             ..Default::default()
         };
         let doc = HtmlDocument::from_html(&html, config).into_inner();
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let id = PageId(NEXT.fetch_add(1, Ordering::Relaxed));
-        let mut page = Page { id, doc, width, zoom, height: 0, lines: Vec::new(), roots: Vec::new() };
+        let mut page = Page { id, doc, width, zoom, height: 0, lines: Vec::new(), roots: Vec::new(), ready };
         page.resolve();
         page
     }
@@ -200,6 +364,7 @@ impl Page {
     /// Lay out (again), resources read meanwhile included.
     fn resolve(&mut self) {
         for _ in 0..10 {
+            self.give_images();
             self.doc.handle_messages();
             self.doc.resolve(0.0);
             if !self.doc.has_pending_critical_resources() {
@@ -235,6 +400,23 @@ impl Page {
             stack.extend(children.iter().rev());
         }
         self.roots = roots;
+    }
+
+    /// Give the document the images decoded for it, as Blitz gives it
+    /// those it decodes: by the URL its nodes wait on (`<img>`s ask while
+    /// the HTML is parsed, background images would while it is laid out).
+    fn give_images(&mut self) {
+        let ready = std::mem::take(&mut *self.ready.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+        for (url, d) in ready {
+            self.doc.load_resource(ResourceLoadResponse {
+                // No request's: images are not critical resources, and a
+                // real id would mark one of those loaded.
+                request_id: usize::MAX,
+                node_id: None,
+                resolved_url: Some(url),
+                result: Ok(Resource::Image(ImageType::Image, d.width, d.height, d.rgba.clone())),
+            });
+        }
     }
 
     /// The page's height in device pixels.
@@ -490,7 +672,7 @@ mod tests {
     fn page(width: u32, zoom: f32) -> Page {
         let (doc, dir) = fixture();
         let body = html::body(&doc, &crate::math::svg);
-        Page::new(&body, &dir, width, 600, zoom, Fetched::default())
+        Page::new(&body, &dir, width, 600, zoom, Fetched::default(), &ImageCache::default())
     }
 
     #[test]
@@ -654,5 +836,133 @@ mod tests {
         // Past the bottom of the page: the end of the last block.
         let end = p.caret_at(10.0, f64::from(p.height()) + 100.0).unwrap();
         assert_eq!(end.root, p.roots.len() - 1);
+    }
+
+    /// A directory of its own for test `name`, empty.
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("temzdf-mdview-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.canonicalize().unwrap()
+    }
+
+    fn write_png(path: &Path, w: u32, h: u32, rgba: [u8; 4]) {
+        image::RgbaImage::from_pixel(w, h, image::Rgba(rgba)).save(path).unwrap();
+    }
+
+    /// The page of Markdown `src` in `dir`, 600 pixels wide unless
+    /// `width`, its images from `images`, or all handed to Blitz as before
+    /// the cache (`uncached`).
+    fn image_page(src: &str, dir: &Path, width: u32, images: &ImageCache, uncached: bool) -> Page {
+        let body = html::body(&Document::parse(src), &crate::math::svg);
+        let net = Net { fetched: Fetched::default(), images: images.clone(), ready: Ready::default(), uncached };
+        Page::with_net(&body, dir, width, 600, 1.0, net)
+    }
+
+    /// The first strip of `p` painted, and how many of its pixels are `rgba`.
+    fn painted(p: &mut Page, rgba: [u8; 4]) -> (Vec<u8>, usize) {
+        let s = p.record(0, 0).unwrap().run();
+        let n = s.pixels.chunks(4).filter(|px| *px == rgba).count();
+        (s.pixels, n)
+    }
+
+    const RED: [u8; 4] = [220, 30, 40, 255];
+    const BLUE: [u8; 4] = [20, 40, 230, 255];
+
+    #[test]
+    #[cfg_attr(miri, ignore = "the file system, Blitz")]
+    fn images_are_decoded_once_for_the_pages_of_a_document_and_drawn_as_blitz_draws_them() {
+        let dir = scratch("decode-once");
+        write_png(&dir.join("画像.png"), 40, 30, RED);
+        let src = "Text.\n\n![red](画像.png)\n\n![again](画像.png)\n";
+        let images = ImageCache::default();
+        let mut a = image_page(src, &dir, 600, &images, false);
+        let b = image_page(src, &dir, 500, &images, false);
+        let mut c = image_page(src, &dir, 600, &images, false);
+        assert_eq!(images.decodes(), 1, "decoded once for three pages");
+        assert_eq!(images.len(), 1);
+        // Drawn: both of them, whole (a pixel of their edges aside).
+        let (pixels, red) = painted(&mut a, RED);
+        assert!(red >= 2 * 38 * 28, "{red} red pixels");
+        // As Blitz draws the image it decodes itself: laid out and painted
+        // the same.
+        let mut old = image_page(src, &dir, 600, &ImageCache::default(), true);
+        assert_eq!(old.height(), a.height());
+        assert_eq!(painted(&mut old, RED).0, pixels);
+        assert_eq!(painted(&mut c, RED).0, pixels, "the same from the cache");
+        assert!(b.height() > 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "the file system, Blitz")]
+    fn an_image_file_changed_is_decoded_again() {
+        let dir = scratch("decode-again");
+        let png = dir.join("a.png");
+        write_png(&png, 40, 30, RED);
+        let src = "![a](a.png)\n";
+        let images = ImageCache::default();
+        assert!(painted(&mut image_page(src, &dir, 600, &images, false), RED).1 > 0);
+        // Another picture, as large: only its modification time tells.
+        write_png(&png, 40, 30, BLUE);
+        let later = SystemTime::now() + std::time::Duration::from_secs(5);
+        std::fs::File::options().write(true).open(&png).unwrap().set_modified(later).unwrap();
+        let mut p = image_page(src, &dir, 600, &images, false);
+        assert_eq!(images.decodes(), 2);
+        let (_, red) = painted(&mut p, RED);
+        assert!(red == 0 && painted(&mut p, BLUE).1 > 0, "the new one drawn");
+        // Larger, at the same time: its size tells.
+        write_png(&png, 50, 30, RED);
+        std::fs::File::options().write(true).open(&png).unwrap().set_modified(later).unwrap();
+        let mut p = image_page(src, &dir, 600, &images, false);
+        assert_eq!(images.decodes(), 3);
+        assert!(painted(&mut p, RED).1 >= 48 * 28);
+        // Gone from the document: gone from the cache.
+        images.retain(&dir, &["b.png".to_owned()]);
+        assert!(images.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "the file system, Blitz")]
+    fn fetched_images_are_decoded_again_only_when_fetched_again() {
+        let dir = scratch("decode-fetched");
+        write_png(&dir.join("p.png"), 40, 30, RED);
+        let bytes = Arc::new(std::fs::read(dir.join("p.png")).unwrap());
+        let remote = "http://127.0.0.1:9/p.png";
+        let body = html::body(&Document::parse(&format!("![r]({remote})\n")), &crate::math::svg);
+        let images = ImageCache::default();
+        let page = |bytes: &Arc<Vec<u8>>| {
+            let fetched: Fetched = Arc::new(HashMap::from([(remote.to_owned(), bytes.clone())]));
+            Page::new(&body, &dir, 600, 600, 1.0, fetched, &images)
+        };
+        assert!(painted(&mut page(&bytes), RED).1 >= 38 * 28);
+        page(&bytes);
+        assert_eq!(images.decodes(), 1);
+        page(&Arc::new(bytes.as_ref().clone()));
+        assert_eq!(images.decodes(), 2, "fetched again");
+        images.retain(&dir, &[remote.to_owned()]);
+        assert_eq!(images.len(), 1, "still shown");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "the file system, Blitz")]
+    fn svg_and_broken_images_go_to_blitz_as_before() {
+        let dir = scratch("decode-svg");
+        let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"30\">\
+                   <rect width=\"40\" height=\"30\" fill=\"rgb(20,40,230)\"/></svg>";
+        std::fs::write(dir.join("s.svg"), svg).unwrap();
+        std::fs::write(dir.join("broken.png"), b"not a picture").unwrap();
+        let src = "![svg](s.svg)\n\n![broken](broken.png)\n";
+        let images = ImageCache::default();
+        let mut p = image_page(src, &dir, 600, &images, false);
+        let mut old = image_page(src, &dir, 600, &ImageCache::default(), true);
+        assert_eq!((images.decodes(), images.len()), (0, 0), "neither kept");
+        let (pixels, blue) = painted(&mut p, BLUE);
+        assert!(blue >= 38 * 28, "the SVG drawn by Blitz: {blue}");
+        assert_eq!(old.height(), p.height());
+        assert_eq!(painted(&mut old, BLUE).0, pixels, "as before");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

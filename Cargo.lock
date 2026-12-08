@@ -5782,6 +5782,7 @@ dependencies = [
  "blitz-html",
  "blitz-paint",
  "blitz-traits",
+ "image",
  "kurbo",
  "parley",
  "ratex-layout",

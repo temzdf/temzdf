@@ -818,7 +818,12 @@ server on one `Session`). Next and open:
   - mermaid diagrams;
   - layout of large documents on a worker thread (now on the session's
     thread, a few milliseconds for usual documents; strips are painted on
-    workers, ahead of the pane, through the tile schedule PDF tiles use).
+    workers, ahead of the pane, through the tile schedule PDF tiles use);
+  - SVG images kept parsed for all of a document's pages, as other images
+    are kept decoded (`ImageCache`): Blitz's SVG parsing
+    (`parse_svg_image`) is private, so each page parses them again
+    (perhaps usvg of our own, the version Blitz uses, given as
+    `Resource::Svg`).
 - Showing PDF annotations.
 - Check crate names (`termpix`, `termpix-ui`, `temzdf`) for collisions before publishing.
 - e2e on macOS 27.2.1 (2026-11-27, on a Mac's own screen): besides

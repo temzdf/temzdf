@@ -47,6 +47,9 @@ pub(super) struct MdDoc {
     /// Remote images fetched (`markdown.loadRemoteImages`), for the
     /// graphics mode's pages.
     pub(super) fetched: std::collections::HashMap<String, std::sync::Arc<Vec<u8>>>,
+    /// Its images decoded for the graphics mode's pages, once for all of
+    /// them.
+    pub(super) decoded: temzdf_mdview::ImageCache,
     /// The graphics mode's HTML (made when a page first needs it, again
     /// only when the source changed: fetched images reach pages apart).
     body: Option<String>,
@@ -87,7 +90,7 @@ impl MdDoc {
         });
         let dir = self.path.parent().unwrap_or(Path::new("/"));
         let fetched: temzdf_mdview::Fetched = std::sync::Arc::new(self.fetched.clone());
-        self.pages.push(temzdf_mdview::Page::new(body, dir, key.0, 1000, key.1, fetched));
+        self.pages.push(temzdf_mdview::Page::new(body, dir, key.0, 1000, key.1, fetched, &self.decoded));
         #[cfg(test)]
         {
             self.layouts += 1;
@@ -596,6 +599,7 @@ impl Session {
                 mtime,
                 images: Default::default(),
                 fetched: Default::default(),
+                decoded: Default::default(),
                 body: None,
                 #[cfg(test)]
                 bodies: 0,
@@ -858,11 +862,14 @@ impl Session {
     }
 
     /// Forget the images `md` no longer shows (its text changed): their
-    /// bytes fetched, and the images themselves unless another document
-    /// shows them or a script read them, as `md_remove` does.
+    /// bytes fetched, their pixels decoded, and the images themselves
+    /// unless another document shows them or a script read them, as
+    /// `md_remove` does.
     fn md_drop_unshown_images(&mut self, md: MdId) {
         let Some(d) = self.md_docs.get_mut(&md) else { return };
-        let shown: std::collections::HashSet<String> = d.doc.image_urls().into_iter().collect();
+        let urls = d.doc.image_urls();
+        d.decoded.retain(d.path.parent().unwrap_or(Path::new("/")), &urls);
+        let shown: std::collections::HashSet<String> = urls.into_iter().collect();
         d.fetched.retain(|url, _| shown.contains(url));
         let mut gone = Vec::new();
         d.images.retain(|url, id| {
