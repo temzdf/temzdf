@@ -1,12 +1,13 @@
 //! The terminal on Unix: termios raw mode, `select` on the file
-//! descriptor, SIGWINCH through signal-hook.
+//! descriptor, SIGWINCH through signal-hook. The input thread sleeps until
+//! input comes or a pipe of its own wakes it up ([`wake_input`]).
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
-use std::os::fd::{AsFd, BorrowedFd};
-use std::sync::Mutex;
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use rustix::event::Timespec;
@@ -209,17 +210,30 @@ impl Write for Tty {
 /// (it reports `POLLNVAL` for `/dev/tty`). One code path everywhere, so the
 /// one macOS needs is the one exercised on Linux too.
 pub(crate) fn wait_fd(fd: BorrowedFd<'_>, write: bool, timeout: Option<Duration>) -> io::Result<bool> {
-    use rustix::event::{FdSetElement, fd_set_insert, fd_set_num_elements, select};
+    Ok(wait_fds([fd], write, timeout)?[0])
+}
+
+/// [`wait_fd`] for several descriptors at once: which are ready (none on
+/// timeout).
+fn wait_fds<const N: usize>(fds: [BorrowedFd<'_>; N], write: bool, timeout: Option<Duration>) -> io::Result<[bool; N]> {
+    use rustix::event::{FdSetElement, FdSetIter, fd_set_insert, fd_set_num_elements, select};
     use std::os::fd::AsRawFd;
-    let raw = fd.as_raw_fd();
+    let raws = fds.map(|fd| fd.as_raw_fd());
+    let nfds = raws.iter().max().map_or(0, |m| m + 1);
     let ts = timeout.map(|d| Timespec { tv_sec: d.as_secs() as _, tv_nsec: d.subsec_nanos() as _ });
     loop {
-        let mut set = vec![FdSetElement::default(); fd_set_num_elements(1, raw + 1)];
-        fd_set_insert(&mut set, raw);
+        let mut set = vec![FdSetElement::default(); fd_set_num_elements(N, nfds)];
+        for raw in raws {
+            fd_set_insert(&mut set, raw);
+        }
         let (read_set, write_set) = if write { (None, Some(&mut set[..])) } else { (Some(&mut set[..]), None) };
-        // SAFETY: the only fd in the set is `fd`, which is open (borrowed).
-        match unsafe { select(raw + 1, read_set, write_set, None, ts.as_ref()) } {
-            Ok(n) => return Ok(n > 0),
+        // SAFETY: the set holds only `fds`, which are open (borrowed).
+        match unsafe { select(nfds, read_set, write_set, None, ts.as_ref()) } {
+            Ok(0) => return Ok([false; N]),
+            Ok(_) => {
+                let ready: Vec<_> = FdSetIter::new(&set).collect();
+                return Ok(raws.map(|raw| ready.contains(&raw)));
+            }
             Err(rustix::io::Errno::INTR) => continue,
             Err(e) => return Err(e.into()),
         }
@@ -248,9 +262,87 @@ impl Read for TtyReader {
     }
 }
 
-impl InputSource for TtyReader {
+/// Wakes the input thread up: a pipe, both ends close-on-exec (no child
+/// gets them) and non-blocking (waking up never waits, nor does emptying
+/// it). The ends stay together, so a write never finds the reading end
+/// closed (no `EPIPE`, no `SIGPIPE`).
+struct WakePipe {
+    read: OwnedFd,
+    write: OwnedFd,
+}
+
+impl WakePipe {
+    fn new() -> io::Result<Self> {
+        // std's pipes are close-on-exec everywhere (on macOS set right after
+        // `pipe`, which has no flags there).
+        let (read, write) = std::io::pipe()?;
+        let (read, write) = (OwnedFd::from(read), OwnedFd::from(write));
+        rustix::io::ioctl_fionbio(&read, true)?;
+        rustix::io::ioctl_fionbio(&write, true)?;
+        Ok(Self { read, write })
+    }
+
+    fn wake(&self) {
+        // Full (`EAGAIN`): already woken up.
+        let _ = rustix::io::write(&self.write, &[1]);
+    }
+
+    fn empty(&self) {
+        let mut buf = [0u8; 64];
+        while matches!(rustix::io::read(&self.read, &mut buf), Ok(n) if n > 0) {}
+    }
+}
+
+/// The running input thread's wake-up pipe (a new one per thread).
+static INPUT_WAKE: Mutex<Option<Arc<WakePipe>>> = Mutex::new(None);
+
+/// Wake the input thread up (to notice that it is stopped).
+pub(super) fn wake_input() {
+    if let Some(pipe) = INPUT_WAKE.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        pipe.wake();
+    }
+}
+
+/// The input thread's source: the terminal, and the pipe that wakes it up.
+struct InputReader {
+    tty: TtyReader,
+    wake: Arc<WakePipe>,
+}
+
+impl InputReader {
+    /// `tty` with a new wake-up pipe, the one [`wake_input`] writes to.
+    fn installed(tty: TtyReader) -> io::Result<Self> {
+        let wake = Arc::new(WakePipe::new()?);
+        *INPUT_WAKE.lock().unwrap_or_else(|e| e.into_inner()) = Some(wake.clone());
+        Ok(Self { tty, wake })
+    }
+
+    fn read_or_woken(&mut self, buf: &mut [u8], timeout: Option<Duration>) -> io::Result<Option<usize>> {
+        let [tty, woken] = wait_fds([self.tty.file.as_fd(), self.wake.read.as_fd()], false, timeout)?;
+        if woken {
+            // Stopped: what the terminal sends now is not input (the
+            // replies read on exit). Counts as a timeout.
+            self.wake.empty();
+            return Ok(None);
+        }
+        if !tty {
+            return Ok(None);
+        }
+        match rustix::io::read(self.tty.file.as_fd(), buf) {
+            Ok(n) => Ok(Some(n)),
+            Err(rustix::io::Errno::INTR | rustix::io::Errno::AGAIN) => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+}
+
+impl InputSource for InputReader {
     fn read(&mut self, buf: &mut [u8], timeout: Duration) -> io::Result<Option<usize>> {
-        read_timeout(self.file.as_fd(), buf, Some(timeout))
+        self.read_or_woken(buf, Some(timeout))
+    }
+
+    fn read_idle(&mut self, buf: &mut [u8]) -> io::Result<Option<usize>> {
+        self.read_or_woken(buf, None)
     }
 }
 
@@ -280,7 +372,7 @@ pub fn spawn_input<T: Send + 'static>(
             }
         })?;
     }
-    super::spawn_input_thread(reader, pixel_mouse, tx, map)
+    super::spawn_input_thread(InputReader::installed(reader)?, pixel_mouse, tx, map)
 }
 
 /// Redirects the process's stdout and stderr (file descriptors 1 and 2) to a
@@ -331,10 +423,74 @@ mod tests {
         let (reader, mut writer) = std::io::pipe().unwrap();
         writer.write_all(b"q").unwrap();
         drop(writer);
-        let mut reader = TtyReader { file: File::from(std::os::fd::OwnedFd::from(reader)) };
+        let tty = TtyReader { file: File::from(OwnedFd::from(reader)) };
+        let mut reader = InputReader { tty, wake: Arc::new(WakePipe::new().unwrap()) };
         super::super::input_loop(&mut reader, false, &tx, &|e| e, &AtomicBool::new(false));
         let events: Vec<_> = rx.try_iter().collect();
         assert!(matches!(events[..], [TermEvent::Input(_), TermEvent::Terminate]), "{events:?}");
+    }
+
+    /// A pty's slave in raw mode (as the terminal is while termpix runs),
+    /// and its master.
+    fn raw_pty() -> (OwnedFd, File) {
+        use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
+        let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).unwrap();
+        grantpt(&master).unwrap();
+        unlockpt(&master).unwrap();
+        let name = ptsname(&master, Vec::new()).unwrap();
+        let slave = OpenOptions::new().read(true).write(true).open(name.to_str().unwrap()).unwrap();
+        let mut raw = termios::tcgetattr(&slave).unwrap();
+        raw.make_raw();
+        termios::tcsetattr(&slave, OptionalActions::Now, &raw).unwrap();
+        (master, slave)
+    }
+
+    /// The input thread's source, counting the reads that came back while
+    /// nothing was pending.
+    struct Counted(InputReader, Arc<std::sync::atomic::AtomicUsize>);
+
+    impl InputSource for Counted {
+        fn read(&mut self, buf: &mut [u8], timeout: Duration) -> io::Result<Option<usize>> {
+            self.0.read(buf, timeout)
+        }
+
+        fn read_idle(&mut self, buf: &mut [u8]) -> io::Result<Option<usize>> {
+            let read = self.0.read_idle(buf);
+            self.1.fetch_add(1, Ordering::SeqCst);
+            read
+        }
+    }
+
+    /// The only test of the input thread itself (its state is the
+    /// process's): idle, it sleeps; a lone `ESC` still becomes Escape after
+    /// the wait for more; stopping it ends it at once.
+    #[test]
+    #[cfg_attr(miri, ignore = "Miri cannot open a tty")]
+    fn the_input_thread_sleeps_until_input_comes_or_it_is_stopped() {
+        use crate::input::{Event, KeyCode};
+        use std::time::Instant;
+        let (master, slave) = raw_pty();
+        let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let source = Counted(InputReader::installed(TtyReader { file: slave }).unwrap(), reads.clone());
+        let (tx, rx) = std::sync::mpsc::channel();
+        super::super::spawn_input_thread(source, false, tx, |e| e).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(reads.load(Ordering::SeqCst), 0, "woke up while idle");
+
+        let sent = Instant::now();
+        rustix::io::write(&master, b"\x1b").unwrap();
+        let ev = rx.recv_timeout(Duration::from_secs(2)).expect("Escape");
+        let waited = sent.elapsed();
+        assert!(matches!(&ev, TermEvent::Input(Event::Key(k)) if k.code == KeyCode::Escape), "{ev:?}");
+        assert!(waited >= Duration::from_millis(20), "reported before more could come: {waited:?}");
+        assert!(waited < Duration::from_millis(200), "{waited:?}");
+
+        let stopping = Instant::now();
+        super::super::stop_input();
+        let took = stopping.elapsed();
+        assert!(!super::super::INPUT_RUNNING.load(Ordering::SeqCst), "still running");
+        assert!(took < Duration::from_millis(50), "stopping took {took:?}");
+        assert!(rx.try_recv().is_err(), "nothing more");
     }
 
     #[test]

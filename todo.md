@@ -791,6 +791,13 @@ server on one `Session`). Next and open:
   Measure real TikZ/pgfplots documents first; then maybe render such pages
   through a MuPDF-device-to-`vello_cpu` translation.
 - Two-page (spread) layout.
+- Idle wakeups on Windows: the input thread of a tty client
+  (`crates/termpix/src/tty/windows.rs`) still wakes up every 50 ms
+  (`InputSource::read_idle`'s default in `crates/termpix/src/tty.rs`), to
+  notice the stop and a resize (`resized()`). On Unix it sleeps until
+  input comes or a pipe wakes it up. Waiting on the console's input
+  handle together with an event set by `stop_input` (and resizes taken
+  from the console's input records) would let it sleep too.
 - Markdown viewer (`doc/design/markdown-viewer.md`): built (2026-11-09:
   text and graphics modes, links, images, search, zoom, the outline; in the
   graphics mode pinch zoom and, since 2026-11-18, text selection and copy).

@@ -182,6 +182,9 @@ static INPUT_RUNNING: AtomicBool = AtomicBool::new(false);
 /// the last queries are read on exit: they are not input).
 fn stop_input() {
     INPUT_STOP.store(true, Ordering::SeqCst);
+    // On Unix it sleeps until input comes: wake it up.
+    #[cfg(unix)]
+    unix::wake_input();
     let deadline = Instant::now() + Duration::from_millis(300);
     while INPUT_RUNNING.load(Ordering::SeqCst) && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(5));
@@ -196,6 +199,14 @@ trait InputSource {
     /// Read available bytes, waiting at most `timeout`: `None` on timeout,
     /// `Some(0)` at end of file.
     fn read(&mut self, buf: &mut [u8], timeout: Duration) -> io::Result<Option<usize>>;
+
+    /// Read available bytes with nothing pending: as [`Self::read`], waiting
+    /// until input comes or the thread is stopped, `None` for the latter.
+    /// By default (Windows) it waits in slices, to notice the stop (and a
+    /// resize); the Unix terminal is woken up instead ([`stop_input`]).
+    fn read_idle(&mut self, buf: &mut [u8]) -> io::Result<Option<usize>> {
+        self.read(buf, Duration::from_millis(50))
+    }
 
     /// Whether the window's size changed since the last call (where no
     /// signal says so: Windows).
@@ -248,12 +259,9 @@ fn input_loop<T>(
     let mut parser = Parser::new();
     parser.set_pixel_mouse(pixel_mouse);
     let mut buf = [0u8; 4096];
-    // Wake up now and then to notice `stop` (and, on Windows, a resize).
-    let idle = Duration::from_millis(50);
     while !stop.load(Ordering::SeqCst) {
         let pending = parser.has_pending();
-        let timeout = if pending { ESC_TIMEOUT } else { idle };
-        let read = source.read(&mut buf, timeout);
+        let read = if pending { source.read(&mut buf, ESC_TIMEOUT) } else { source.read_idle(&mut buf) };
         let mut events = Vec::new();
         if source.resized() {
             events.push(TermEvent::WindowChanged);
