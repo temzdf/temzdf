@@ -16,7 +16,7 @@ use termpix_core::geom::Rect;
 use termpix_core::raster::{RgbaImage, RgbaRef, blit};
 use termpix_core::viewport::Viewport;
 
-use crate::doc_cache::{DocCache, LAYER_BACKGROUND, dequantize, quantize};
+use crate::doc_cache::{BACKGROUND_KEYS, DocCache, LAYER_BACKGROUND, dequantize, quantize};
 pub use crate::doc_cache::{LAYER_KEYS_END, Need, RenderJob, Rendered, TILE, TileKey, TileKind};
 use crate::document::{Document, SharedDocument};
 use crate::layout::{Layout, View};
@@ -60,7 +60,8 @@ const Z_STAND_IN: i32 = -1_073_741_885;
 const Z_TILE: i32 = -1_073_741_880;
 const BACKGROUND: [u8; 4] = [0x3a, 0x3a, 0x3a, 0xff];
 /// Layers of the [`Peek`] window: a tile shown there and in the page view
-/// needs a second layer key.
+/// needs a second layer key. Its background takes the first
+/// `BACKGROUND_KEYS`, its tiles the ones after.
 const LAYER_PEEK: u32 = 0xf800_0000;
 
 /// A second window onto the document, drawn from the same tiles at the same
@@ -75,6 +76,25 @@ pub struct Peek {
     pub z: i32,
 }
 
+/// Cover `area` with the background image (`TILE` square) placed unscaled
+/// in a grid from its top-left corner, the pieces along the right and bottom
+/// edges cut to fit; their layer keys go from `key` (at most
+/// `BACKGROUND_KEYS`, which cover any screen there is).
+fn background_grid(image: ImageKey, area: Rect, key: u32, z: i32, layers: &mut Vec<Layer>) {
+    let mut n = 0;
+    for y in (0..area.h).step_by(TILE as usize) {
+        for x in (0..area.w).step_by(TILE as usize) {
+            if n == BACKGROUND_KEYS {
+                return;
+            }
+            let (w, h) = (TILE.min(area.w - x), TILE.min(area.h - y));
+            let dst = Rect::new(area.x + x as i32, area.y + y as i32, w, h);
+            layers.push(Layer { key: key + n, image, src: Rect::new(0, 0, w, h), dst, z });
+            n += 1;
+        }
+    }
+}
+
 pub struct Viewer {
     /// Tells views of one document apart (see `TileCache::begin_frame`).
     id: u64,
@@ -86,10 +106,14 @@ pub struct Viewer {
     pub viewport: Viewport,
     /// Frames built so far (stand-ins not shown in the latest one are dropped).
     frame_no: u64,
-    /// Page-area-sized background image and its size. Not a scaled 1x1 image:
-    /// terminals filter scaled images against a transparent border (kitty
-    /// darkens half a source pixel along each edge, i.e. half the screen).
-    background: Option<(ImageKey, u32, u32)>,
+    /// The background: one `TILE`-sized square of `BACKGROUND`, made once and
+    /// placed unscaled in a grid over the page area (see
+    /// [`background_grid`]). Not a scaled 1x1 image: terminals filter scaled
+    /// images against a transparent border (kitty darkens half a source
+    /// pixel along each edge, i.e. half the screen). Nor one the size of the
+    /// page area: 14.7 MB at 2560x1440, in the session and again in the
+    /// terminal, made and sent again at every step of a resize.
+    background: Option<ImageKey>,
     /// Left edge of the page area on screen (pixels), e.g. right of a sidebar.
     origin_x: i32,
     /// Keep the zoom at fit-width when the page area changes.
@@ -178,7 +202,7 @@ impl Viewer {
 
     /// The view is closed: drop its own images (background, stand-ins).
     pub fn release(&mut self, images: &mut Images) {
-        if let Some((id, ..)) = self.background.take() {
+        if let Some(id) = self.background.take() {
             images.remove(id);
         }
         for (_, c) in self.composed.drain() {
@@ -512,25 +536,10 @@ impl Viewer {
         let screen = Rect::new(ox, 0, view.screen_w as u32, view.screen_h as u32);
         let mut layers = Vec::new();
 
-        let (sw, sh) = (screen.w.max(1), screen.h.max(1));
-        let bg = match self.background {
-            Some((id, w, h)) if (w, h) == (sw, sh) => id,
-            old => {
-                if let Some((id, ..)) = old {
-                    images.remove(id);
-                }
-                let id = images.add(sw, sh, BACKGROUND.repeat(sw as usize * sh as usize));
-                self.background = Some((id, sw, sh));
-                id
-            }
-        };
-        layers.push(Layer {
-            key: LAYER_BACKGROUND,
-            image: bg,
-            src: Rect::new(0, 0, sw, sh),
-            dst: screen,
-            z: Z_BACKGROUND,
-        });
+        let bg = *self
+            .background
+            .get_or_insert_with(|| images.add(TILE, TILE, BACKGROUND.repeat(TILE as usize * TILE as usize)));
+        background_grid(bg, screen, LAYER_BACKGROUND, Z_BACKGROUND, &mut layers);
 
         let top = view.scroll_y / view.scale;
         let bottom = (view.scroll_y + view.screen_h) / view.scale;
@@ -629,7 +638,7 @@ impl Viewer {
         // The peek window's work goes first, and only once.
         let mut peek_needs = Vec::new();
         if let Some(peek) = self.peek {
-            self.peek_frame(&peek, bg, (sw, sh), scale_q, &mut layers, &mut peek_needs);
+            self.peek_frame(&peek, bg, scale_q, &mut layers, &mut peek_needs);
             let dup = |n: &Need| {
                 peek_needs.iter().any(|p| match (p, n) {
                     (Need::LoadPage(a), Need::LoadPage(b)) => a == b,
@@ -676,20 +685,11 @@ impl Viewer {
 
     /// Layers of the peek window: the background, then the visible parts of
     /// the tiles under it; missing tiles and display lists become needs.
-    fn peek_frame(
-        &mut self,
-        p: &Peek,
-        bg: ImageKey,
-        bg_size: (u32, u32),
-        scale_q: u32,
-        layers: &mut Vec<Layer>,
-        needs: &mut Vec<Need>,
-    ) {
+    fn peek_frame(&mut self, p: &Peek, bg: ImageKey, scale_q: u32, layers: &mut Vec<Layer>, needs: &mut Vec<Need>) {
         let r = p.rect;
-        let bg_src = Rect::new(0, 0, r.w.min(bg_size.0), r.h.min(bg_size.1));
-        layers.push(Layer { key: LAYER_PEEK, image: bg, src: bg_src, dst: r, z: p.z });
+        background_grid(bg, r, LAYER_PEEK, p.z, layers);
         let scale = dequantize(scale_q);
-        let mut key = LAYER_PEEK + 1;
+        let mut key = LAYER_PEEK + BACKGROUND_KEYS;
         for page in self.peek_pages(p) {
             let Some(list) = self.cache().display_list(page) else {
                 if !self.cache().is_requested(page) {
@@ -876,6 +876,110 @@ mod tests {
                         v.rendered(images, Rendered { key: job.key, width: job.area.w, height: job.area.h, pixels });
                     }
                     Need::Queued(_) => {}
+                }
+            }
+        }
+    }
+
+    /// `layers` cover `area` exactly (no gaps, no overlaps), each its image
+    /// from the top-left corner, unscaled.
+    fn assert_cover(layers: &[Layer], area: Rect) {
+        let mut covered = 0u64;
+        for (i, a) in layers.iter().enumerate() {
+            assert_eq!((a.src.x, a.src.y, a.src.w, a.src.h), (0, 0, a.dst.w, a.dst.h), "unscaled: {a:?}");
+            assert_eq!(a.dst.intersect(&area), Some(a.dst), "inside {area:?}: {a:?}");
+            for b in &layers[i + 1..] {
+                assert!(a.dst.intersect(&b.dst).is_none(), "overlap: {a:?} {b:?}");
+            }
+            covered += a.dst.w as u64 * a.dst.h as u64;
+        }
+        assert_eq!(covered, area.w as u64 * area.h as u64, "gaps in {area:?}");
+    }
+
+    #[test]
+    fn the_background_is_one_small_image_in_a_grid_made_once() {
+        let doc = pdf::open(&pdf::fixture("sample.pdf")).unwrap();
+        let bounds = pdf::doc_info(&doc).unwrap().bounds;
+        let mut v = Viewer::new(bounds, 1300, 700);
+        let mut images = Images::new();
+        let mut image = None;
+        // Odd sizes and a page area right of a sidebar, not on a cell edge.
+        for (x, w, h) in [(0, 1300, 700), (37, 1263, 700), (37, 2560, 1440), (0, 300, 200), (5, 7680, 4320)] {
+            v.set_area(x, w, h);
+            let (layers, _) = v.frame(&mut images);
+            let bg: Vec<Layer> = layers.iter().filter(|l| l.z == Z_BACKGROUND).copied().collect();
+            assert_cover(&bg, Rect::new(x, 0, w, h));
+            let keys: std::collections::HashSet<u32> = bg.iter().map(|l| l.key).collect();
+            assert_eq!(keys.len(), bg.len(), "keys unique");
+            assert!(keys.iter().all(|k| (LAYER_BACKGROUND..LAYER_BACKGROUND + BACKGROUND_KEYS).contains(k)));
+            let first = bg[0].image;
+            assert!(bg.iter().all(|l| l.image == first), "one image");
+            let img = images.get(first).unwrap();
+            assert_eq!((img.width, img.height), (TILE, TILE));
+            assert_eq!(*image.get_or_insert(first), first, "the same image at every size");
+            // Made once: no update of it after the first frame.
+            let updates = images.take_updates();
+            let again = updates.iter().filter(|u| match u {
+                temzdf_scene::ImageUpdate::Set(k, _) | temzdf_scene::ImageUpdate::Remove(k) => *k == first,
+            });
+            assert_eq!(again.count(), usize::from(x == 0 && w == 1300), "{w}x{h}");
+        }
+        v.release(&mut images);
+        assert!(images.get(image.unwrap()).is_none(), "released with the view");
+    }
+
+    #[test]
+    fn the_peek_windows_background_covers_it_in_its_own_keys() {
+        let doc = pdf::open(&pdf::fixture("sample.pdf")).unwrap();
+        let bounds = pdf::doc_info(&doc).unwrap().bounds;
+        let mut v = Viewer::new(bounds, 1300, 700);
+        let mut images = Images::new();
+        let rect = Rect::new(103, 51, 777, 555);
+        v.peek = Some(Peek { rect, scroll_x: 20.0, scroll_y: 30.0, z: 5 });
+        settle(&mut v, &mut images, &doc);
+        let (layers, _) = v.frame(&mut images);
+        let bg: Vec<Layer> = layers.iter().filter(|l| l.z == 5).copied().collect();
+        assert_cover(&bg, rect);
+        let main_bg = layers.iter().find(|l| l.z == Z_BACKGROUND).unwrap().image;
+        assert!(bg.iter().all(|l| l.image == main_bg), "the view's background");
+        assert!(bg.iter().all(|l| (LAYER_PEEK..LAYER_PEEK + BACKGROUND_KEYS).contains(&l.key)));
+        let tiles: Vec<&Layer> = layers.iter().filter(|l| l.z == 6).collect();
+        assert!(!tiles.is_empty(), "the peek window shows tiles");
+        assert!(tiles.iter().all(|l| l.key >= LAYER_PEEK + BACKGROUND_KEYS), "after the background's keys");
+        // The page view's tiles too.
+        let tiles: Vec<&Layer> = layers.iter().filter(|l| l.z == Z_TILE).collect();
+        assert!(!tiles.is_empty(), "the page view shows tiles");
+        assert!(tiles.iter().all(|l| l.key >= LAYER_BACKGROUND + BACKGROUND_KEYS), "after the background's keys");
+    }
+
+    #[test]
+    fn the_background_grid_shows_no_seams_in_the_mock_terminal() {
+        // 1263x800 from x = 37: pieces cut on both edges, none on a cell edge.
+        let g = Geometry { cols: 130, rows: 40, cell: CellSize { width: 10, height: 20 } };
+        let area = Rect::new(37, 0, 1263, 800);
+        let doc = pdf::open(&pdf::fixture("sample.pdf")).unwrap();
+        let bounds = pdf::doc_info(&doc).unwrap().bounds;
+        for backend in
+            [Backend::Layered, Backend::composited(), Backend::composited_strips(2), Backend::placeholders(2)]
+        {
+            let mut v = Viewer::new(bounds.clone(), area.w, area.h);
+            v.set_area(area.x, area.w, area.h);
+            let mut images = Images::new();
+            let (layers, _) = v.frame(&mut images);
+            // The background alone (pages would cover it).
+            let bg: Vec<Layer> = layers.into_iter().filter(|l| l.z == Z_BACKGROUND).collect();
+            let mut comp = Compositor::new(backend, Medium::Direct { compress: false }, g);
+            let mut presenter = Presenter::new();
+            presenter.sync(&mut comp, &mut images);
+            let mut out = Vec::new();
+            comp.present(&presenter.layers(&bg), &mut out).unwrap();
+            let mut term = MockTerminal::new(g, [0, 0, 0, 255]);
+            term.feed(&out);
+            let screen = term.render();
+            for y in 0..g.height_px() {
+                for x in 0..g.width_px() {
+                    let want = if (x as i32) < area.x { [0, 0, 0, 255] } else { BACKGROUND };
+                    assert_eq!(screen.pixel(x, y), want, "{backend:?} at ({x}, {y})");
                 }
             }
         }

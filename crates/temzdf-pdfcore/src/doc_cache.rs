@@ -19,8 +19,13 @@ const TILE_BUDGET: usize = 192 << 20;
 /// Display lists kept at most (about 70 KiB each for a LaTeX text page, and
 /// 0.2 ms to load again); the ones farthest from the view go first.
 pub const MAX_LISTS: usize = 256;
-/// Layer key of a view's background; tile and stand-in placement keys follow.
+/// Layer keys of a view's background, one per piece of its grid (see
+/// `temzdf-pdfview`'s `viewer.rs`): from `LAYER_BACKGROUND`, at most
+/// `BACKGROUND_KEYS` of them. Tile and stand-in placement keys follow.
 pub const LAYER_BACKGROUND: u32 = 1;
+/// Enough for a 16384x16384-pixel screen in `TILE`-sized pieces (an 8K one,
+/// 7680x4320, takes 15x9).
+pub const BACKGROUND_KEYS: u32 = 1024;
 /// Layer keys at or above this are reserved for UI chrome (see `temzdf-pdfview`'s `pane.rs`).
 pub const LAYER_KEYS_END: u32 = 0xf000_0000;
 
@@ -101,7 +106,7 @@ impl DocCache {
             lists_requested: HashSet::new(),
             failed_pages: HashSet::new(),
             failed_tiles: HashSet::new(),
-            tiles: TileCache::new(TILE_BUDGET, LAYER_BACKGROUND + 1..LAYER_KEYS_END),
+            tiles: TileCache::new(TILE_BUDGET, LAYER_BACKGROUND + BACKGROUND_KEYS..LAYER_KEYS_END),
             generation: 0,
             max_lists: MAX_LISTS,
         }

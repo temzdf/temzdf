@@ -381,7 +381,8 @@ are sent, since zellij forwards images uncompressed); WezTerm whole-frame
   sRGB source-over (255,176,105). Scaled images are filtered against a
   transparent border, darkening half a source pixel along each edge, so a 1x1
   image stretched over the screen faded to black over half the screen width;
-  the background is now a screen-sized image. (Found by `expect` in e2e.)
+  the background is now one 512x512 image placed unscaled in a grid (the
+  pieces along the edges cropped). (Found by `expect` in e2e.)
 - WezTerm (nixpkgs build) uses 10x22 px cells at its default font, so
   `scripts/e2e.sh` sizes its window as height/22 rows.
 - WezTerm nightly garbles Composited output sent as several strip images (black
