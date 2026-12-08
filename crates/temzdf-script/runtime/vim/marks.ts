@@ -16,9 +16,10 @@
 import { action } from "temzdf";
 import type { Position } from "temzdf";
 import * as z from "zod/mini";
+import { focusedPaneInfo } from "../lib/panes";
 import { guard, isNullish } from "../lib/validate";
 import { state } from "./state";
-import { clampNormal, cmp, cursor, lastLine, pos, setCursor, t } from "./util";
+import { clampNormal, cmp, cursor, isTextPane, lastLine, pos, setCursor, t } from "./util";
 
 const NS = "vim-marks";
 const MARKS = "vim.marks";
@@ -244,6 +245,17 @@ export function recordJump(from: Position): void {
   const j = jumpsOf();
   push(j, from);
   saveJumps(j);
+}
+
+/** The focused pane is about to show buffer `to` (undefined: not known
+ * yet, a file :edit opens): the cursor goes into the jump list, as Vim's
+ * buffer commands set the previous context mark. Not when `to` is the
+ * buffer shown (Vim's :b of the current buffer does nothing; its :edit
+ * of the current file records), nor in a pane without text. */
+export function recordBufferJump(to?: number): void {
+  const p = focusedPaneInfo(action);
+  if (p === undefined || p.buffer === to || !isTextPane(p.id, p.kind)) return;
+  recordJump(cursor());
 }
 
 /** <C-o> (`delta` < 0) and <C-i>: through the jump list, `count` entries;

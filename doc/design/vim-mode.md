@@ -69,8 +69,10 @@ user's.
   when the pane closes; one pushed out of the list, of any buffer, is
   deleted then, as is a file mark's old one when it is set again elsewhere
   or deleted, 2026-12-09): `G`, `gg`, `%`, `(`, `)`, `{`, `}`, `H`, `M`, `L`,
-  marks, searches (`/ ? n N * #`) and `:N` leave an entry where they began
-  (others on that line go); `<C-o>` goes back (taking the cursor's place
+  marks, searches (`/ ? n N * #`), `:N` and the commands that show another
+  buffer (`:enew`, `:e`, `:bn`, `:bp`, `:b N`; as in Vim, `:e` of the
+  file shown too, `:b` of the buffer shown not; 2026-12-09) leave an
+  entry where they began (others on that line go); `<C-o>` goes back (taking the cursor's place
   along first), `<C-i>` and `<Tab>` forward, showing another buffer's entry
   in the pane.
 - Macros (`macros.ts`): `q{a-z0-9}` records the keys typed (`A`-`Z`

@@ -13,7 +13,7 @@ import pwd from "temzdf/pwd";
 import type { PwdScope } from "temzdf/pwd";
 import { operate } from "./operators";
 import { convert } from "./pattern";
-import { deleteMarks, listMarks, markLine, recordJump, setMark } from "./marks";
+import { deleteMarks, listMarks, markLine, recordBufferJump, recordJump, setMark } from "./marks";
 import { find, noHighlight } from "./search";
 import { options, state } from "./state";
 import { cursor, firstNonBlank, isTextPane, lastLine, lineEnd, pos, t, text } from "./util";
@@ -113,6 +113,7 @@ function cycleBuffer(delta: number, count: number): void {
   if (i < 0) i = 0;
   const n = list.length;
   i = (((i + delta * count) % n) + n) % n;
+  recordBufferJump(list[i].id);
   action.showBuffer(list[i].id, action.focusedPane());
 }
 
@@ -498,6 +499,8 @@ export function exCommands(add: Define["command"]): void {
       const [bang, arg] = bangArg(c.args);
       const pane = focusedPaneInfo(action);
       if (arg !== "") {
+        // Vim records the place even for the file shown.
+        recordBufferJump();
         action.openFile(pwd.resolve(arg), { pane: pane?.id });
       } else if (pane?.kind === "pdf" || pane?.kind === "markdown") {
         // Read again and watched again (nothing unsaved: ! or not).
@@ -505,6 +508,7 @@ export function exCommands(add: Define["command"]): void {
       } else if (pane?.kind !== "edit") {
         throw new Error("E32: No file name");
       } else if (bang || !isModified(pane.buffer)) {
+        recordBufferJump();
         action.reload();
       } else {
         throw new Error("E37: No write since last change (add ! to override)");
@@ -516,7 +520,14 @@ export function exCommands(add: Define["command"]): void {
   add("vsplit", (c) => splitPane(true, focusedBuffer(), bangArg(c.args)[1]), { shortName: "vs" });
   add("new", (c) => splitPane(false, action.newBuffer(), bangArg(c.args)[1]));
   add("vnew", (c) => splitPane(true, action.newBuffer(), bangArg(c.args)[1]), { shortName: "vne" });
-  add("enew", () => action.showBuffer(action.newBuffer(), action.focusedPane()), { shortName: "ene" });
+  add(
+    "enew",
+    () => {
+      recordBufferJump();
+      action.showBuffer(action.newBuffer(), action.focusedPane());
+    },
+    { shortName: "ene" },
+  );
   // :terminal: a shell in the focused pane, instead of what it shows (Vim's
   // ++curwin); no command or options yet.
   add(
@@ -564,7 +575,9 @@ export function exCommands(add: Define["command"]): void {
       // :3b: the range is a buffer's number, not a line.
       if (arg === "" && c.range === undefined) return;
       const n = arg !== "" ? arg : String(resolveRange(c.range!, env).last + 1);
-      action.showBuffer(bufferNamed(n), action.focusedPane());
+      const to = bufferNamed(n);
+      recordBufferJump(to);
+      action.showBuffer(to, action.focusedPane());
     },
     { shortName: "b", prefix: "vim-range", complete: "buffer" },
   );
