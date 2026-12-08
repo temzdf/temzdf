@@ -37,6 +37,15 @@ server on one `Session`). Next and open:
   a socket or lock file replaced at the same path is told apart. Then
   drop "not yet run on Windows" from `doc/design/session-server.md`
   (2026-12-05).
+- [ ] Move the remaining buffer-only actions from `action.text` to
+  `action.buffer` (`{ buffer? }`, `doc/design/scripting.md`, decision 35;
+  only decorations moved, 2026-12-05): `lineCount`, `line`, `getText`,
+  `offsetAt`, `positionAt`, `info`, `search`, `searchAll`, `findPair`,
+  `wordchars`, `setWordchars`. Decide what `search` and `findPair` start
+  from without a pane's cursor. Decide where `edit`, `insert`, `delete`,
+  `replace`, `undo`, `redo`, `undoBegin`, `undoEnd`, `undoBoundary` and
+  `recover` go: they use the editing pane for its cursor and undo steps
+  (`text_apply` in `crates/temzdf-server/src/session/text.rs`).
 - [ ] Restarting the script host from the command line (for example
   `temzdf restart-host [-s NAME]`), which the server accepts even while
   the host is busy (the configuration loading, a mapped function

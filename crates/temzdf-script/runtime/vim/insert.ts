@@ -27,11 +27,13 @@ export function startInsert(
 ): void {
   if (!groupStarted) t.undoBegin();
   const at = cursor();
-  const mark = t.addDecoration({ start: at, end: at }, { namespace: "vim-insert" });
+  insertPane = action.focusedPane();
+  // The pane's own: abandonInsert clears it there, and it goes with the
+  // pane.
+  const mark = action.buffer.addDecoration({ start: at, end: at }, { namespace: "vim-insert", pane: insertPane });
   state.insert = { mark, replay: null, count, block };
   insertReplay = replay;
   insertPrefix = prefix;
-  insertPane = action.focusedPane();
   action.switchMode("vim/insert");
 }
 
@@ -46,13 +48,13 @@ export function endInsert(): void {
   state.insert = null;
   let typed = "";
   if (ins !== null) {
-    const d = t.decoration(ins.mark);
+    const d = action.buffer.decoration(ins.mark);
     const c = cursor();
     if (!isNullish(d) && cmp(d.range.start, c) < 0) typed = text({ start: d.range.start, end: c });
     // ^ where it was left; [ ] and . what was typed.
     setMark("^", c);
     if (!isNullish(d)) setChanged(min(d.range.start, c), c, true);
-    t.clearNamespace("vim-insert");
+    action.buffer.clearNamespace("vim-insert");
     if (ins.block !== undefined && !isNullish(d)) {
       endBlockInsert(ins.block, typed, d.range.start);
       return;
@@ -156,7 +158,7 @@ export function abandonInsert(): void {
   const pane = insertPane;
   try {
     if (!isNullish(pane)) {
-      t.clearNamespace("vim-insert", { pane });
+      action.buffer.clearNamespace("vim-insert", { pane });
       t.undoEnd({ pane });
     }
   } catch {

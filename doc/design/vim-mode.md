@@ -138,8 +138,9 @@ user's.
   replacements; all of them are one undo step.
 - `incsearch` (on by default): while `/` or `?` is typed, an
   `onChange` of its prompt runs a search from where the command line
-  opened; the text pane's cursor goes to the match (`IncSearch`), every
-  match is highlighted with `hlsearch`, and the cursor goes back when
+  opened; the text pane's cursor goes to the match (`IncSearch`, shown in
+  that pane alone, as in Vim; 2026-12-09), every match is highlighted
+  with `hlsearch`, and the cursor goes back when
   nothing matches, on `<Esc>`, and before `<CR>` searches. Not for `:s`
   (Neovim's `inccommand`).
 - Hooks only read (the framework's rule): the cursor's shape following the

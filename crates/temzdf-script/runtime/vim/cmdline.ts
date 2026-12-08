@@ -55,12 +55,14 @@ export function openCmdline(kind: "/" | "?" | ":", count: number | null): void {
 
 // incsearch: while a search is typed, the text pane's cursor goes to the
 // first match from where it began (IncSearch), every match highlighted
-// with hlsearch; back there when nothing matches, or on <Esc>.
+// with hlsearch; back there when nothing matches, or on <Esc>. The match is
+// the pane's own decoration (shown there alone, as in Vim; a Markdown
+// viewer's drawing is reached through the pane).
 const INC = "vim-incsearch";
 
 function preview(o: NonNullable<typeof open>, text: string): void {
   const pane = { pane: o.pane };
-  t.clearNamespace(INC, pane);
+  action.buffer.clearNamespace(INC, pane);
   const back = () => {
     t.setCursor(o.origin, pane);
     restoreHighlight();
@@ -86,7 +88,7 @@ function preview(o: NonNullable<typeof open>, text: string): void {
     return;
   }
   t.setCursor(r.range.start, pane);
-  t.addDecoration(r.range, { style: "IncSearch", namespace: INC, pane: o.pane });
+  action.buffer.addDecoration(r.range, { style: "IncSearch", namespace: INC, pane: o.pane });
   if (options.hlsearch) action.highlightPattern("vim-search", rust, "Search");
 }
 
@@ -97,7 +99,7 @@ function finish(o: Open, line: string, run: boolean): void {
   open = null;
   leaveTransient();
   if (o.kind !== ":") {
-    t.clearNamespace(INC);
+    action.buffer.clearNamespace(INC);
     t.setCursor(o.origin);
   }
   if (!run) {

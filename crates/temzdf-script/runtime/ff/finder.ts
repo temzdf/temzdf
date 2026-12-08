@@ -273,9 +273,9 @@ export class Finder<T extends Detail = DetailUnit> {
     this.#frame = { buffer: frameBuffer, pane: frame };
     action.statusLine(false, frame);
     action.text.setOptions({ ...plain, highlights: { CursorUnfocused: "None" } }, { pane: frame });
-    action.text.addDecoration(
+    action.buffer.addDecoration(
       { start: { line: 1, character: 0 }, end: { line: 1, character: l.width } },
-      { style: RULE_STYLE, namespace: "ff-frame", pane: frame },
+      { style: RULE_STYLE, namespace: "ff-frame", buffer: frameBuffer },
     );
     const def = this.definition;
     this.#list = createList<T>({
@@ -319,9 +319,9 @@ export class Finder<T extends Detail = DetailUnit> {
     action.statusLine(false, pane);
     action.text.setOptions(plain, { pane });
     const zero = { line: 0, character: 0 };
-    action.text.addDecoration(
+    action.buffer.addDecoration(
       { start: zero, end: zero },
-      { virtText: [{ text: PROMPT, style: PROMPT_STYLE }], namespace: "ff-prompt", pane },
+      { virtText: [{ text: PROMPT, style: PROMPT_STYLE }], namespace: "ff-prompt", buffer },
     );
     action.text.setCursor({ line: 0, character: this.session.query.length }, { pane });
     const mine = (p: number) => p === this.#prompt?.pane || p === this.#list?.pane || p === this.#frame?.pane;

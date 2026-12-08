@@ -534,12 +534,12 @@ export class List<T extends Detail = DetailUnit> {
     else if (at !== this.#cursor) this.#moved = true;
     const selected = this.#moved ? this.#keys[at] : undefined;
     // The decorations of the lines going.
-    if (from === 0) action.text.clearNamespace(this.namespace, { pane });
+    if (from === 0) action.buffer.clearNamespace(this.namespace, { buffer: this.buffer });
     else {
       for (let l = from; l < old; l++) {
-        for (const id of this.#decos[l] ?? []) action.text.deleteDecoration(id, { pane });
+        for (const id of this.#decos[l] ?? []) action.buffer.deleteDecoration(id, { buffer: this.buffer });
         const m = this.#markDecos[l];
-        if (m !== undefined) action.text.deleteDecoration(m, { pane });
+        if (m !== undefined) action.buffer.deleteDecoration(m, { buffer: this.buffer });
       }
     }
     const labels = display.map((d) => d.label);
@@ -570,9 +570,9 @@ export class List<T extends Detail = DetailUnit> {
         const e = Math.min(dec.start + dec.length, d.label.length);
         if (e <= s) continue;
         ids.push(
-          action.text.addDecoration(
+          action.buffer.addDecoration(
             { start: { line, character: s }, end: { line, character: e } },
-            { style: dec.style, namespace: this.namespace, priority: 2, pane },
+            { style: dec.style, namespace: this.namespace, priority: 2, buffer: this.buffer },
           ),
         );
       }
@@ -595,9 +595,9 @@ export class List<T extends Detail = DetailUnit> {
     const pane = this.#pane;
     const label = this.#labels[line] ?? "";
     if (pane === undefined) return undefined;
-    return action.text.addDecoration(
+    return action.buffer.addDecoration(
       { start: { line, character: 0 }, end: { line, character: label.length } },
-      { style: "FFMarked", namespace: this.namespace, priority: 1, pane },
+      { style: "FFMarked", namespace: this.namespace, priority: 1, buffer: this.buffer },
     );
   }
 
@@ -607,7 +607,7 @@ export class List<T extends Detail = DetailUnit> {
     const line = k === undefined ? undefined : this.#index.get(keyString(k));
     if (line === undefined || this.#pane === undefined) return;
     const old = this.#markDecos[line];
-    if (old !== undefined) action.text.deleteDecoration(old, { pane: this.#pane });
+    if (old !== undefined) action.buffer.deleteDecoration(old, { buffer: this.buffer });
     this.#markDecos[line] = this.session.isMarked(item) ? this.#addMark(line) : undefined;
   }
 }

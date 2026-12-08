@@ -144,10 +144,18 @@ Following VS Code **(user)**:
   deleted by id. When the text containing it is deleted it collapses to the
   start and is flagged deleted (a Vim script treats such a mark as unset);
   undo restores its position. It has a namespace (cleared together), a
-  priority, an optional pane (shown only there) and an optional `ttl` in
-  milliseconds (a yank flash).
+  priority, an optional pane and an optional `ttl` in milliseconds (a
+  yank flash). A pane's decoration (2026-12-05) is that pane's own: shown
+  only there, listed and cleared alone when the pane is named, and
+  removed by the server when the pane closes (every close goes through
+  `discard_pane`; pane ids are never reused, so one left would never show
+  again). It stays in its buffer while the pane shows another.
+- Decorations are a buffer's: the actions are `action.buffer.*`, taking
+  the buffer by id or through a pane (a Markdown viewer's drawing has no
+  id scripts see), `doc/design/scripting.md` (decision 35).
 - The selection and the cursor are drawn above decorations.
-- Per-window lists (the jump list) are scripts holding decoration ids.
+- Per-window lists (the jump list) are scripts holding decoration ids,
+  the window's own, so they go with it.
 - `highlightPattern(ns, pattern, style)` paints matches of a pattern found
   while drawing, only in what is drawn: `hlsearch`, trailing blanks,
   `TODO`, cheap on large files.

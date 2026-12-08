@@ -840,7 +840,7 @@ impl Session {
         }
     }
 
-    /// The `text.*` commands (and the file commands of text buffers);
+    /// The `text.*` and `buffer.*` commands (and the file commands of text buffers);
     /// `None` for other names.
     pub(super) fn text_command(
         &mut self,
@@ -856,6 +856,7 @@ impl Session {
             "highlight" => self.define_highlight(args),
             "get-var" | "set-var" => self.var_command(name, args),
             n if n.starts_with("text.") => self.text_primitive(&n["text.".len()..], args),
+            n if n.starts_with("buffer.") => self.buffer_primitive(&n["buffer.".len()..], args),
             _ => return None,
         };
         Some(result.map_err(|e| format!("{}: {e}", camel(name))))
@@ -1046,6 +1047,205 @@ impl Session {
         }
     }
 
+    /// The `buffer.*` commands: a text buffer's decorations, the buffer
+    /// named by `buffer`, else the one pane `pane` shows (a Markdown
+    /// viewer's drawing), else the focused pane's. With `pane`, those of
+    /// the pane: added as its own (shown only there, gone when it closes),
+    /// listed and cleared alone.
+    fn buffer_primitive(&mut self, name: &str, args: &[ScriptValue]) -> Result<(ScriptValue, Outcome), String> {
+        // The options object, last (a position or range is not one).
+        let opts = args
+            .last()
+            .filter(|v| matches!(v, ScriptValue::Map(_)) && v.get("line").is_none() && v.get("start").is_none());
+        let pane = opts.and_then(|o| o.get("pane")).and_then(ScriptValue::as_num).map(|p| p as PaneId);
+        let buffer = opts.and_then(|o| o.get("buffer")).and_then(ScriptValue::as_num).map(|b| b as BufferId);
+        let buf = self.decoration_target(pane, buffer)?;
+        let arg_range = |i: usize| args.get(i).and_then(range);
+        let num = |i: usize| args.get(i).and_then(ScriptValue::as_num);
+        let t = &self.texts[&buf];
+        let text = t.buf.text();
+        let none = |v: ScriptValue| Ok((v, Outcome::None));
+        let redrawn = Ok((ScriptValue::Null, Outcome::Redraw));
+        match name {
+            // Decorations and marks (a mark: no width, no style).
+            "add-decoration" => {
+                let (a, b) = text.offsets(arg_range(0).ok_or("which range?")?);
+                let get = |k: &str| opts.and_then(|o| o.get(k));
+                let gravity = |k: &str| match get(k).and_then(ScriptValue::as_str) {
+                    Some("after") => temzdf_texteditor::Gravity::After,
+                    _ => temzdf_texteditor::Gravity::Before,
+                };
+                use temzdf_texteditor::VirtPos;
+                let virt_text = virt_chunks(get("virtText"), "virtText")?;
+                let virt_pos = match get("virtTextPos").and_then(ScriptValue::as_str) {
+                    None | Some("inline") => VirtPos::Inline,
+                    Some("eol") => VirtPos::Eol,
+                    Some("overlay") => VirtPos::Overlay,
+                    Some(other) => return Err(format!("virtTextPos: no {other:?} (inline, eol, overlay)")),
+                };
+                let virt_image = parse_virt_image(&self.loaded_images, get("virtImage"), "virtImage")?;
+                let conceal = match get("conceal") {
+                    None | Some(ScriptValue::Null) => None,
+                    Some(c @ ScriptValue::Map(_)) => {
+                        if text.line_of(a) != text.line_of(b) {
+                            return Err("conceal: a range within one line".into());
+                        }
+                        Some(temzdf_texteditor::Conceal {
+                            text: virt_text_or_str(c.get("text"), "conceal.text")?,
+                            image: parse_virt_image(&self.loaded_images, c.get("image"), "conceal.image")?,
+                            cursor_line: matches!(c.get("cursorLine"), Some(ScriptValue::Bool(true))),
+                        })
+                    }
+                    Some(_) => return Err("conceal: { text?, image?, cursorLine? }".into()),
+                };
+                let virt_lines = match get("virtLines") {
+                    None | Some(ScriptValue::Null) => None,
+                    Some(v @ ScriptValue::Map(_)) => Some(temzdf_texteditor::VirtLines {
+                        text: match v.get("text") {
+                            None | Some(ScriptValue::Null) => Vec::new(),
+                            Some(ScriptValue::List(l)) => l
+                                .iter()
+                                .map(|line| virt_text_or_str(Some(line), "virtLines.text"))
+                                .collect::<Result<_, _>>()?,
+                            Some(_) => return Err("virtLines.text: a list of lines".into()),
+                        },
+                        image: parse_virt_image(&self.loaded_images, v.get("image"), "virtLines.image")?,
+                        above: matches!(v.get("above"), Some(ScriptValue::Bool(true))),
+                    }),
+                    Some(_) => return Err("virtLines: { text?, image?, above? }".into()),
+                };
+                let spec = temzdf_texteditor::MarkSpec {
+                    namespace: get("namespace").and_then(ScriptValue::as_str).unwrap_or("").to_owned(),
+                    style: get("style").and_then(ScriptValue::as_str).map(str::to_owned),
+                    priority: get("priority").and_then(ScriptValue::as_num).map_or(0, |p| p as i32),
+                    pane,
+                    start_gravity: gravity("startGravity"),
+                    end_gravity: gravity("endGravity"),
+                    expires: get("ttl")
+                        .and_then(ScriptValue::as_num)
+                        .map(|ms| std::time::Instant::now() + std::time::Duration::from_millis(ms.max(0.0) as u64)),
+                    virt_text,
+                    virt_pos,
+                    virt_image,
+                    conceal,
+                    virt_lines,
+                };
+                let id = self.texts.get_mut(&buf).expect("found").buf.marks_mut().add(a, b, spec);
+                Ok((ScriptValue::Num(id as f64), Outcome::Redraw))
+            }
+            "decoration" | "decorations" => {
+                let value = |m: &temzdf_texteditor::Mark| {
+                    ScriptValue::map([
+                        ("id", ScriptValue::Num(m.id as f64)),
+                        ("range", range_value(text, m.start, m.end)),
+                        ("deleted", ScriptValue::Bool(m.deleted)),
+                        ("namespace", ScriptValue::Str(m.spec.namespace.clone())),
+                        ("style", m.spec.style.clone().map_or(ScriptValue::Null, ScriptValue::Str)),
+                        (
+                            "virtText",
+                            ScriptValue::List(
+                                m.spec
+                                    .virt_text
+                                    .iter()
+                                    .map(|c| {
+                                        ScriptValue::map([
+                                            ("text", ScriptValue::Str(c.text.clone())),
+                                            ("style", c.style.clone().map_or(ScriptValue::Null, ScriptValue::Str)),
+                                        ])
+                                    })
+                                    .collect(),
+                            ),
+                        ),
+                        (
+                            "virtTextPos",
+                            ScriptValue::Str(
+                                match m.spec.virt_pos {
+                                    temzdf_texteditor::VirtPos::Inline => "inline",
+                                    temzdf_texteditor::VirtPos::Eol => "eol",
+                                    temzdf_texteditor::VirtPos::Overlay => "overlay",
+                                }
+                                .into(),
+                            ),
+                        ),
+                    ])
+                };
+                if name == "decoration" {
+                    let id = num(0).ok_or("which decoration?")? as u64;
+                    return none(t.buf.marks().get(id).map_or(ScriptValue::Null, value));
+                }
+                let ns = opts.and_then(|o| o.get("namespace")).and_then(ScriptValue::as_str);
+                let (a, b) = opts
+                    .and_then(|o| o.get("range"))
+                    .and_then(range)
+                    .map_or((0, text.len_chars()), |r| text.offsets(r));
+                // With a pane, its own alone.
+                let mut list: Vec<&temzdf_texteditor::Mark> = t
+                    .buf
+                    .marks()
+                    .touching(a, b)
+                    .filter(|m| ns.is_none_or(|n| m.spec.namespace == n) && pane.is_none_or(|p| m.spec.pane == Some(p)))
+                    .collect();
+                list.sort_by_key(|m| (m.start, m.id));
+                none(ScriptValue::List(list.into_iter().map(value).collect()))
+            }
+            "move-decoration" => {
+                let id = num(0).ok_or("which decoration?")? as u64;
+                let (a, b) = text.offsets(arg_range(1).ok_or("to which range?")?);
+                if !self.texts.get_mut(&buf).expect("found").buf.marks_mut().set(id, a, b) {
+                    return Err(format!("no decoration {id}"));
+                }
+                redrawn
+            }
+            "delete-decoration" => {
+                let id = num(0).ok_or("which decoration?")? as u64;
+                self.texts.get_mut(&buf).expect("found").buf.marks_mut().remove(id);
+                redrawn
+            }
+            "clear-namespace" => {
+                let ns = args.first().and_then(ScriptValue::as_str).ok_or("which namespace?")?.to_owned();
+                let marks = self.texts.get_mut(&buf).expect("found").buf.marks_mut();
+                match pane {
+                    // Only the pane's own.
+                    Some(p) => {
+                        let gone: Vec<u64> = marks
+                            .iter()
+                            .filter(|m| m.spec.namespace == ns && m.spec.pane == Some(p))
+                            .map(|m| m.id)
+                            .collect();
+                        for id in gone {
+                            marks.remove(id);
+                        }
+                    }
+                    None => marks.clear(&ns),
+                }
+                redrawn
+            }
+            other => Err(format!("{} buffer.{other}", super::commands::NO_ACTION)),
+        }
+    }
+
+    /// The text buffer `buffer.*` works on (see [`Session::buffer_primitive`]).
+    fn decoration_target(&self, pane: Option<PaneId>, buffer: Option<BufferId>) -> Result<BufferId, String> {
+        match (pane, buffer) {
+            (None, None) => Ok(self.text_target(None)?.1),
+            (None, Some(b)) => match self.texts.get(&b) {
+                // (A Markdown viewer's drawing is not one scripts name.)
+                Some(t) if t.markdown.is_none() => Ok(b),
+                _ if self.has_buffer(b) => Err(format!("buffer {b} is not a text buffer")),
+                _ => Err(format!("no buffer {b}")),
+            },
+            (Some(p), b) => {
+                let (_, shown) = self.text_target(Some(p))?;
+                // Against the buffer scripts see it show (a viewer's
+                // document, not its drawing).
+                match (b, self.pane_buffer(p)) {
+                    (Some(b), Some(seen)) if b != seen => Err(format!("pane {p} shows buffer {seen}, not {b}")),
+                    _ => Ok(shown),
+                }
+            }
+        }
+    }
+
     fn text_primitive(&mut self, name: &str, args: &[ScriptValue]) -> Result<(ScriptValue, Outcome), String> {
         // The options object, last, may name the pane (a position or range
         // is not one).
@@ -1151,140 +1351,6 @@ impl Session {
                 let (a, b) = get("range").and_then(range).map_or((0, text.len_chars()), |r| text.offsets(r));
                 let all = temzdf_texteditor::find_all(text, &pattern, a, b, &so, &t.buf.wordchars);
                 none(ScriptValue::List(all.iter().map(found).collect()))
-            }
-            // Decorations and marks (a mark: no width, no style).
-            "add-decoration" => {
-                let (a, b) = text.offsets(arg_range(0).ok_or("which range?")?);
-                let get = |k: &str| opts.and_then(|o| o.get(k));
-                let gravity = |k: &str| match get(k).and_then(ScriptValue::as_str) {
-                    Some("after") => temzdf_texteditor::Gravity::After,
-                    _ => temzdf_texteditor::Gravity::Before,
-                };
-                use temzdf_texteditor::VirtPos;
-                let virt_text = virt_chunks(get("virtText"), "virtText")?;
-                let virt_pos = match get("virtTextPos").and_then(ScriptValue::as_str) {
-                    None | Some("inline") => VirtPos::Inline,
-                    Some("eol") => VirtPos::Eol,
-                    Some("overlay") => VirtPos::Overlay,
-                    Some(other) => return Err(format!("virtTextPos: no {other:?} (inline, eol, overlay)")),
-                };
-                let virt_image = parse_virt_image(&self.loaded_images, get("virtImage"), "virtImage")?;
-                let conceal = match get("conceal") {
-                    None | Some(ScriptValue::Null) => None,
-                    Some(c @ ScriptValue::Map(_)) => {
-                        if text.line_of(a) != text.line_of(b) {
-                            return Err("conceal: a range within one line".into());
-                        }
-                        Some(temzdf_texteditor::Conceal {
-                            text: virt_text_or_str(c.get("text"), "conceal.text")?,
-                            image: parse_virt_image(&self.loaded_images, c.get("image"), "conceal.image")?,
-                            cursor_line: matches!(c.get("cursorLine"), Some(ScriptValue::Bool(true))),
-                        })
-                    }
-                    Some(_) => return Err("conceal: { text?, image?, cursorLine? }".into()),
-                };
-                let virt_lines = match get("virtLines") {
-                    None | Some(ScriptValue::Null) => None,
-                    Some(v @ ScriptValue::Map(_)) => Some(temzdf_texteditor::VirtLines {
-                        text: match v.get("text") {
-                            None | Some(ScriptValue::Null) => Vec::new(),
-                            Some(ScriptValue::List(l)) => l
-                                .iter()
-                                .map(|line| virt_text_or_str(Some(line), "virtLines.text"))
-                                .collect::<Result<_, _>>()?,
-                            Some(_) => return Err("virtLines.text: a list of lines".into()),
-                        },
-                        image: parse_virt_image(&self.loaded_images, v.get("image"), "virtLines.image")?,
-                        above: matches!(v.get("above"), Some(ScriptValue::Bool(true))),
-                    }),
-                    Some(_) => return Err("virtLines: { text?, image?, above? }".into()),
-                };
-                let spec = temzdf_texteditor::MarkSpec {
-                    namespace: get("namespace").and_then(ScriptValue::as_str).unwrap_or("").to_owned(),
-                    style: get("style").and_then(ScriptValue::as_str).map(str::to_owned),
-                    priority: get("priority").and_then(ScriptValue::as_num).map_or(0, |p| p as i32),
-                    pane: get("showIn").and_then(ScriptValue::as_num).map(|p| p as u32),
-                    start_gravity: gravity("startGravity"),
-                    end_gravity: gravity("endGravity"),
-                    expires: get("ttl")
-                        .and_then(ScriptValue::as_num)
-                        .map(|ms| std::time::Instant::now() + std::time::Duration::from_millis(ms.max(0.0) as u64)),
-                    virt_text,
-                    virt_pos,
-                    virt_image,
-                    conceal,
-                    virt_lines,
-                };
-                let id = self.texts.get_mut(&buf).expect("found").buf.marks_mut().add(a, b, spec);
-                Ok((ScriptValue::Num(id as f64), Outcome::Redraw))
-            }
-            "decoration" | "decorations" => {
-                let value = |m: &temzdf_texteditor::Mark| {
-                    ScriptValue::map([
-                        ("id", ScriptValue::Num(m.id as f64)),
-                        ("range", range_value(text, m.start, m.end)),
-                        ("deleted", ScriptValue::Bool(m.deleted)),
-                        ("namespace", ScriptValue::Str(m.spec.namespace.clone())),
-                        ("style", m.spec.style.clone().map_or(ScriptValue::Null, ScriptValue::Str)),
-                        (
-                            "virtText",
-                            ScriptValue::List(
-                                m.spec
-                                    .virt_text
-                                    .iter()
-                                    .map(|c| {
-                                        ScriptValue::map([
-                                            ("text", ScriptValue::Str(c.text.clone())),
-                                            ("style", c.style.clone().map_or(ScriptValue::Null, ScriptValue::Str)),
-                                        ])
-                                    })
-                                    .collect(),
-                            ),
-                        ),
-                        (
-                            "virtTextPos",
-                            ScriptValue::Str(
-                                match m.spec.virt_pos {
-                                    temzdf_texteditor::VirtPos::Inline => "inline",
-                                    temzdf_texteditor::VirtPos::Eol => "eol",
-                                    temzdf_texteditor::VirtPos::Overlay => "overlay",
-                                }
-                                .into(),
-                            ),
-                        ),
-                    ])
-                };
-                if name == "decoration" {
-                    let id = num(0).ok_or("which decoration?")? as u64;
-                    return none(t.buf.marks().get(id).map_or(ScriptValue::Null, value));
-                }
-                let ns = opts.and_then(|o| o.get("namespace")).and_then(ScriptValue::as_str);
-                let (a, b) = opts
-                    .and_then(|o| o.get("range"))
-                    .and_then(range)
-                    .map_or((0, text.len_chars()), |r| text.offsets(r));
-                let mut list: Vec<&temzdf_texteditor::Mark> =
-                    t.buf.marks().touching(a, b).filter(|m| ns.is_none_or(|n| m.spec.namespace == n)).collect();
-                list.sort_by_key(|m| (m.start, m.id));
-                none(ScriptValue::List(list.into_iter().map(value).collect()))
-            }
-            "move-decoration" => {
-                let id = num(0).ok_or("which decoration?")? as u64;
-                let (a, b) = text.offsets(arg_range(1).ok_or("to which range?")?);
-                if !self.texts.get_mut(&buf).expect("found").buf.marks_mut().set(id, a, b) {
-                    return Err(format!("no decoration {id}"));
-                }
-                redrawn
-            }
-            "delete-decoration" => {
-                let id = num(0).ok_or("which decoration?")? as u64;
-                self.texts.get_mut(&buf).expect("found").buf.marks_mut().remove(id);
-                redrawn
-            }
-            "clear-namespace" => {
-                let ns = args.first().and_then(ScriptValue::as_str).ok_or("which namespace?")?.to_owned();
-                self.texts.get_mut(&buf).expect("found").buf.marks_mut().clear(&ns);
-                redrawn
             }
             "find-pair" => {
                 let at = arg_pos(0).map_or(cursor.pos, |p| text.offset(p));

@@ -273,7 +273,7 @@ function confirmSubstitute(
   });
   if (isNullish(first)) throw new Error(`E486: Pattern not found: ${pattern}`);
   t.undoBegin();
-  const end = t.addDecoration({ start: endAt, end: endAt }, { namespace: CONFIRM, endGravity: "after" });
+  const end = action.buffer.addDecoration({ start: endAt, end: endAt }, { namespace: CONFIRM, endGravity: "after" });
   confirming = {
     rust: conv.rust,
     group: conv.group,
@@ -292,13 +292,13 @@ function confirmSubstitute(
 /** Show the next match (false: none left in the range). */
 function nextMatch(): boolean {
   const c = confirming!;
-  t.clearNamespace(`${CONFIRM}-match`);
-  const endPos = t.decoration(c.end)?.range.start ?? c.at;
+  action.buffer.clearNamespace(`${CONFIRM}-match`);
+  const endPos = action.buffer.decoration(c.end)?.range.start ?? c.at;
   if (c.at.line > endPos.line) return false;
   const m = t.search(c.rust, { from: c.at, wrap: false, lines: [c.at.line, endPos.line], group: c.group });
   if (isNullish(m) || m.range.start.line > endPos.line) return false;
   c.match = m;
-  t.addDecoration(m.range, { style: "IncSearch", namespace: `${CONFIRM}-match` });
+  action.buffer.addDecoration(m.range, { style: "IncSearch", namespace: `${CONFIRM}-match` });
   t.setCursor(m.range.start);
   action.message(`replace with ${c.rep} (y/n/a/q/l/^E/^Y)?`);
   return true;
@@ -333,8 +333,8 @@ function finishConfirm(): void {
   const c = confirming;
   confirming = null;
   if (c === null) return;
-  t.clearNamespace(CONFIRM);
-  t.clearNamespace(`${CONFIRM}-match`);
+  action.buffer.clearNamespace(CONFIRM);
+  action.buffer.clearNamespace(`${CONFIRM}-match`);
   t.undoEnd();
   if (action.currentMode() === "vim/confirm") action.exitMode();
   if (c.lastChanged >= 0) t.setCursor(firstNonBlank(Math.min(lastLine(), c.lastChanged)));

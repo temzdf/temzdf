@@ -2042,7 +2042,7 @@ fn prompt_session() -> (Session, Receiver<SessionEvent>, BufferId, PaneId) {
         ("virtText", ScriptValue::List(vec![ScriptValue::map([("text", str("/"))])])),
         ("style", ScriptValue::Null),
     ]);
-    s.run_command("text.add-decoration", &[at, virt], Instant::now()).unwrap();
+    s.run_command("buffer.add-decoration", &[at, virt], Instant::now()).unwrap();
     (s, rx, buf.as_num().unwrap() as BufferId, pane)
 }
 
@@ -3018,7 +3018,7 @@ fn the_markdown_viewer_draws_text_that_cannot_be_edited() {
     assert!(s.text_type("x").unwrap_err().contains("not modifiable"));
     assert_eq!(rows[0].trim_end(), screen_text(&s.frame(), GEOMETRY)[0].trim_end());
     // Its styles are decorations.
-    let decos = run(&mut s, "text.decorations", &[]).unwrap().0;
+    let decos = run(&mut s, "buffer.decorations", &[]).unwrap().0;
     let ScriptValue::List(decos) = decos else { panic!() };
     assert!(decos.iter().any(|d| d.get("style") == Some(&ScriptValue::Str("MarkdownItalic".into()))));
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
@@ -4031,30 +4031,183 @@ fn scripts_decorate_text_and_define_highlight_groups() {
     let red = o(vec![("bg", ScriptValue::Str("#ff0000".into())), ("bold", ScriptValue::Bool(true))]);
     run(&mut s, "highlight", &[ScriptValue::Str("Red".into()), red]);
     let style = o(vec![("style", ScriptValue::Str("Red".into())), ("namespace", ScriptValue::Str("ns".into()))]);
-    let id = run(&mut s, "text.add-decoration", &[range(5, 9), style]);
+    let id = run(&mut s, "buffer.add-decoration", &[range(5, 9), style]);
     let cell = s.frame().text[0].rows[0][5].clone();
     assert_eq!((cell.bg, cell.attrs.bold), (temzdf_scene::Color::Rgb([255, 0, 0]), true));
     // Its text deleted: flagged, and undo restores it.
     run(&mut s, "text.delete", &[range(5, 10)]);
-    let d = run(&mut s, "text.decoration", std::slice::from_ref(&id));
+    let d = run(&mut s, "buffer.decoration", std::slice::from_ref(&id));
     assert_eq!(d.get("deleted"), Some(&ScriptValue::Bool(true)));
     run(&mut s, "text.undo", &[]);
-    let d = run(&mut s, "text.decoration", std::slice::from_ref(&id));
+    let d = run(&mut s, "buffer.decoration", std::slice::from_ref(&id));
     assert_eq!((d.get("deleted"), d.get("range")), (Some(&ScriptValue::Bool(false)), Some(&range(5, 9))));
     let ScriptValue::List(list) =
-        run(&mut s, "text.decorations", &[o(vec![("namespace", ScriptValue::Str("ns".into()))])])
+        run(&mut s, "buffer.decorations", &[o(vec![("namespace", ScriptValue::Str("ns".into()))])])
     else {
         panic!()
     };
     assert_eq!(list.len(), 1);
-    run(&mut s, "text.clear-namespace", &[ScriptValue::Str("ns".into())]);
-    assert_eq!(run(&mut s, "text.decoration", &[id]), ScriptValue::Null);
+    run(&mut s, "buffer.clear-namespace", &[ScriptValue::Str("ns".into())]);
+    assert_eq!(run(&mut s, "buffer.decoration", &[id]), ScriptValue::Null);
     // A flash: gone once its time is up.
     let flash = o(vec![("style", ScriptValue::Str("Red".into())), ("ttl", ScriptValue::Num(1.0))]);
-    run(&mut s, "text.add-decoration", &[range(0, 4), flash]);
+    run(&mut s, "buffer.add-decoration", &[range(0, 4), flash]);
     let due = s.next_deadline().unwrap();
     assert_eq!(s.poll(due + Duration::from_millis(1)), Outcome::Redraw);
     assert_eq!(s.frame().text[0].rows[0][0].bg, temzdf_scene::Color::Default);
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+/// Helpers for the `buffer.*` tests: a command's result, an options map,
+/// a range on line 0, a new hidden text buffer, a pane split off showing
+/// a buffer, and the ids of a buffer's decorations (`opts` more options).
+fn deco_run(s: &mut Session, name: &str, args: &[ScriptValue]) -> Result<ScriptValue, String> {
+    s.run_command(name, args, Instant::now()).map(|r| r.0)
+}
+
+fn deco_opts(pairs: &[(&str, f64)]) -> ScriptValue {
+    ScriptValue::map(pairs.iter().map(|(k, v)| (*k, ScriptValue::Num(*v))))
+}
+
+fn deco_range(a: usize, b: usize) -> ScriptValue {
+    ScriptValue::map([("start", pos(0, a)), ("end", pos(0, b))])
+}
+
+fn deco_buffer(s: &mut Session, text: &str) -> BufferId {
+    let o = ScriptValue::map([("text", ScriptValue::Str(text.into()))]);
+    deco_run(s, "new-buffer", &[o]).unwrap().as_num().unwrap() as BufferId
+}
+
+fn deco_split(s: &mut Session, buf: BufferId) -> PaneId {
+    let o = deco_opts(&[("buffer", buf as f64)]);
+    deco_run(s, "split", &[o]).unwrap().as_num().unwrap() as PaneId
+}
+
+fn deco_ids(s: &mut Session, opts: &[(&str, f64)]) -> Vec<u64> {
+    let ScriptValue::List(l) = deco_run(s, "buffer.decorations", &[deco_opts(opts)]).unwrap() else { panic!() };
+    l.iter().map(|d| d.get("id").and_then(ScriptValue::as_num).unwrap() as u64).collect()
+}
+
+fn deco_add(s: &mut Session, opts: &[(&str, f64)]) -> Result<u64, String> {
+    let mut o = deco_opts(opts);
+    if let ScriptValue::Map(m) = &mut o {
+        m.push(("namespace".into(), ScriptValue::Str("n".into())));
+    }
+    deco_run(s, "buffer.add-decoration", &[deco_range(0, 2), o]).map(|v| v.as_num().unwrap() as u64)
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "the file system")]
+fn decorations_are_a_buffer_s_named_by_id_or_by_a_pane() {
+    let (mut s, path) = text_session("decos.txt", "first\n");
+    let s = &mut s;
+    let p1 = s.focus();
+    let b1 = pane_buffer_of(s, p1);
+    // A buffer no pane shows.
+    let b2 = deco_buffer(s, "second\n");
+    let hidden = deco_add(s, &[("buffer", b2 as f64)]).unwrap();
+    assert_eq!(deco_ids(s, &[("buffer", b2 as f64)]), [hidden]);
+    assert!(deco_ids(s, &[]).is_empty(), "none in the focused pane's");
+    let d = deco_run(s, "buffer.decoration", &[ScriptValue::Num(hidden as f64), deco_opts(&[("buffer", b2 as f64)])]);
+    assert_eq!(d.unwrap().get("namespace"), Some(&ScriptValue::Str("n".into())));
+    let moved = deco_opts(&[("buffer", b2 as f64)]);
+    deco_run(s, "buffer.move-decoration", &[ScriptValue::Num(hidden as f64), deco_range(1, 3), moved]).unwrap();
+    deco_run(s, "buffer.delete-decoration", &[ScriptValue::Num(hidden as f64), deco_opts(&[("buffer", b2 as f64)])])
+        .unwrap();
+    assert!(deco_ids(s, &[("buffer", b2 as f64)]).is_empty());
+    // Neither: the focused pane's.
+    let here = deco_add(s, &[]).unwrap();
+    assert_eq!(deco_ids(s, &[("buffer", b1 as f64)]), [here]);
+    // What is not there, or not text.
+    let err = deco_add(s, &[("buffer", 999.0)]).unwrap_err();
+    assert_eq!(err, "buffer.addDecoration: no buffer 999");
+    assert!(deco_add(s, &[("pane", 999.0)]).unwrap_err().contains("no pane 999"));
+    // A pane: the buffer it shows; with a buffer too, that must be it.
+    let p2 = deco_split(s, b2);
+    let err = deco_add(s, &[("pane", p2 as f64), ("buffer", b1 as f64)]).unwrap_err();
+    assert!(err.contains(&format!("pane {p2} shows buffer {b2}, not {b1}")), "{err}");
+    let both = deco_add(s, &[("pane", p2 as f64), ("buffer", b2 as f64)]).unwrap();
+    let only = deco_add(s, &[("pane", p2 as f64)]).unwrap();
+    let anyone = deco_add(s, &[("buffer", b2 as f64)]).unwrap();
+    assert_eq!(deco_ids(s, &[("buffer", b2 as f64)]), [both, only, anyone]);
+    // With a pane, its own alone: listed, and cleared.
+    assert_eq!(deco_ids(s, &[("pane", p2 as f64)]), [both, only]);
+    let ns = ScriptValue::Str("n".into());
+    deco_run(s, "buffer.clear-namespace", &[ns.clone(), deco_opts(&[("pane", p2 as f64)])]).unwrap();
+    assert_eq!(deco_ids(s, &[("buffer", b2 as f64)]), [anyone]);
+    deco_run(s, "buffer.clear-namespace", &[ns, deco_opts(&[("buffer", b2 as f64)])]).unwrap();
+    assert!(deco_ids(s, &[("buffer", b2 as f64)]).is_empty());
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "the file system")]
+fn a_pane_s_own_decorations_go_when_it_closes_however_it_does() {
+    let (mut s, path) = text_session("owned.txt", "first\n");
+    let s = &mut s;
+    let p1 = s.focus();
+    let b1 = pane_buffer_of(s, p1);
+    let b2 = deco_buffer(s, "second\n");
+    let kept = deco_add(s, &[("buffer", b2 as f64)]).unwrap();
+    let in_b2 = |s: &mut Session| deco_ids(s, &[("buffer", b2 as f64)]);
+    // closePane, the pane showing another buffer by then (b2 shown
+    // nowhere).
+    let p2 = deco_split(s, b2);
+    let p3 = deco_split(s, b2);
+    let mine = deco_add(s, &[("pane", p2 as f64)]).unwrap();
+    let theirs = deco_add(s, &[("pane", p3 as f64)]).unwrap();
+    let b3 = deco_buffer(s, "third\n");
+    deco_run(s, "show-buffer", &[ScriptValue::Num(b3 as f64), ScriptValue::Num(p2 as f64)]).unwrap();
+    assert_eq!(in_b2(s), [kept, mine, theirs], "it stays in its buffer");
+    deco_run(s, "close-pane", &[ScriptValue::Num(p3 as f64)]).unwrap();
+    assert_eq!(in_b2(s), [kept, mine]);
+    deco_run(s, "close-pane", &[ScriptValue::Num(p2 as f64)]).unwrap();
+    assert_eq!(in_b2(s), [kept]);
+    // Its tab page closing.
+    deco_run(s, "new-tab", &[deco_opts(&[("buffer", b2 as f64)])]).unwrap();
+    let tabbed = s.focus();
+    deco_add(s, &[("pane", tabbed as f64)]).unwrap();
+    assert_eq!(in_b2(s).len(), 2);
+    deco_run(s, "close-tab", &[]).unwrap();
+    assert_eq!(in_b2(s), [kept]);
+    // deleteBuffer closing it.
+    let p4 = deco_split(s, b2);
+    deco_add(s, &[("pane", p4 as f64)]).unwrap();
+    let b4 = deco_buffer(s, "fourth\n");
+    deco_run(s, "show-buffer", &[ScriptValue::Num(b4 as f64), ScriptValue::Num(p4 as f64)]).unwrap();
+    assert_eq!(in_b2(s).len(), 2);
+    deco_run(s, "delete-buffer", &[ScriptValue::Num(b4 as f64)]).unwrap();
+    assert!(!s.panes.contains_key(&p4));
+    assert_eq!(in_b2(s), [kept]);
+    // Undo steps that moved a mark gone since.
+    s.set_focus(p1);
+    let p5 = deco_split(s, b1);
+    deco_add(s, &[("pane", p5 as f64)]).unwrap();
+    deco_run(s, "text.delete", &[deco_range(0, 3), deco_opts(&[("pane", p1 as f64)])]).unwrap();
+    deco_run(s, "close-pane", &[ScriptValue::Num(p5 as f64)]).unwrap();
+    s.set_focus(p1);
+    assert!(deco_ids(s, &[("buffer", b1 as f64)]).is_empty());
+    deco_run(s, "text.undo", &[]).unwrap();
+    assert_eq!(deco_run(s, "text.get-text", &[]).unwrap(), ScriptValue::Str("first\n".into()));
+    deco_run(s, "text.redo", &[]).unwrap();
+    assert_eq!(deco_run(s, "text.get-text", &[]).unwrap(), ScriptValue::Str("st\n".into()));
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "the file system, libtexprintf")]
+fn a_markdown_viewer_s_drawing_takes_decorations_through_its_pane() {
+    let (mut s, path) = markdown_session("deco.md", "# Title\n\ntext\n", &[]);
+    let s = &mut s;
+    let pane = s.focus();
+    let doc = pane_buffer_of(s, pane);
+    let err = deco_add(s, &[("buffer", doc as f64)]).unwrap_err();
+    assert!(err.contains(&format!("buffer {doc} is not a text buffer")), "{err}");
+    let a = deco_add(s, &[("pane", pane as f64)]).unwrap();
+    let b = deco_add(s, &[("pane", pane as f64), ("buffer", doc as f64)]).unwrap();
+    assert_eq!(deco_ids(s, &[("pane", pane as f64)]), [a, b]);
+    // The drawing's own styles are there too.
+    assert!(deco_ids(s, &[]).len() > 2);
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
 
@@ -4313,7 +4466,7 @@ fn inline_images_are_layers_over_holes_in_the_text() {
         ("virtImage", ScriptValue::map([("image", id.clone()), ("alt", str("pic"))])),
         ("virtTextPos", str("inline")),
     ]);
-    run(&mut s, "text.add-decoration", &[at, o]).unwrap();
+    run(&mut s, "buffer.add-decoration", &[at, o]).unwrap();
     let frame = s.frame();
     assert_eq!(frame.layers.len(), 1, "{:?}", frame.layers);
     let l = frame.layers[0];
@@ -4350,7 +4503,7 @@ fn concealed_ranges_show_text_or_an_image_off_the_cursor_line() {
     let rows = |s: &mut Session| screen_text(&s.frame(), GEOMETRY);
     let id = run(&mut s, "load-image", &[str(png.to_str().unwrap())]).unwrap().0;
     let alpha = ScriptValue::map([("conceal", ScriptValue::map([("text", str("α"))]))]);
-    run(&mut s, "text.add-decoration", &[range(0, 1, 0, 7), alpha]).unwrap();
+    run(&mut s, "buffer.add-decoration", &[range(0, 1, 0, 7), alpha]).unwrap();
     let image = ScriptValue::map([(
         "conceal",
         ScriptValue::map([
@@ -4358,7 +4511,7 @@ fn concealed_ranges_show_text_or_an_image_off_the_cursor_line() {
             ("cursorLine", ScriptValue::Bool(true)),
         ]),
     )]);
-    run(&mut s, "text.add-decoration", &[range(1, 0, 1, 4), image]).unwrap();
+    run(&mut s, "buffer.add-decoration", &[range(1, 0, 1, 4), image]).unwrap();
     // The cursor's line as it is; the image hidden there too.
     let r = rows(&mut s);
     assert!(r[0].starts_with("a\\alpha b") && r[1].starts_with("  ."), "{r:?}");
@@ -4375,7 +4528,7 @@ fn concealed_ranges_show_text_or_an_image_off_the_cursor_line() {
     assert!(rows(&mut s)[1].starts_with("P."), "{:?}", rows(&mut s));
     // Within one line only.
     let bad = ScriptValue::map([("conceal", ScriptValue::map([("text", str("x"))]))]);
-    assert!(run(&mut s, "text.add-decoration", &[range(0, 1, 1, 1), bad]).unwrap_err().contains("one line"));
+    assert!(run(&mut s, "buffer.add-decoration", &[range(0, 1, 1, 1), bad]).unwrap_err().contains("one line"));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -4398,7 +4551,7 @@ fn virtual_lines_are_rows_of_text_and_images_cut_where_scrolled() {
             ("image", ScriptValue::map([("image", id), ("alt", str("P"))])),
         ]),
     )]);
-    run(&mut s, "text.add-decoration", &[at(0), below]).unwrap();
+    run(&mut s, "buffer.add-decoration", &[at(0), below]).unwrap();
     let above = ScriptValue::map([(
         "virtLines",
         ScriptValue::map([
@@ -4406,7 +4559,7 @@ fn virtual_lines_are_rows_of_text_and_images_cut_where_scrolled() {
             ("above", ScriptValue::Bool(true)),
         ]),
     )]);
-    run(&mut s, "text.add-decoration", &[at(1), above]).unwrap();
+    run(&mut s, "buffer.add-decoration", &[at(1), above]).unwrap();
     let rows = screen_text(&s.frame(), GEOMETRY);
     assert_eq!(rows[..7].iter().map(|r| r.trim_end()).collect::<Vec<_>>(), ["ab", "note", "", "", "", "up", "cd"]);
     let l = s.frame().layers[0];
@@ -4417,7 +4570,7 @@ fn virtual_lines_are_rows_of_text_and_images_cut_where_scrolled() {
     let l = s.frame().layers[0];
     assert_eq!((l.dst.y, l.dst.h, l.src.y, l.src.h), (0, 40, 20, 40));
     let bad = ScriptValue::map([("virtLines", ScriptValue::map([("text", str("x"))]))]);
-    assert!(run(&mut s, "text.add-decoration", &[at(0), bad]).is_err());
+    assert!(run(&mut s, "buffer.add-decoration", &[at(0), bad]).is_err());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -4440,18 +4593,18 @@ fn virtual_text_shows_in_the_pane_and_the_cursor_skips_it() {
             .map(|c| if c.text.is_empty() { " " } else { c.text.as_str() })
             .collect::<String>()
     };
-    let id = run(&mut s, "text.add-decoration", &[at(0), virt("> ", "inline")]).unwrap().0;
-    run(&mut s, "text.add-decoration", &[at(3), virt("note", "eol")]).unwrap();
-    run(&mut s, "text.add-decoration", &[at(1), virt("B", "overlay")]).unwrap();
+    let id = run(&mut s, "buffer.add-decoration", &[at(0), virt("> ", "inline")]).unwrap().0;
+    run(&mut s, "buffer.add-decoration", &[at(3), virt("note", "eol")]).unwrap();
+    run(&mut s, "buffer.add-decoration", &[at(1), virt("B", "overlay")]).unwrap();
     assert!(row(&mut s).starts_with("> aBc note"), "{:?}", row(&mut s));
     assert_eq!(s.frame().cursor, Some((2, 0)), "after the prompt");
     // Typed at its place: after it (it stays before what is inserted).
     run(&mut s, "text.insert", &[ScriptValue::Str("x".into()), pos(0, 0)]).unwrap();
     assert!(row(&mut s).starts_with("> xaBc note"), "{:?}", row(&mut s));
-    let d = run(&mut s, "text.decoration", &[id]).unwrap().0;
+    let d = run(&mut s, "buffer.decoration", &[id]).unwrap().0;
     assert_eq!(d.get("virtTextPos"), Some(&ScriptValue::Str("inline".into())));
     let bad = ScriptValue::map([("virtTextPos", ScriptValue::Str("left".into()))]);
-    assert!(run(&mut s, "text.add-decoration", &[at(0), bad]).is_err());
+    assert!(run(&mut s, "buffer.add-decoration", &[at(0), bad]).is_err());
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
 
@@ -4773,7 +4926,7 @@ fn text_panes_are_drawn_again_only_when_what_they_show_changed() {
     let str = |v: &str| ScriptValue::Str(v.into());
     // One that expires, but not during the test.
     let hour = ScriptValue::map([("style", str("Search")), ("ttl", ScriptValue::Num(3_600_000.0))]);
-    run(&mut s, "text.add-decoration", &[ScriptValue::map([("start", pos(1, 0)), ("end", pos(1, 1))]), hour]);
+    run(&mut s, "buffer.add-decoration", &[ScriptValue::map([("start", pos(1, 0)), ("end", pos(1, 1))]), hour]);
     let first = s.frame();
     let before = drawn();
     assert_eq!(s.frame(), first, "the same frame");
@@ -4787,7 +4940,7 @@ fn text_panes_are_drawn_again_only_when_what_they_show_changed() {
     type Change = Box<dyn Fn(&mut Session)>;
     let changes: Vec<(&str, Change)> = vec![
         ("an edit", Box::new(move |s| _ = run(s, "text.insert", &[str("x"), pos(0, 0)]))),
-        ("a decoration", Box::new(move |s| _ = run(s, "text.add-decoration", &[range.clone(), style.clone()]))),
+        ("a decoration", Box::new(move |s| _ = run(s, "buffer.add-decoration", &[range.clone(), style.clone()]))),
         ("the cursor", Box::new(move |s| _ = run(s, "text.set-cursor", &[pos(1, 2)]))),
         ("the view's options", Box::new(move |s| _ = run(s, "text.set-options", std::slice::from_ref(&number)))),
         ("a highlight group", Box::new(move |s| _ = run(s, "highlight", &[str("Search"), bold.clone()]))),

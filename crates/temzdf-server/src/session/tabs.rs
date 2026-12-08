@@ -251,6 +251,14 @@ impl Session {
     /// Forget pane `id` (already out of its layout or the floats): its
     /// buffer is hidden unless shown elsewhere.
     pub(super) fn discard_pane(&mut self, id: PaneId) {
+        // Its own decorations go with it, wherever they are (ids are never
+        // reused: nothing else could show them).
+        for t in self.texts.values_mut() {
+            // Only where it has some (marks_mut takes a new stamp).
+            if t.buf.marks().iter().any(|m| m.spec.pane == Some(id)) {
+                t.buf.marks_mut().remove_pane(id);
+            }
+        }
         if let Some(e) = self.panes.remove(&id) {
             if id == self.focus()
                 && let Some(t) = e.term().and_then(|b| self.terms.get_mut(&b))

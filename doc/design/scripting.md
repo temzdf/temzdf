@@ -884,6 +884,29 @@ was (2026-10-26). They keep the numbers of the first list (1-7 became
       that freedom, foot-guns included. A stable API may come once plugin
       managers have tried it.
 
+35. *Decided (2026-12-05, the user's decision)*: **actions on a buffer
+    are `action.buffer.*`, taking `{ buffer? }`; actions on a pane are
+    `action.text.*`, taking `{ pane? }`**, as Neovim splits `nvim_buf_*`
+    from `nvim_win_*`. Before, every text action reached a buffer only
+    through a pane showing it (`text_target`), so a script could not
+    touch a buffer no pane showed: review finding B4, the Vim mode's
+    jump list and file marks leaving marks in buffers it could not reach.
+    It follows decision 33's "an action gets its target argument when
+    something needs it".
+    - **Decorations moved first** (`addDecoration`, `decoration`,
+      `decorations`, `moveDecoration`, `deleteDecoration`,
+      `clearNamespace`; the old names gone). The target is `buffer` (a
+      text buffer), else the one `pane` shows, else the focused pane's;
+      with both, `pane` must show `buffer` (the user, 2026-12-05).
+    - **`pane` in `action.buffer` means the pane's decorations** (the user,
+      2026-12-09; `showIn` before): one added with it is shown only
+      there and removed when the pane closes, `decorations` and
+      `clearNamespace` with it take the pane's own alone. It is also the
+      only way to a Markdown viewer's drawing, a text buffer of its own
+      that scripts know by no id (they see the document's).
+    - The other buffer-only actions, and where the edits and undo go,
+      are in `todo.md`.
+
 ## Prior art: modes and keys in tmux and zellij
 
 Read from the sources (tmux `acee541`, zellij 0.45.1 `efd8fd5`, 2026-10-26),

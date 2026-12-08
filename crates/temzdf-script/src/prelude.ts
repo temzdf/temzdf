@@ -613,9 +613,9 @@ const temzdf: Temzdf = {
     c.text.setOptions({ wrap: false, number: "off", cursorline: false, scrolloff: 0 }, { pane });
     const origin0 = { line: 0, character: 0 };
     if (opts.prompt !== "") {
-      c.text.addDecoration(
+      c.buffer.addDecoration(
         { start: origin0, end: origin0 },
-        { virtText: [{ text: opts.prompt, style: opts.style }], namespace: "prompt", pane },
+        { virtText: [{ text: opts.prompt, style: opts.style }], namespace: "prompt", buffer },
       );
     }
     const last = c.text.lineCount({ pane }) - 1;

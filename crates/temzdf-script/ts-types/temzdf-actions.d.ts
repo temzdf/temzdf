@@ -357,6 +357,38 @@ declare module "temzdf" {
       /** Visual mode: To the previous match of the search (N) (the focused terminal; `count` times, where that means something) */
       prevMatch(count?: number): void;
     };
+    /** A text buffer's decorations. Each works on the buffer `buffer` (a text buffer), else the one pane `pane` shows (a Markdown viewer's drawing in its text mode), else the focused pane's; with both, `pane` must show `buffer`. With `pane`, the pane's own decorations */
+    buffer: {
+      /** Decorate a range (an empty one without a style is a mark): it follows edits, collapses and is flagged deleted when its text goes (undo restores it). `style` a highlight group, `pane` makes it the pane's own (shown only there, gone when it closes), gravity where each end goes on an insertion exactly there, `ttl` milliseconds until it goes. `virtText` is text shown that is not in the buffer, at the range's start: `inline` between the characters (it takes columns; the cursor never goes in it), `eol` after the line's end, `overlay` over the text. `virtImage` (inline) is an image read with loadImage, one row high and as wide as its aspect asks (at most `maxCols`), `alt` shown where images cannot be. `conceal` shows the range (within one line) as other text, an image or nothing, except on the cursor's line unless `cursorLine`. `virtLines` are lines below the range's first line (above with `above`), not in the buffer: each of `text` a line (cut at the pane's edge), then `image` as many rows high as its pixels fill (at most `maxRows`, `maxCols`); the cursor skips them. Returns its id */
+      addDecoration(
+        range: Range,
+        opts?: {
+          style?: string;
+          namespace?: string;
+          priority?: number;
+          startGravity?: "before" | "after";
+          endGravity?: "before" | "after";
+          ttl?: number;
+          virtText?: (VirtChunk | string)[];
+          virtTextPos?: "inline" | "eol" | "overlay";
+          virtImage?: VirtImage;
+          conceal?: Conceal;
+          virtLines?: VirtLines;
+          buffer?: number;
+          pane?: number;
+        },
+      ): number;
+      /** A decoration or mark by id */
+      decoration(id: number, opts?: { buffer?: number; pane?: number }): Decoration | undefined;
+      /** The decorations of a namespace and range (all of them), in order; with `pane`, the pane's own alone */
+      decorations(opts?: { namespace?: string; range?: Range; buffer?: number; pane?: number }): Decoration[];
+      /** Move a decoration (no longer deleted) */
+      moveDecoration(id: number, range: Range, opts?: { buffer?: number; pane?: number }): void;
+      /** Delete a decoration */
+      deleteDecoration(id: number, opts?: { buffer?: number; pane?: number }): void;
+      /** Delete a namespace's decorations; with `pane`, the pane's own alone */
+      clearNamespace(namespace: string, opts?: { buffer?: number; pane?: number }): void;
+    };
     text: {
       /** Lines of the text pane's buffer */
       lineCount(opts?: { pane?: number }): number;
@@ -418,27 +450,6 @@ declare module "temzdf" {
       wordchars(opts?: { pane?: number }): string;
       /** Set the buffer's word characters (Vim's iskeyword): one regex character class, e.g. [\p{L}\p{N}_] */
       setWordchars(chars: string, opts?: { pane?: number }): void;
-      /** Decorate a range (an empty one without a style is a mark): it follows edits, collapses and is flagged deleted when its text goes (undo restores it). `style` a highlight group, `showIn` a pane only, gravity where each end goes on an insertion exactly there, `ttl` milliseconds until it goes. `virtText` is text shown that is not in the buffer, at the range's start: `inline` between the characters (it takes columns; the cursor never goes in it), `eol` after the line's end, `overlay` over the text. `virtImage` (inline) is an image read with loadImage, one row high and as wide as its aspect asks (at most `maxCols`), `alt` shown where images cannot be. `conceal` shows the range (within one line) as other text, an image or nothing, except on the cursor's line unless `cursorLine`. `virtLines` are lines below the range's first line (above with `above`), not in the buffer: each of `text` a line (cut at the pane's edge), then `image` as many rows high as its pixels fill (at most `maxRows`, `maxCols`); the cursor skips them. Returns its id */
-      addDecoration(
-        range: Range,
-        opts?: {
-          style?: string;
-          namespace?: string;
-          priority?: number;
-          showIn?: number;
-          startGravity?: "before" | "after";
-          endGravity?: "before" | "after";
-          ttl?: number;
-          virtText?: (VirtChunk | string)[];
-          virtTextPos?: "inline" | "eol" | "overlay";
-          virtImage?: VirtImage;
-          conceal?: Conceal;
-          virtLines?: VirtLines;
-          pane?: number;
-        },
-      ): number;
-      /** A decoration or mark by id */
-      decoration(id: number, opts?: { pane?: number }): Decoration | undefined;
       /** Options of the pane alone, over the session's (Vim's window-local options: a prompt goes without wrapping and numbers) */
       setOptions(
         options: {
@@ -451,14 +462,6 @@ declare module "temzdf" {
         },
         opts?: { pane?: number },
       ): void;
-      /** The decorations of a namespace and range (all of them), in order */
-      decorations(opts?: { namespace?: string; range?: Range; pane?: number }): Decoration[];
-      /** Move a decoration (no longer deleted) */
-      moveDecoration(id: number, range: Range, opts?: { pane?: number }): void;
-      /** Delete a decoration */
-      deleteDecoration(id: number, opts?: { pane?: number }): void;
-      /** Delete a namespace's decorations */
-      clearNamespace(namespace: string, opts?: { pane?: number }): void;
       /** Replace ranges at once, as LSP's TextEdit[]: ranges in the text before the edit, not overlapping; insertions at one point go in the array's order */
       edit(edits: { range: Range; newText: string }[], opts?: { pane?: number }): void;
       /** Insert text at a position (the cursor) */

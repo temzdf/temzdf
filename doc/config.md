@@ -194,14 +194,15 @@ keymap.add("vim/normal", "<Space>d", () =>
     if (pane === undefined) return;
     const line = a.text.cursor({ pane }).line;
     const end = { line, character: a.text.line(line, { pane }).length };
-    // A mark (an empty decoration) follows edits made meanwhile.
-    const mark = a.text.addDecoration({ start: end, end }, { pane });
+    // A mark (an empty decoration) follows edits made meanwhile; the
+    // pane's own, it goes if the pane closes.
+    const mark = a.buffer.addDecoration({ start: end, end }, { pane });
     const r = await run(["date"], { signal: ctx.signal });
     ctx.atomic(() => {
-      const at = a.text.decoration(mark, { pane });
+      const at = a.buffer.decoration(mark, { pane });
       const out = new TextDecoder().decode(r.stdout).replace(/\n$/, "");
       if (at && !at.deleted) a.text.insert(`\n${out}`, at.range.start, { pane });
-      a.text.deleteDecoration(mark, { pane });
+      a.buffer.deleteDecoration(mark, { pane });
     });
   }),
 );
@@ -1109,7 +1110,9 @@ Buffers without a file have no swap file. The buffer attribute
 errors are (questions asked).
 
 Editors are scripts on the primitives in the `text` namespace (the
-focused pane's unless `{ pane }` is given last). Positions are
+focused pane's unless `{ pane }` is given last) and the `buffer`
+namespace (a text buffer's, taken as `{ buffer }` or through a pane,
+below; so far its decorations). Positions are
 `{ line, character }` (zero based, `character` in UTF-16 units, as
 JavaScript strings index; out of range is clamped), ranges
 `{ start, end }`:
@@ -1148,10 +1151,16 @@ JavaScript strings index; out of range is clamped), ranges
   and give `{ range, groups }`; `highlightPattern(ns, pattern | undefined,
   style?)` paints a pattern's matches in every text pane (`Search` by
   default), what hlsearch is;
-- decorations and marks: `text.addDecoration(range, { style?, namespace?,
-  priority?, showIn?, startGravity?, endGravity?, ttl?, virtText?,
-  virtTextPos? })` returns an id (an empty range without a style is a
-  mark); they follow edits, collapse and are flagged `deleted` when their
+- decorations and marks, a buffer's: `buffer.addDecoration(range, {
+  style?, namespace?, priority?, startGravity?, endGravity?, ttl?,
+  virtText?, virtTextPos?, buffer?, pane? })` returns an id (an empty
+  range without a style is a mark). Each `buffer.*` works on the text
+  buffer `buffer`, else the one the pane `pane` shows (in a Markdown
+  viewer's text mode its drawing, which no buffer id names), else the
+  focused pane's; with both, `pane` must show `buffer`. With `pane`, the
+  pane's own: one added is shown only there and goes when the pane closes
+  (it stays in its buffer, not shown, while the pane shows another), and
+  `decorations` and `clearNamespace` take the pane's own alone. They follow edits, collapse and are flagged `deleted` when their
   text goes (undo restores them). `virtText: [{ text, style? }]` shows text
   that is not in the buffer at the range's start: `virtTextPos: "inline"`
   (the default) between the characters, taking columns (the cursor never
@@ -1176,9 +1185,9 @@ JavaScript strings index; out of range is clamped), ranges
   pane's edge), then `image` (`{ image, alt?, maxCols?, maxRows? }`) as
   many rows high as its pixels fill; the cursor skips them and scrolling
   goes through them a row at a time.
-  `text.decoration(id)`, `text.decorations({ namespace?, range? })`,
-  `text.moveDecoration(id, range)`, `text.deleteDecoration(id)`,
-  `text.clearNamespace(ns)`. Styles are highlight groups:
+  `buffer.decoration(id)`, `buffer.decorations({ namespace?, range? })`,
+  `buffer.moveDecoration(id, range)`, `buffer.deleteDecoration(id)`,
+  `buffer.clearNamespace(ns)`, each with `{ buffer?, pane? }` last. Styles are highlight groups:
   `highlight(name, { fg, bg, bold, italic, underline, undercurl, inverse,
   strikethrough, faint, overline })`, colours `"#rrggbb"`, a palette index
   or `"default"`; built in: `Selection`, `Search`, `IncSearch`,

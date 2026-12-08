@@ -56,19 +56,19 @@ function marksOf(buf?: number): Marks {
 /** Drop mark `id` of the shown buffer (gone already: nothing). */
 function forget(id: number): void {
   try {
-    t.deleteDecoration(id);
+    action.buffer.deleteDecoration(id);
   } catch {
     // Not there.
   }
 }
 
 function newMark(p: Position): number {
-  return t.addDecoration({ start: p, end: p }, { namespace: NS });
+  return action.buffer.addDecoration({ start: p, end: p }, { namespace: NS });
 }
 
 /** Where mark `id` of the shown buffer is (null: gone, or its text deleted). */
 function where(id: number): Position | null {
-  const d = t.decoration(id);
+  const d = action.buffer.decoration(id);
   return isNullish(d) || d.deleted ? null : d.range.start;
 }
 

@@ -38,7 +38,7 @@ export function exitVisual(): void {
   if (v === null) return;
   state.lastVisual = { anchor: v.anchor, cursor: cursor(), kind: v.kind };
   state.visual = null;
-  t.clearNamespace("vim-visual");
+  action.buffer.clearNamespace("vim-visual");
   if (action.currentMode() === "vim/visual") action.exitMode();
 }
 
@@ -48,12 +48,12 @@ function blockColumns(a: Position, b: Position): [number, number] {
 }
 
 export function draw(): void {
-  t.clearNamespace("vim-visual");
+  action.buffer.clearNamespace("vim-visual");
   const v = state.visual;
   if (v === null) return;
   const c = cursor();
   const deco = (start: Position, end: Position) =>
-    t.addDecoration({ start, end }, { namespace: "vim-visual", style: "Selection", priority: 100 });
+    action.buffer.addDecoration({ start, end }, { namespace: "vim-visual", style: "Selection", priority: 100 });
   if (v.kind === "block") {
     const { c0, c1 } = block();
     for (let l = Math.min(v.anchor.line, c.line); l <= Math.max(v.anchor.line, c.line); l++) {

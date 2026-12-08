@@ -2282,7 +2282,7 @@ fn an_inline_image_is_placed_in_its_cells_or_its_alt_text_shown() {
         write_png(&p, 40, 20);
         p
     };
-    let deco = "action.text.addDecoration({ start: { line: 0, character: 1 }, end: { line: 0, character: 1 } }, \
+    let deco = "action.buffer.addDecoration({ start: { line: 0, character: 1 }, end: { line: 0, character: 1 } }, \
                 { virtImage: { image: id, alt: \"pic\" }, virtTextPos: \"inline\" });";
     let env = Env::new("text-image");
     env.config("config.ts", &image_config(&png(&env), deco));
@@ -2313,9 +2313,9 @@ fn a_concealed_range_shows_its_image_off_the_cursor_line() {
     let env = Env::new("text-conceal");
     let png = env.path("pic.png");
     write_png(&png, 20, 20);
-    let deco = "action.text.addDecoration({ start: { line: 1, character: 1 }, end: { line: 1, character: 5 } }, \
+    let deco = "action.buffer.addDecoration({ start: { line: 1, character: 1 }, end: { line: 1, character: 5 } }, \
                 { conceal: { image: { image: id, alt: \"P\" } } });\
-                action.text.addDecoration({ start: { line: 0, character: 0 }, end: { line: 0, character: 2 } }, \
+                action.buffer.addDecoration({ start: { line: 0, character: 0 }, end: { line: 0, character: 2 } }, \
                 { conceal: { text: \"=\" } });";
     env.config("config.ts", &image_config(&png, deco));
     let file = env.path("c.txt");
@@ -2338,9 +2338,9 @@ fn a_concealed_range_shows_its_image_off_the_cursor_line() {
 
 #[test]
 fn virtual_lines_show_text_and_an_image_between_the_lines() {
-    let deco = "action.text.addDecoration({ start: { line: 0, character: 0 }, end: { line: 0, character: 0 } }, \
+    let deco = "action.buffer.addDecoration({ start: { line: 0, character: 0 }, end: { line: 0, character: 0 } }, \
                 { virtLines: { image: { image: id, alt: \"P\" } } });\
-                action.text.addDecoration({ start: { line: 1, character: 0 }, end: { line: 1, character: 0 } }, \
+                action.buffer.addDecoration({ start: { line: 1, character: 0 }, end: { line: 1, character: 0 } }, \
                 { virtLines: { text: [\"-- up --\"], above: true } });";
     for graphics in [true, false] {
         let env = Env::new(if graphics { "text-vlines" } else { "text-vlines-off" });

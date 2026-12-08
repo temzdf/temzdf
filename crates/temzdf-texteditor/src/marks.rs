@@ -226,6 +226,15 @@ impl Marks {
         }
     }
 
+    /// Drop those of pane `pane` (it closed); whether any were.
+    pub fn remove_pane(&mut self, pane: u32) -> bool {
+        let gone: Vec<MarkId> = self.marks.values().filter(|m| m.spec.pane == Some(pane)).map(|m| m.id).collect();
+        for &id in &gone {
+            self.remove(id);
+        }
+        !gone.is_empty()
+    }
+
     /// Drop those whose time is up; whether any were.
     pub fn expire(&mut self, now: Instant) -> bool {
         let mut any = false;
@@ -567,5 +576,19 @@ mod tests {
         assert!(m.get(flash).is_none());
         m.clear("hl");
         assert_eq!(m.iter().count(), 0);
+    }
+
+    #[test]
+    fn a_panes_own_go_with_it() {
+        let mut m = Marks::default();
+        let mine = m.add(0, 1, MarkSpec { pane: Some(3), conceal: Some(Conceal::default()), ..Default::default() });
+        let other = m.add(0, 1, MarkSpec { pane: Some(4), ..Default::default() });
+        let all = m.add(0, 1, MarkSpec::default());
+        assert!(m.remove_pane(3));
+        assert!(!m.remove_pane(3), "none left");
+        assert!(m.get(mine).is_none());
+        assert_eq!(m.concealing().count(), 0, "out of the indexes too");
+        assert_eq!(m.overlapping(0, 1).len(), 2);
+        assert!(m.get(other).is_some() && m.get(all).is_some());
     }
 }

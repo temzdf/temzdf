@@ -326,7 +326,7 @@ function define(d: Define): void {
       if (inserting(old) && !inserting(now) && state.insert !== null) abandonInsert();
       if (old === V && now !== V && !now.startsWith("vim/") && state.visual !== null) {
         state.visual = null;
-        t.clearNamespace("vim-visual");
+        action.buffer.clearNamespace("vim-visual");
       }
     });
   });
@@ -346,7 +346,7 @@ function closeAll(keep: boolean): void {
   try {
     const focused = focusedPaneInfo(action);
     if (focused !== undefined && isTextPane(focused.id, focused.kind) && !isPrompt(focused.buffer)) {
-      t.clearNamespace("vim-visual");
+      action.buffer.clearNamespace("vim-visual");
     }
   } catch {
     // Nothing to clear.

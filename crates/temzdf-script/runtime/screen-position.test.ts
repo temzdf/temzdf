@@ -81,11 +81,11 @@ test("tabs and wide characters", (assert, t) => {
 
 test("inline virtual text and concealed text", (assert, t) => {
   const pane = t.openText("abc\nhello world\n");
-  t.action.text.addDecoration({ start: at(0, 1), end: at(0, 1) }, { virtText: [">> "], virtTextPos: "inline", pane });
+  t.action.buffer.addDecoration({ start: at(0, 1), end: at(0, 1) }, { virtText: [">> "], virtTextPos: "inline", pane });
   assert.deepEqual(t.action.text.screenPosition(at(0, 1), { pane }), cell(t, pane, 4, 0), "after the inline text");
   assert.deepEqual(t.action.text.screenPosition(at(0, 2), { pane }), cell(t, pane, 5, 0));
   // Concealed off the cursor's line: "hello " shows as "*".
-  t.action.text.addDecoration({ start: at(1, 0), end: at(1, 6) }, { conceal: { text: "*" }, pane });
+  t.action.buffer.addDecoration({ start: at(1, 0), end: at(1, 6) }, { conceal: { text: "*" }, pane });
   assert.deepEqual(t.action.text.screenPosition(at(1, 6), { pane }), cell(t, pane, 1, 1));
   assert.deepEqual(t.action.text.screenPosition(at(1, 3), { pane }), cell(t, pane, 0, 1), "inside: where it shows");
 });

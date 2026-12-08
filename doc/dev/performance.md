@@ -263,7 +263,7 @@ might delay keys typed into another.
 
 Measured 2026-11-22 (i7-14700, `temzdf test`) with a scratch script test
 (not kept): N lines in a buffer shown in a 60x20 float, N style-only
-decorations added one request each (`text.addDecoration`), then 200 of
+decorations added one request each (`text.addDecoration`, since 2026-12-05 `buffer.addDecoration`), then 200 of
 each cheap request timed (`text.cursor`, `text.setCursor` near the top
 and in the middle, `text.edit` inserting a character mid-buffer), then
 the decorations deleted one by one. Tree-sitter and LSP highlighting will
@@ -296,7 +296,7 @@ frames cached too:
   position index again: 1.2 ms per keystroke with 32000 in release, a
   little slower than the plain scan in debug builds, where the
   `BTreeMap` costs more), clearing a namespace, and the
-  `text.decorations` request without a range. Neovim's marktree keeps
+  `buffer.decorations` request without a range. Neovim's marktree keeps
   positions relative to the tree's nodes so an edit moves only a path;
   worth it only if typing in such a buffer is felt.
 - Drawing a 60x20 text pane costs about 90 µs in release and 570 µs in

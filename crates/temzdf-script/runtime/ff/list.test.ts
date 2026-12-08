@@ -281,7 +281,7 @@ test("matched parts become decorations styled FFMatch", async (assert, t) => {
   const { s, list, pane } = setup(t, { sources: [fake(["xabx", "nope", "ab"])], matcher: substring(), query: "ab" });
   await list.whenIdle();
   assert.deepEqual(lines(t, pane), ["xabx", "ab"]);
-  const decos = t.action.text.decorations({ namespace: list.namespace, pane });
+  const decos = t.action.buffer.decorations({ namespace: list.namespace, buffer: list.buffer });
   assert.deepEqual(
     decos.map((d) => [d.range, d.style]),
     [
@@ -292,7 +292,7 @@ test("matched parts become decorations styled FFMatch", async (assert, t) => {
   s.setQuery("x");
   await list.whenIdle();
   assert.deepEqual(
-    t.action.text.decorations({ namespace: list.namespace, pane }).map((d) => [d.range, d.deleted]),
+    t.action.buffer.decorations({ namespace: list.namespace, buffer: list.buffer }).map((d) => [d.range, d.deleted]),
     [[{ start: { line: 0, character: 0 }, end: { line: 0, character: 1 } }, false]],
     "the old ones gone",
   );
@@ -320,10 +320,10 @@ test("renderers run on the lines written only, and their labels and decorations 
   await list.whenIdle();
   assert.deepEqual(lines(t, pane), ["> a 0 ", "> a 1 ", "> a 2 ", "> a 3 ", "> a 4 "], "line breaks become spaces");
   assert.equal(rendered, 5);
-  const first = t.action.text
+  const first = t.action.buffer
     .decorations({
       namespace: list.namespace,
-      pane,
+      buffer: list.buffer,
       range: { start: { line: 0, character: 0 }, end: { line: 0, character: 6 } },
     })
     .map((d) => [d.range.start.character, d.range.end.character, d.style]);
@@ -341,8 +341,8 @@ test("marks: toggled on the selected line, shown, kept across queries", async (a
     assert.true(list.toggleMark());
   });
   const marks = () =>
-    t.action.text
-      .decorations({ namespace: list.namespace, pane })
+    t.action.buffer
+      .decorations({ namespace: list.namespace, buffer: list.buffer })
       .filter((d) => d.style === "FFMarked" && !d.deleted)
       .map((d) => d.range.start.line);
   assert.deepEqual(marks(), [1]);
