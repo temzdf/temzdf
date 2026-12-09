@@ -21,7 +21,7 @@ removing the hooks), `enabled` says which:
 | `temzdf/pane/webview` | `builtin-pane-webview` | web pages (a prototype): `:browser URL` and the mode `webview` |
 | `temzdf/mode/normal` | `builtin-mode-normal` | the normal mode: panes, tab pages, floating panes, `<C-b>]` put, detach, kill |
 | `temzdf/mode/input` | `builtin-mode-input` | prompts' `input` mode (readline's keys, `<CR>`, `<Esc>`) |
-| `temzdf/buffers` | `builtin-buffers` | hooks: unsaved changes kept, files changed elsewhere read again |
+| `temzdf/buffers` | `builtin-buffers` | hooks: unsaved changes kept, files changed elsewhere read again (`buffers.options.reloadDiffTimeout`) |
 | `temzdf/preview` | `builtin-preview` | `:preview FILE`: a PDF or Markdown file in its viewer, in the focused pane (as `:edit`) |
 | `temzdf/pwd` | `builtin-pwd` | working directories: a pane's own (`:lcd`) goes to the panes split from it |
 | `temzdf/history` | `builtin-history` | the prompts' line history: `<Up>`/`<Down>`, `<C-p>`/`<C-n>` in `:`, `<C-b>:` and the Vim mode's `/` and `?` |
@@ -672,6 +672,8 @@ cursor and scroll.
   meanwhile. Past the limit, the part not compared yet is replaced as one
   piece: the text is the file's all the same, but marks in that part move
   to its edge or go. PDF and Markdown reloads have no diff and ignore it.
+  The shipped auto-reload of text buffers and `:e` pass
+  `buffers.options.reloadDiffTimeout` (100 ms, below).
 - When a shown terminal's program ends, its panes close (unless
   `remainonexit`); a hidden one stays, marked as ended, until it was shown
   and hidden again.
@@ -1091,10 +1093,22 @@ cancel it, saying why, unless the buffer's variable `forceDelete` is true,
 as the Vim mode's `:bd!` sets it); `temzdf kill-session NAME --force` ends anyway. Closing
 a pane is fine: its buffer stays, hidden (`buffers()` lists it,
 `modified` true). A file changed elsewhere is read again when its buffer
-has no unsaved changes (`FileChangedOnDisk`, `reload(buffer?)`: one
+has no unsaved changes (`FileChangedOnDisk`, `reload(buffer?, opts?)`: one
 undoable step, and the file watched again); otherwise a message says so, and writing it then needs
 `write({ force: true })`. The mouse: a click puts the cursor, dragging selects, the
 wheel scrolls.
+
+That reload, and the Vim mode's `:e`, limit the diff to
+`buffers.options.reloadDiffTimeout` milliseconds (100; `reload`'s
+`diffTimeout`, above): a file rewritten on almost every line (a formatter,
+a generated file) is read again at once, the part not compared in time
+replaced as one piece (marks in it move to its edge or go). `undefined`
+takes as long as the diff needs:
+
+```ts
+import buffers from "temzdf/buffers";
+buffers.options.reloadDiffTimeout = undefined;
+```
 
 Swap files (`o.swapfile`) are named as Neovim's (`%path%of%it.swp`, then
 `.swo`, `.swn`, ... when taken) and hold the owner (session, pid, host)

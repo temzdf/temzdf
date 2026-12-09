@@ -8,6 +8,17 @@ import { action, defineMode, schedule } from "temzdf";
 import type { KeyInfo, SwapInfo } from "temzdf";
 import { keyset } from "temzdf/keyset";
 
+/** Settings (buffers.options in a configuration). */
+export const options: {
+  /** Milliseconds a text's reload may spend on its diff (`reload`'s
+   * `diffTimeout`), when its file changed elsewhere (autoread) and on the
+   * Vim mode's `:e`: past it, the part not compared yet is replaced as one
+   * piece (marks in it move to its edge or go). undefined: no limit. */
+  reloadDiffTimeout: number | undefined;
+} = {
+  reloadDiffTimeout: 100,
+};
+
 /** The swap file being asked about: its buffer and the pane showing it. */
 let asking: null | { buf: number; pane: number | undefined; info: SwapInfo } = null;
 
@@ -87,8 +98,7 @@ function answer(key: KeyInfo): void {
   }
 }
 
-/** What happens to buffers: unsaved changes kept, files read again (hooks; namespace builtin-buffers). */
-export default keyset("builtin-buffers", (d) => {
+const keys = keyset("builtin-buffers", (d) => {
   defineMode(CHOICE, { count: false, fallback: (_ctx, key) => answer(key) });
   // A swap file of a session that is gone (SwapExists): asked about.
   d.hook("SwapExists", (buf: number, info: SwapInfo) => {
@@ -123,6 +133,17 @@ export default keyset("builtin-buffers", (d) => {
     const b = action.buffers().find((b) => b.id === buf);
     if (b === undefined) return;
     if (b.modified) action.message(`${b.name} changed on disk (reload() drops your changes)`);
-    else schedule(() => action.reload(buf));
+    else schedule(() => action.reload(buf, { diffTimeout: options.reloadDiffTimeout }));
   });
 });
+
+/** What happens to buffers: unsaved changes kept, files read again (hooks; namespace builtin-buffers). */
+const buffers = {
+  enable: () => keys.enable(),
+  disable: () => keys.disable(),
+  get enabled() {
+    return keys.enabled;
+  },
+  options,
+};
+export default buffers;

@@ -6,6 +6,7 @@
 // in any pane (<C-b>: opens a command line there).
 import { action, o, stdpath, waitResolved } from "temzdf";
 import type { KeyContext, KeyInfo, Position, Range as TextRange } from "temzdf";
+import buffers from "temzdf/buffers";
 import { command, parseBang, resolveRange, splitBar } from "temzdf/command";
 import type { CmdCompleteParams, CmdCompletion, CmdCtx, VimRangeEnv } from "temzdf/command";
 import type { Define } from "temzdf/keyset";
@@ -504,12 +505,12 @@ export function exCommands(add: Define["command"]): void {
         action.openFile(pwd.resolve(arg), { pane: pane?.id });
       } else if (pane?.kind === "pdf" || pane?.kind === "markdown") {
         // Read again and watched again (nothing unsaved: ! or not).
-        action.reload(pane.buffer);
+        action.reload(pane.buffer, { diffTimeout: buffers.options.reloadDiffTimeout });
       } else if (pane?.kind !== "edit") {
         throw new Error("E32: No file name");
       } else if (bang || !isModified(pane.buffer)) {
         recordBufferJump();
-        action.reload();
+        action.reload(pane.buffer, { diffTimeout: buffers.options.reloadDiffTimeout });
       } else {
         throw new Error("E37: No write since last change (add ! to override)");
       }

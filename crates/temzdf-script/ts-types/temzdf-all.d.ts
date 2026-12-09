@@ -1291,18 +1291,30 @@ export {
 }
 
 declare module "temzdf/buffers" {
-interface Keyset {
-	/** Define the mappings and hooks (again: nothing more). */
-	enable(): void;
-	/** Remove them. */
-	disable(): void;
-	readonly enabled: boolean;
-}
+/** Settings (buffers.options in a configuration). */
+export const options: {
+	/** Milliseconds a text's reload may spend on its diff (`reload`'s
+	 * `diffTimeout`), when its file changed elsewhere (autoread) and on the
+	 * Vim mode's `:e`: past it, the part not compared yet is replaced as one
+	 * piece (marks in it move to its edge or go). undefined: no limit. */
+	reloadDiffTimeout: number | undefined;
+};
 /** What happens to buffers: unsaved changes kept, files read again (hooks; namespace builtin-buffers). */
-const _default: Keyset;
+const buffers: {
+	enable: () => void;
+	disable: () => void;
+	readonly enabled: boolean;
+	options: {
+		/** Milliseconds a text's reload may spend on its diff (`reload`'s
+		 * `diffTimeout`), when its file changed elsewhere (autoread) and on the
+		 * Vim mode's `:e`: past it, the part not compared yet is replaced as one
+		 * piece (marks in it move to its edge or go). undefined: no limit. */
+		reloadDiffTimeout: number | undefined;
+	};
+};
 
 export {
-	_default as default,
+	buffers as default,
 };
 
 }
