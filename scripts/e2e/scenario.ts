@@ -10,6 +10,7 @@
 // anywhere else, it only returns the definition.
 
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import path from "node:path";
 import { type TestContext, test } from "node:test";
 import { type CommandSpec, commandLine, runFiles } from "./command.ts";
 import { type Helpers, helpers } from "./helpers.ts";
@@ -62,45 +63,53 @@ export function scenario(def: ScenarioDef, body: Body): Scenario {
 }
 
 async function runScenario(t: TestContext, o: Options, def: ScenarioDef, body: Body): Promise<void> {
-  const r = new Run(o, o.command ?? commandLine(def, o.outdir), t.signal);
   const result: RunResult = { done: false, crashed: false };
-  const write = () => writeFileSync(r.path("result.json"), `${JSON.stringify(result)}\n`);
-  t.after(() => r.procs.cleanup());
-  // A signal (Ctrl+C reaches this process, main.ts passes SIGTERM on)
-  // ends the run with its cleanup: what it started is in process groups of
-  // its own, which the signal does not reach. The exit handler is the last
-  // resort.
-  const signals = { SIGINT: 2, SIGTERM: 15, SIGHUP: 1 } as const;
-  const onSignal = (sig: keyof typeof signals) => {
-    void r.procs.cleanup().finally(() => process.exit(128 + signals[sig]));
-  };
-  for (const sig of Object.keys(signals) as (keyof typeof signals)[]) process.once(sig, onSignal);
-  const onExit = () => r.procs.killAllSync();
-  process.on("exit", onExit);
-  t.after(() => {
-    process.off("exit", onExit);
-    for (const sig of Object.keys(signals) as (keyof typeof signals)[]) process.off(sig, onSignal);
-  });
-  r.report = async (verdict, name, line) => {
-    await t.test(name, (s) => {
-      if (verdict === "SKIP") s.skip(line);
-      else if (verdict === "FAIL") throw new Error(line);
-    });
-  };
+  const write = () => writeFileSync(path.join(o.outdir, "result.json"), `${JSON.stringify(result)}\n`);
   try {
-    const files = runFiles(o.outdir);
-    rmSync(files, { recursive: true, force: true });
-    mkdirSync(files, { recursive: true });
-    await def.prepare?.(helpers(r).fs, files);
-    await r.start();
-    // The recorded times start here (the first screen is up).
-    r.rec.startEvents();
-    r.rec.phase("actions");
-    await body(t, helpers(r));
-    await drawReferences(r);
-    result.crashed = (await r.quit()).crashed && !def.ends;
-    await r.procs.cleanup();
-    r.rec.phase("done");
+    let rec: Run["rec"];
+    {
+      // Everything the run started ends at the end of this block, however
+      // it is left.
+      await using r = new Run(o, o.command ?? commandLine(def, o.outdir), t.signal);
+      rec = r.rec;
+      // After a timeout node:test does not wait for this function (the
+      // process ends once the tests did): its `after` waits for the same
+      // cleanup.
+      t.after(() => r.procs.cleanup());
+      // A signal (Ctrl+C reaches this process, main.ts passes SIGTERM on)
+      // ends the run with its cleanup: what it started is in process groups
+      // of its own, which the signal does not reach. The exit handler is
+      // the last resort (with the run's guard, guard.ts).
+      const signals = { SIGINT: 2, SIGTERM: 15, SIGHUP: 1 } as const;
+      const onSignal = (sig: keyof typeof signals) => {
+        void r.procs.cleanup().finally(() => process.exit(128 + signals[sig]));
+      };
+      for (const sig of Object.keys(signals) as (keyof typeof signals)[]) process.once(sig, onSignal);
+      const onExit = () => r.procs.killAllSync();
+      process.on("exit", onExit);
+      t.after(() => {
+        process.off("exit", onExit);
+        for (const sig of Object.keys(signals) as (keyof typeof signals)[]) process.off(sig, onSignal);
+      });
+      r.report = async (verdict, name, line) => {
+        await t.test(name, (s) => {
+          if (verdict === "SKIP") s.skip(line);
+          else if (verdict === "FAIL") throw new Error(line);
+        });
+      };
+      const files = runFiles(o.outdir);
+      rmSync(files, { recursive: true, force: true });
+      mkdirSync(files, { recursive: true });
+      await def.prepare?.(helpers(r).fs, files);
+      await r.start();
+      // The recorded times start here (the first screen is up).
+      r.rec.startEvents();
+      r.rec.phase("actions");
+      await body(t, helpers(r));
+      await drawReferences(r);
+      result.crashed = (await r.quit()).crashed && !def.ends;
+    }
+    rec.phase("done");
     result.done = true;
   } catch (e) {
     result.error = e instanceof Error ? e.message : String(e);

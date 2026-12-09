@@ -124,6 +124,11 @@ export class Run {
     this.temzdfInTerminal = opts.term !== "gui" && command.runsTemzdf(this.argv);
   }
 
+  /** Ends everything the run started (`Procs.cleanup`): `await using`. */
+  async [Symbol.asyncDispose](): Promise<void> {
+    await this.procs.cleanup();
+  }
+
   /** Reports a judgement to the test runner (scenario.ts sets it: a
    * subtest per judgement). */
   report: (verdict: Verdict, name: string, line: string) => Promise<void> = async () => {};

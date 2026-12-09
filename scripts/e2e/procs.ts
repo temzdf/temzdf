@@ -2,9 +2,10 @@
 // ones that stay (the display server, the terminal, the helpers that drive
 // them), all bound to the run's abort signal, and their cleanup. Every
 // process that stays is started in a process group of its own and ended
-// with its group; cleanups registered with `defer` run last first. The
-// scenario wrapper (scenario.ts) runs `cleanup` from the test's `after`;
-// `killAllSync` is for an `exit` handler. A guard (guard.ts), when given
+// with its group; cleanups registered with `defer` run last first (an
+// AsyncDisposableStack). The scenario wrapper (scenario.ts) disposes of
+// the run with `await using` (and from the test's `after`, which a timeout
+// does not skip); `killAllSync` is for an `exit` handler. A guard (guard.ts), when given
 // one, is told each group started and the directory owned, and cleans up
 // whatever is left however the harness ends, SIGKILL included; `cleanup`
 // ends with it.
@@ -32,10 +33,12 @@ export interface ExecOptions {
 
 export class Procs {
   readonly #children = new Set<ChildProcess>();
-  readonly #cleanups: (() => unknown)[] = [];
+  /** The cleanups, disposed last first: those registered with `defer`,
+   * then ending every process still running, then the guard. */
+  readonly #cleanups = new AsyncDisposableStack();
   readonly #dirs: string[] = [];
   #guard: Guard | undefined;
-  #cleaned = false;
+  #cleaned: Promise<void> | undefined;
 
   readonly signal: AbortSignal;
   /** The environment of what is run without one given. */
@@ -43,6 +46,13 @@ export class Procs {
 
   constructor(signal: AbortSignal) {
     this.signal = signal;
+    // The guard ends what is still left (the run's temzdf).
+    this.#cleanups.defer(async () => {
+      if (this.#guard && !(await this.#guard.close())) throw new Error("the guard did not end in 10 s");
+    });
+    this.#cleanups.defer(async () => {
+      await Promise.all([...this.#children].map((c) => this.stop(c)));
+    });
   }
 
   /** What commands end on: the run's signal, and once cleanup began a
@@ -135,7 +145,9 @@ export class Procs {
 
   /** Something to do at cleanup (after the processes started later are ended). */
   defer(fn: () => unknown): void {
-    this.#cleanups.push(fn);
+    this.#cleanups.defer(async () => {
+      await fn();
+    });
   }
 
   /** The directory DIR is the run's: removed at cleanup (as a `defer`
@@ -189,24 +201,26 @@ export class Procs {
     if (child.pid !== undefined) this.#guard?.send({ drop: child.pid });
   }
 
-  /** The cleanups (last registered first) interleaved with the processes:
-   * each cleanup runs, then every process still running is ended. Errors are
-   * reported, not thrown. Runs once. */
-  async cleanup(): Promise<void> {
-    if (this.#cleaned) return;
-    this.#cleaned = true;
+  /** The cleanups (last registered first), then every process still
+   * running is ended, then the guard. Errors are reported, not thrown.
+   * Runs once: called again (from a signal handler, the test's `after`), it
+   * waits for the same. */
+  cleanup(): Promise<void> {
+    this.#cleaned ??= this.#dispose();
+    return this.#cleaned;
+  }
+
+  async #dispose(): Promise<void> {
     this.#cleanupSignal = AbortSignal.timeout(60_000);
-    while (this.#cleanups.length > 0) {
-      const fn = this.#cleanups.pop()!;
-      try {
-        await fn();
-      } catch (e) {
-        console.error(`e2e: cleanup: ${e instanceof Error ? e.message : e}`);
-      }
+    try {
+      await this.#cleanups.disposeAsync();
+    } catch (e) {
+      report(e);
     }
-    await Promise.all([...this.#children].map((c) => this.stop(c)));
-    // The guard ends what is still left (the run's temzdf).
-    if (this.#guard && !(await this.#guard.close())) console.error("e2e: cleanup: the guard did not end in 10 s");
+  }
+
+  async [Symbol.asyncDispose](): Promise<void> {
+    await this.cleanup();
   }
 
   /** Kills every process started and removes the directories owned, now
@@ -219,6 +233,18 @@ export class Procs {
       } catch {}
     }
   }
+}
+
+/** Each error of the cleanups, in the order they happened (a
+ * SuppressedError holds the later one in `error`, the earlier ones in
+ * `suppressed`). */
+function report(e: unknown): void {
+  if (e instanceof SuppressedError) {
+    report(e.suppressed);
+    report(e.error);
+    return;
+  }
+  console.error(`e2e: cleanup: ${e instanceof Error ? e.message : e}`);
 }
 
 function kill(pid: number, sig: NodeJS.Signals): void {
