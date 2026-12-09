@@ -5109,7 +5109,7 @@ fn reload_diff_timeout_limits_a_texts_diff() {
 
 #[test]
 fn reload_diff_timeout_is_milliseconds_not_less_than_zero() {
-    let (mut s, _rx) = session();
+    let (mut s, _rx) = session_with_events();
     let (buf, _) = s.run_command("new-buffer", &[], Instant::now()).unwrap();
     for bad in [ScriptValue::Num(-1.0), ScriptValue::Num(f64::NAN), ScriptValue::Str("10".into())] {
         let opts = ScriptValue::map([("diffTimeout", bad.clone())]);
