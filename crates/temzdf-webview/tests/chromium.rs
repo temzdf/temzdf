@@ -56,28 +56,34 @@ const GRID: &str = r#"<!doctype html><title>Grid</title>
 <div id="a"></div>
 <script>addEventListener('mousedown', e => { window.hit = e.target.id || e.target.tagName; window.at = [Math.round(e.pageX), Math.round(e.pageY)]; });</script>"#;
 
-/// Serve FIRST at / and SECOND at /second until the test ends.
+/// Serve FIRST at / and SECOND at /second until the test ends, each
+/// connection on a thread of its own and given 5 s to ask: Chromium opens
+/// connections it may send nothing on, which held up the next one's page
+/// when one thread read them in turn.
 fn serve() -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     std::thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(mut s) = stream else { continue };
-            let mut req = [0; 2048];
-            let n = s.read(&mut req).unwrap_or(0);
-            let line = String::from_utf8_lossy(&req[..n]);
-            let body = if line.starts_with("GET /second") {
-                SECOND
-            } else if line.starts_with("GET /grid") {
-                GRID
-            } else {
-                FIRST
-            };
-            let _ = write!(
-                s,
-                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            );
+            std::thread::spawn(move || {
+                let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
+                let mut req = [0; 2048];
+                let n = s.read(&mut req).unwrap_or(0);
+                let line = String::from_utf8_lossy(&req[..n]);
+                let body = if line.starts_with("GET /second") {
+                    SECOND
+                } else if line.starts_with("GET /grid") {
+                    GRID
+                } else {
+                    FIRST
+                };
+                let _ = write!(
+                    s,
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            });
         }
     });
     format!("http://{addr}/")

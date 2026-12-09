@@ -879,7 +879,10 @@ fn browser_found() -> Option<std::path::PathBuf> {
     on_path.or_else(|| installed.iter().map(std::path::PathBuf::from).find(|p| p.is_file()))
 }
 
-/// Serve `pages` (path, HTML) from 127.0.0.1 until the test ends.
+/// Serve `pages` (path, HTML) from 127.0.0.1 until the test ends, each
+/// connection on a thread of its own and given 5 s to ask: Chromium opens
+/// connections it may send nothing on, which held up the next one's page
+/// when one thread read them in turn.
 fn serve_pages(pages: &'static [(&'static str, &'static str)]) -> String {
     use std::io::{Read, Write};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -887,16 +890,19 @@ fn serve_pages(pages: &'static [(&'static str, &'static str)]) -> String {
     std::thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(mut s) = stream else { continue };
-            let mut req = [0; 2048];
-            let n = s.read(&mut req).unwrap_or(0);
-            let line = String::from_utf8_lossy(&req[..n]);
-            let path = line.split_whitespace().nth(1).unwrap_or("/");
-            let body = pages.iter().find(|(p, _)| *p == path).map_or("", |(_, b)| *b);
-            let _ = write!(
-                s,
-                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            );
+            std::thread::spawn(move || {
+                let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+                let mut req = [0; 2048];
+                let n = s.read(&mut req).unwrap_or(0);
+                let line = String::from_utf8_lossy(&req[..n]);
+                let path = line.split_whitespace().nth(1).unwrap_or("/");
+                let body = pages.iter().find(|(p, _)| *p == path).map_or("", |(_, b)| *b);
+                let _ = write!(
+                    s,
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            });
         }
     });
     format!("http://{addr}/")
