@@ -124,6 +124,22 @@ is in `todo.md` ("Deferred").
   show its frames, sized for the pane focused last. Its name is its title
   (read from `document.title` after each load: headless Chromium's target
   info keeps the host as the title), else its URL.
+- **Opening a page** (2026-12-10): the target is made on `about:blank`,
+  attached, and sent `Page.enable` and `Runtime.enable`; it goes to its
+  URL (`Page.navigate`) only once both have replied (a failed one counts
+  as replied). Sent back to back, the navigation to another site (another
+  renderer process) could commit and load before Chromium applied
+  `Page.enable` on a busy machine, and none of the events the title is
+  read on (`Page.frameNavigated`, `loadEventFired`) came: the page showed,
+  its title never did. Shown, its screencast starts just before
+  `Page.navigate`, on `about:blank`: started then it carries over to the
+  URL's page, where one sent while the browser swapped the processes
+  failed ("Not attached to an active page") and no frame ever came.
+  Shown, hidden or resized meanwhile, only the window and the viewport
+  follow; the screencast starts with the navigation, at the size then.
+  The title is also read when the top frame (its id the target's)
+  stops loading (`Page.frameStoppedLoading`, sent by the browser
+  process), should the page's own events be missed.
 - **Frames**: `Page.startScreencast` **(user)**, PNG (JPEG blurs text),
   one frame in flight, acknowledged once shown, so Chromium waits when the
   session cannot keep up; nothing comes while the page is still. The

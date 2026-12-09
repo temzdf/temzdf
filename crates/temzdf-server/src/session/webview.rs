@@ -610,6 +610,14 @@ pub(super) mod tests {
             let mut page = Page::open(&*sent, "http://x.test/", size, 1.0).unwrap();
             page.reply(&*sent, 1, Ok(json!({ "targetId": "T1" }))).unwrap();
             page.reply(&*sent, 2, Ok(json!({ "sessionId": "S1" }))).unwrap();
+            // Its enables answered: gone to its URL.
+            let enables: Vec<u64> = (sent.0.lock().unwrap().iter().enumerate())
+                .filter(|(_, (_, m, _))| m == "Page.enable" || m == "Runtime.enable")
+                .map(|(i, _)| i as u64 + 1)
+                .collect();
+            for id in enables {
+                page.reply(&*sent, id, Ok(json!({}))).unwrap();
+            }
             self.browser = Some(Engine::Fake(sent.clone()));
             let buf = self.alloc_id();
             self.webviews.insert(buf, WebviewEntry::new(page, pane));

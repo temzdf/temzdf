@@ -47,6 +47,9 @@ pub enum Out {
 enum Pending {
     Create,
     Attach,
+    /// `Page.enable` or `Runtime.enable`: the page goes to its URL once
+    /// both have replied ([`Page::go_to_url`]).
+    Enable,
     /// The target's window (`Browser.getWindowForTarget`).
     Window,
     Selection,
@@ -120,6 +123,11 @@ pub struct Page {
     size: (u32, u32),
     /// Whether frames should come (it is shown).
     shown: bool,
+    /// `Page.enable` and `Runtime.enable` not replied to yet.
+    enabling: u32,
+    /// Whether it was sent to its URL: its screencast starts then (if
+    /// shown), not before.
+    navigated: bool,
     pending: HashMap<u64, Pending>,
 }
 
@@ -136,6 +144,8 @@ impl Page {
             magnify: 1.0,
             size,
             shown: true,
+            enabling: 0,
+            navigated: false,
             pending: HashMap::new(),
         };
         // A window of its own: as tabs of one window, Chromium stops the ones
@@ -203,6 +213,14 @@ impl Page {
             self.send(conn, "Page.getLayoutMetrics", json!({}), Pending::Magnified)?;
             return Ok(result.err().map(Out::Failed).into_iter().collect());
         }
+        if let Pending::Enable = what {
+            // Answered, failed or not: a failed one is not waited for.
+            self.enabling = self.enabling.saturating_sub(1);
+            if self.enabling == 0 {
+                self.go_to_url(conn)?;
+            }
+            return Ok(result.err().map(Out::Failed).into_iter().collect());
+        }
         if let (Pending::Magnified, Err(e)) = (&what, &result) {
             return Ok(vec![Out::Failed(e.clone()), Out::Pinched(None)]);
         }
@@ -227,15 +245,16 @@ impl Page {
             }
             Pending::Attach => {
                 self.session = r.get("sessionId").and_then(Value::as_str).map(str::to_owned);
-                self.send(conn, "Page.enable", json!({}), Pending::Other)?;
-                self.send(conn, "Runtime.enable", json!({}), Pending::Other)?;
+                // The URL waits for the enables: sent at once, the navigation
+                // could commit and load before Chromium applied them, and
+                // none of the events the title is read on would come.
+                if self.session.is_some() {
+                    self.enabling = 2;
+                }
+                self.send(conn, "Page.enable", json!({}), Pending::Enable)?;
+                self.send(conn, "Runtime.enable", json!({}), Pending::Enable)?;
                 self.send(conn, "Emulation.setScrollbarsHidden", json!({ "hidden": true }), Pending::Other)?;
                 self.metrics(conn)?;
-                let url = self.url.clone();
-                self.send(conn, "Page.navigate", json!({ "url": url }), Pending::Other)?;
-                if self.shown {
-                    self.start(conn)?;
-                }
             }
             Pending::Title => {
                 let title = r.pointer("/result/value").and_then(Value::as_str).unwrap_or_default();
@@ -267,9 +286,22 @@ impl Page {
                 }
                 return Ok(vec![Out::Pinched(view)]);
             }
-            Pending::Pinch | Pending::Other => {}
+            Pending::Pinch | Pending::Enable | Pending::Other => {}
         }
         Ok(Vec::new())
+    }
+
+    /// Go to its URL, the enables replied to; shown, its screencast starts
+    /// first: started on about:blank it carries over to the URL's page
+    /// (another renderer process), where one sent while the browser swaps
+    /// them failed ("Not attached to an active page") and no frame came.
+    fn go_to_url(&mut self, conn: &dyn cdp::Send) -> io::Result<()> {
+        self.navigated = true;
+        if self.shown {
+            self.start(conn)?;
+        }
+        let url = self.url.clone();
+        self.send(conn, "Page.navigate", json!({ "url": url }), Pending::Other)
     }
 
     /// An event: one of its session's, or `Target.targetInfoChanged` about
@@ -278,9 +310,14 @@ impl Page {
     /// target info keeps the host as the title.
     pub fn event(&mut self, conn: &dyn cdp::Send, method: &str, params: &Value) -> io::Result<Vec<Out>> {
         // A page restored from the back-forward cache fires no load event:
-        // the top frame's navigation reads it too.
+        // the top frame's navigation reads it too. The top frame stopping
+        // loading (sent by the browser process, not the page's) reads it
+        // as well, should the page's own events not come. The top frame's
+        // id is its target's.
         let top_navigated = method == "Page.frameNavigated" && params["frame"].get("parentId").is_none();
-        if top_navigated || matches!(method, "Page.loadEventFired" | "Page.navigatedWithinDocument") {
+        let top_stopped = method == "Page.frameStoppedLoading"
+            && params.get("frameId").and_then(Value::as_str).is_some_and(|f| Some(f) == self.target.as_deref());
+        if top_navigated || top_stopped || matches!(method, "Page.loadEventFired" | "Page.navigatedWithinDocument") {
             let read = json!({ "expression": "document.title", "returnByValue": true });
             self.send(conn, "Runtime.evaluate", read, Pending::Title)?;
         }
@@ -353,7 +390,8 @@ impl Page {
         }
         self.size = size;
         self.metrics(conn)?;
-        if self.shown {
+        // Before the URL, the screencast starts at the size then.
+        if self.shown && self.navigated {
             // The frames' size limit follows.
             self.send(conn, "Page.stopScreencast", json!({}), Pending::Other)?;
             self.start(conn)?;
@@ -398,7 +436,9 @@ impl Page {
     /// more CPU so than shown), and minimised it is `hidden` and its
     /// animations stop. Freezing it (`Page.setWebLifecycleState`) did not
     /// come back: active again, it stayed hidden and sent no frames. The
-    /// window is restored before the screencast starts again.
+    /// window is restored before the screencast starts again. Before the
+    /// page goes to its URL, only the window follows: the screencast starts
+    /// then if it is shown.
     pub fn set_shown(&mut self, conn: &dyn cdp::Send, shown: bool) -> io::Result<()> {
         if shown == self.shown {
             return Ok(());
@@ -406,9 +446,11 @@ impl Page {
         self.shown = shown;
         if shown {
             self.window_state(conn, "normal")?;
-            self.start(conn)
+            if self.navigated { self.start(conn) } else { Ok(()) }
         } else {
-            self.send(conn, "Page.stopScreencast", json!({}), Pending::Other)?;
+            if self.navigated {
+                self.send(conn, "Page.stopScreencast", json!({}), Pending::Other)?;
+            }
             self.window_state(conn, "minimized")
         }
     }
@@ -624,10 +666,30 @@ mod tests {
         p
     }
 
+    /// `Page.enable` and `Runtime.enable` (sent fourth and fifth, on the
+    /// attach) answered.
+    fn enabled(rec: &Rec, p: &mut Page) {
+        assert_eq!(rec.methods()[3..5], ["Page.enable", "Runtime.enable"]);
+        p.reply(rec, 4, Ok(json!({}))).unwrap();
+        p.reply(rec, 5, Ok(json!({}))).unwrap();
+    }
+
+    /// A page attached as [`attached`], its enables answered: gone to its
+    /// URL.
+    fn navigated(rec: &Rec) -> Page {
+        let mut p = attached(rec);
+        enabled(rec, &mut p);
+        p
+    }
+
+    fn count(rec: &Rec, method: &str) -> usize {
+        rec.methods().iter().filter(|m| *m == method).count()
+    }
+
     #[test]
     fn a_page_creates_attaches_then_sets_up_its_session() {
         let rec = Rec::default();
-        let p = attached(&rec);
+        let mut p = attached(&rec);
         assert_eq!((p.target(), p.session()), (Some("T1"), Some("S1")));
         assert_eq!(
             rec.methods(),
@@ -640,16 +702,79 @@ mod tests {
                 "Emulation.setScrollbarsHidden",
                 "Emulation.setDeviceMetricsOverride",
                 "Emulation.setVisibleSize",
-                "Page.navigate",
-                "Page.startScreencast",
-            ]
+            ],
+            "not to its URL before the enables reply"
         );
         assert_eq!(rec.last("Target.createTarget").1["newWindow"], true, "a window of its own, not a tab");
         assert_eq!(rec.last("Target.attachToTarget").1, json!({ "targetId": "T1", "flatten": true }));
         assert_eq!(rec.last("Browser.getWindowForTarget"), (None, json!({ "targetId": "T1" })), "a browser command");
+        // One enable answered: still waiting.
+        let sent = rec.len() as usize;
+        assert!(p.reply(&rec, 5, Ok(json!({}))).unwrap().is_empty());
+        assert_eq!(rec.len() as usize, sent);
+        // Both: the screencast starts on about:blank, then the page goes.
+        assert!(p.reply(&rec, 4, Ok(json!({}))).unwrap().is_empty());
+        assert_eq!(rec.methods()[sent..], ["Page.startScreencast", "Page.navigate"]);
         let (s, nav) = rec.last("Page.navigate");
         assert_eq!((s.as_deref(), nav), (Some("S1"), json!({ "url": "http://x.test/" })));
         assert_eq!(rec.last("Page.startScreencast").1["maxWidth"], 800);
+        // A late reply taken again changes nothing.
+        let sent = rec.len();
+        p.reply(&rec, 4, Ok(json!({}))).unwrap();
+        assert_eq!(rec.len(), sent);
+    }
+
+    #[test]
+    fn a_failed_enable_is_reported_and_the_page_still_goes_to_its_url() {
+        let rec = Rec::default();
+        let mut p = attached(&rec);
+        assert_eq!(p.reply(&rec, 4, Err("no".into())).unwrap(), [Out::Failed("no".into())]);
+        assert_eq!(count(&rec, "Page.navigate"), 0);
+        assert!(p.reply(&rec, 5, Ok(json!({}))).unwrap().is_empty());
+        assert_eq!(count(&rec, "Page.navigate"), 1);
+        assert_eq!(count(&rec, "Page.startScreencast"), 1);
+    }
+
+    #[test]
+    fn a_hidden_page_goes_to_its_url_without_frames_and_starts_them_once_shown() {
+        // Hidden before the URL, shown after.
+        let rec = Rec::default();
+        let mut p = attached(&rec);
+        p.set_shown(&rec, false).unwrap();
+        assert_eq!(count(&rec, "Page.stopScreencast"), 0, "none started");
+        enabled(&rec, &mut p);
+        assert_eq!(count(&rec, "Page.navigate"), 1);
+        assert_eq!(count(&rec, "Page.startScreencast"), 0);
+        p.set_shown(&rec, true).unwrap();
+        assert_eq!(count(&rec, "Page.startScreencast"), 1);
+        // Hidden and shown again while waiting, resized too: started once,
+        // when it goes, at the size then.
+        let rec = Rec::default();
+        let mut p = attached(&rec);
+        p.set_shown(&rec, false).unwrap();
+        p.set_shown(&rec, true).unwrap();
+        p.resize(&rec, (400, 300)).unwrap();
+        assert_eq!((count(&rec, "Page.startScreencast"), count(&rec, "Page.stopScreencast")), (0, 0));
+        enabled(&rec, &mut p);
+        assert_eq!((count(&rec, "Page.startScreencast"), count(&rec, "Page.stopScreencast")), (1, 0));
+        assert_eq!(rec.last("Page.startScreencast").1["maxWidth"], 400);
+        let m = rec.methods();
+        assert_eq!(m[m.len() - 2..], ["Page.startScreencast", "Page.navigate"]);
+    }
+
+    #[test]
+    fn what_comes_before_the_url_is_sent_as_it_comes() {
+        let rec = Rec::default();
+        let mut p = attached(&rec);
+        p.set_zoom(&rec, 2.0).unwrap();
+        p.scroll(&rec, Scroll::Down).unwrap();
+        p.go(&rec, -1).unwrap();
+        assert_eq!(rec.last("Emulation.setDeviceMetricsOverride").1["deviceScaleFactor"], 2.0);
+        assert_eq!(count(&rec, "Runtime.evaluate"), 1);
+        assert_eq!(count(&rec, "Page.getNavigationHistory"), 1);
+        assert_eq!(count(&rec, "Page.navigate"), 0);
+        enabled(&rec, &mut p);
+        assert_eq!(rec.last("Page.navigate").1, json!({ "url": "http://x.test/" }));
     }
 
     #[test]
@@ -808,12 +933,23 @@ mod tests {
         let id = rec.len();
         let out = p.reply(&rec, id, Ok(json!({ "result": { "type": "string", "value": "A page" } }))).unwrap();
         assert_eq!((out, p.title()), (vec![Out::Renamed], "A page"));
+        // And when the top frame (its id the target's) stops loading; read
+        // the same, nothing changed.
+        let sent = rec.len();
+        assert!(ev(&mut p, "Page.frameStoppedLoading", &json!({ "frameId": "G" })).is_empty());
+        assert_eq!(rec.len(), sent, "frames inside the page do not count");
+        assert!(ev(&mut p, "Page.frameStoppedLoading", &json!({ "frameId": "T1" })).is_empty());
+        assert_eq!(rec.last("Runtime.evaluate").1["expression"], "document.title");
+        let id = rec.len();
+        assert_eq!(id, sent + 1);
+        let out = p.reply(&rec, id, Ok(json!({ "result": { "type": "string", "value": "A page" } }))).unwrap();
+        assert!(out.is_empty(), "the same title");
     }
 
     #[test]
     fn frames_are_acknowledged_in_its_session_and_hidden_pages_stop_them() {
         let rec = Rec::default();
-        let mut p = attached(&rec);
+        let mut p = navigated(&rec);
         p.shown_frame(&rec, 42).unwrap();
         assert_eq!(rec.last("Page.screencastFrameAck"), (Some("S1".into()), json!({ "sessionId": 42 })));
         p.set_shown(&rec, false).unwrap();
@@ -827,7 +963,7 @@ mod tests {
     #[test]
     fn a_hidden_page_s_window_is_minimised_and_restored_before_frames_start() {
         let rec = Rec::default();
-        let mut p = attached(&rec);
+        let mut p = navigated(&rec);
         // The window's id (asked for third, after the attach).
         assert!(p.reply(&rec, 3, Ok(json!({ "windowId": 7, "bounds": {} }))).unwrap().is_empty());
         let sent = rec.len() as usize;
