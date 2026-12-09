@@ -9,7 +9,7 @@ use temzdf_texteditor::{grapheme_width, str_width};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::doc::{Align, Block, Document, Inline, Item, Lines};
-use crate::highlight::highlight;
+use crate::highlight::HighlightCache;
 
 /// A decoration over characters `start..end` of [`Rendered::text`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -74,9 +74,10 @@ impl Rendered {
 /// Math drawn as lines of text (`None`: show the source).
 pub type MathFn<'a> = &'a dyn Fn(&str) -> Option<Vec<String>>;
 
-/// Draw `doc` at `width` columns.
-pub fn render(doc: &Document, width: usize, math: MathFn<'_>) -> Rendered {
-    let mut r = Renderer { out: Out::default(), width: width.max(8), math, list_depth: 0 };
+/// Draw `doc` at `width` columns, its code blocks highlighted through
+/// `highlights` (kept by the document for its other widths and reloads).
+pub fn render(doc: &Document, width: usize, math: MathFn<'_>, highlights: &mut HighlightCache) -> Rendered {
+    let mut r = Renderer { out: Out::default(), width: width.max(8), math, highlights, list_depth: 0 };
     let mut footnote_rule = false;
     let mut first = true;
     for b in &doc.blocks {
@@ -248,6 +249,7 @@ struct Renderer<'a> {
     out: Out,
     width: usize,
     math: MathFn<'a>,
+    highlights: &'a mut HighlightCache,
     list_depth: usize,
 }
 
@@ -318,12 +320,13 @@ impl Renderer<'_> {
                 self.list_depth -= 1;
             }
             Block::Code { lang, text, lines } => {
-                for (i, pieces) in highlight(lang, text).into_iter().enumerate() {
+                let highlighted = self.highlights.get(lang, text);
+                for (i, pieces) in highlighted.iter().enumerate() {
                     let mut l = Line::default();
                     l.push("  ", None);
                     for (t, g) in pieces {
-                        let groups: Vec<&'static str> = std::iter::once("MarkdownCodeBlock").chain(g).collect();
-                        l.push_with(&t, &groups, None);
+                        let groups: Vec<&'static str> = std::iter::once("MarkdownCodeBlock").chain(*g).collect();
+                        l.push_with(t, &groups, None);
                     }
                     let p = if i == 0 { first } else { rest };
                     self.out.emit(l, p, (lines.start + 1 + i).min(lines.end));
@@ -691,7 +694,7 @@ mod tests {
     }
 
     fn draw(src: &str, width: usize) -> Rendered {
-        render(&Document::parse(src), width, &no_math)
+        render(&Document::parse(src), width, &no_math, &mut HighlightCache::default())
     }
 
     fn text(src: &str, width: usize) -> Vec<String> {
@@ -813,9 +816,71 @@ mod tests {
                 vec![format!("<{tex}>")]
             })
         };
-        let r = render(&Document::parse("Inline $x$ and $\\frac{a}{b}$.\n\n$$\n\\frac{a}{b}\n$$\n"), 40, &math);
+        let src = "Inline $x$ and $\\frac{a}{b}$.\n\n$$\n\\frac{a}{b}\n$$\n";
+        let r = render(&Document::parse(src), 40, &math, &mut HighlightCache::default());
         let lines: Vec<&str> = r.text.split('\n').collect();
         assert_eq!(lines, ["Inline <x> and $\\frac{a}{b}$.", "", "  a", "  ─", "  b"]);
+    }
+
+    /// A document of `blocks` Rust code blocks (block `i` returns `i`;
+    /// block `changed`, `100` instead), after a heading and a paragraph and
+    /// before a quoted one and one in a list.
+    fn code_doc(blocks: usize, changed: Option<usize>) -> String {
+        let mut s = String::from("# Code\n\nSome words before the code, enough to wrap at a narrow width.\n\n");
+        for i in 0..blocks {
+            let n = if changed == Some(i) { 100 } else { i };
+            s.push_str(&format!("```rust\nfn f{i}() -> u32 {{\n    // block {i}\n    {n}\n}}\n```\n\n"));
+        }
+        s.push_str("> ```rust\n> let quoted = \"x\";\n> ```\n\n- item\n\n  ```rust\n  let listed = 1;\n  ```\n");
+        s
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "slow under Miri (loading the syntaxes)")]
+    fn code_blocks_are_highlighted_once_for_every_width() {
+        let doc = Document::parse(&code_doc(3, None));
+        let mut cache = HighlightCache::default();
+        let narrow = render(&doc, 20, &no_math, &mut cache);
+        // Three blocks, the quoted one and the listed one.
+        assert_eq!(cache.highlights(), 5);
+        let wide = render(&doc, 100, &no_math, &mut cache);
+        assert_eq!(cache.highlights(), 5, "not again at another width");
+        assert_ne!(narrow.text, wide.text, "the widths drew differently");
+        // The same with a fresh cache as with a warm one.
+        assert_eq!(render(&doc, 20, &no_math, &mut HighlightCache::default()), narrow);
+        assert_eq!(render(&doc, 100, &no_math, &mut HighlightCache::default()), wide);
+        assert_eq!(render(&doc, 20, &no_math, &mut cache), narrow);
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "slow under Miri (loading the syntaxes)")]
+    fn the_same_code_in_the_same_language_is_highlighted_once() {
+        let block = "```rust\nlet x = 1;\n```\n\n";
+        let src = format!("{block}{block}```python\nlet x = 1;\n```\n");
+        let mut cache = HighlightCache::default();
+        render(&Document::parse(&src), 40, &no_math, &mut cache);
+        assert_eq!((cache.highlights(), cache.len()), (2, 2), "the Rust block once, the Python one apart");
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "slow under Miri (loading the syntaxes)")]
+    fn a_changed_block_is_highlighted_again_and_the_old_one_dropped() {
+        let mut cache = HighlightCache::default();
+        render(&Document::parse(&code_doc(3, None)), 40, &no_math, &mut cache);
+        assert_eq!(cache.highlights(), 5);
+        // Read again with block 1 changed, drawn at two widths.
+        let doc = Document::parse(&code_doc(3, Some(1)));
+        cache.begin_sweep();
+        let drawn = render(&doc, 40, &no_math, &mut cache);
+        render(&doc, 70, &no_math, &mut cache);
+        assert_eq!(cache.highlights(), 6, "only the changed one");
+        assert_eq!(cache.len(), 6, "the old one is kept until the sweep ends");
+        cache.end_sweep();
+        assert_eq!(cache.len(), 5, "the old one went");
+        assert!(drawn.text.contains("100"));
+        // The old block is gone: drawing the old text highlights it again.
+        render(&Document::parse(&code_doc(3, None)), 40, &no_math, &mut cache);
+        assert_eq!(cache.highlights(), 7);
     }
 
     #[test]

@@ -1,7 +1,8 @@
 //! Code blocks highlighted with syntect, as highlight groups (the scripts'
 //! colour scheme gives them colours): Vim's standard names.
 
-use std::sync::OnceLock;
+use std::collections::HashMap;
+use std::sync::{Arc, OnceLock};
 
 use syntect::parsing::{ParseState, Scope, ScopeStack, SyntaxSet};
 
@@ -54,7 +55,7 @@ fn group(stack: &ScopeStack) -> Option<&'static str> {
 
 /// `code` in `lang` (a fence's info word: a name or an extension) as lines
 /// of pieces and their groups; plain lines when the language is unknown.
-pub fn highlight(lang: &str, code: &str) -> Vec<Vec<(String, Option<&'static str>)>> {
+pub fn highlight(lang: &str, code: &str) -> Highlighted {
     let plain = || code.split('\n').map(|l| vec![(l.to_owned(), None)]).collect();
     if lang.is_empty() {
         return plain();
@@ -90,6 +91,72 @@ pub fn highlight(lang: &str, code: &str) -> Vec<Vec<(String, Option<&'static str
         out.push(pieces);
     }
     out
+}
+
+/// A code block highlighted: its lines, as pieces and their groups.
+pub type Highlighted = Vec<Vec<(String, Option<&'static str>)>>;
+
+/// Code blocks highlighted, kept by a document for its renders: a block
+/// is highlighted once, not once a width (it is not wrapped, so its
+/// highlighting depends on its language and code only), and not again on
+/// a reload when unchanged. Keyed by the language and the code themselves.
+#[derive(Default)]
+pub struct HighlightCache {
+    /// Language, then code.
+    map: HashMap<String, HashMap<String, Entry>>,
+    /// Blocks highlighted so far.
+    highlights: usize,
+}
+
+struct Entry {
+    lines: Arc<Highlighted>,
+    /// Used since [`HighlightCache::begin_sweep`].
+    used: bool,
+}
+
+impl HighlightCache {
+    /// `code` in `lang` highlighted: kept, or highlighted now.
+    pub fn get(&mut self, lang: &str, code: &str) -> Arc<Highlighted> {
+        let by_code = self.map.entry(lang.to_owned()).or_default();
+        if let Some(e) = by_code.get_mut(code) {
+            e.used = true;
+            return Arc::clone(&e.lines);
+        }
+        self.highlights += 1;
+        let lines = Arc::new(highlight(lang, code));
+        by_code.insert(code.to_owned(), Entry { lines: Arc::clone(&lines), used: true });
+        lines
+    }
+
+    /// How many blocks were highlighted so far (for tests).
+    pub fn highlights(&self) -> usize {
+        self.highlights
+    }
+
+    /// How many blocks it keeps.
+    pub fn len(&self) -> usize {
+        self.map.values().map(HashMap::len).sum()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Start telling which blocks are still drawn: none is marked used.
+    pub fn begin_sweep(&mut self) {
+        for e in self.map.values_mut().flat_map(HashMap::values_mut) {
+            e.used = false;
+        }
+    }
+
+    /// Drop the blocks not used since [`Self::begin_sweep`]: after every
+    /// render of a document read again was made, those it no longer has.
+    pub fn end_sweep(&mut self) {
+        for by_code in self.map.values_mut() {
+            by_code.retain(|_, e| e.used);
+        }
+        self.map.retain(|_, by_code| !by_code.is_empty());
+    }
 }
 
 #[cfg(test)]

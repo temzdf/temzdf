@@ -105,6 +105,10 @@ would fail the link rather than go unnoticed.
 - A changed file is read and drawn again, each pane at the same place:
   source lines map from the old text to the new through a line diff
   (`map_line`), then to drawn lines.
+- Code blocks are highlighted once a document, not once a width (they
+  are not wrapped): `HighlightCache` (`crates/temzdf-markdown/src/highlight.rs`)
+  keeps them by language and code, so a reload highlights only the
+  blocks that changed and drops those the text no longer has.
 - Math goes through libtexprintf always (copied text stays readable);
   only Markdown images become images. A paragraph of one image shows it
   below its line (virtual lines, the alt text concealed), others replace

@@ -39,6 +39,9 @@ pub(super) struct MdDoc {
     source: String,
     /// The text mode drawn at each width a pane has.
     pub renders: Vec<MdRender>,
+    /// Its code blocks highlighted, once for all the widths (and again on
+    /// a reload only when changed).
+    pub highlights: temzdf_markdown::HighlightCache,
     /// The file's modification time when read.
     mtime: Option<std::time::SystemTime>,
     /// Its images read so far (by the URL or path written): their ids in
@@ -596,6 +599,7 @@ impl Session {
                 doc: Document::parse(&source),
                 source,
                 renders: Vec::new(),
+                highlights: Default::default(),
                 mtime,
                 images: Default::default(),
                 fetched: Default::default(),
@@ -750,8 +754,8 @@ impl Session {
         if let Some(r) = self.md_docs[&md].renders.iter().find(|r| r.width == width) {
             return r.buf;
         }
-        let d = &self.md_docs[&md];
-        let drawn = temzdf_markdown::render(&d.doc, width, &math);
+        let d = self.md_docs.get_mut(&md).expect("open");
+        let drawn = temzdf_markdown::render(&d.doc, width, &math, &mut d.highlights);
         let name = d.name.clone();
         let sizes = self.md_image_sizes(md);
         let buf = self.new_text_buffer(Text::from(drawn.text.as_str()), None);
@@ -934,6 +938,8 @@ impl Session {
         }
         self.md_load_local(md);
         let sizes = self.md_image_sizes(md);
+        // The code blocks drawn again are those it still has.
+        self.md_docs.get_mut(&md).expect("open").highlights.begin_sweep();
         for (width, buf, old_sources) in renders {
             // Where each pane on it is, as source lines.
             let mut places = Vec::new();
@@ -947,7 +953,8 @@ impl Session {
                     places.push((pane, moved(src(view.view.cursor.pos)), moved(src(view.view.top))));
                 }
             }
-            let drawn = temzdf_markdown::render(&self.md_docs[&md].doc, width, &math);
+            let d = self.md_docs.get_mut(&md).expect("open");
+            let drawn = temzdf_markdown::render(&d.doc, width, &math, &mut d.highlights);
             let Some(t) = self.texts.get_mut(&buf) else { continue };
             t.buf = temzdf_texteditor::Buffer::new(Text::from(drawn.text.as_str()), temzdf_texteditor::LineEnding::Lf);
             decorate(&mut t.buf, &drawn, &sizes);
@@ -958,6 +965,9 @@ impl Session {
             if let Some(r) = self.md_docs.get_mut(&md).and_then(|d| d.renders.iter_mut().find(|r| r.buf == buf)) {
                 r.drawn = drawn;
             }
+        }
+        if let Some(d) = self.md_docs.get_mut(&md) {
+            d.highlights.end_sweep();
         }
         Ok(Outcome::Redraw)
     }

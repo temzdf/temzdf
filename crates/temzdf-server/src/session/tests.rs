@@ -3244,6 +3244,38 @@ fn fetched_images_lay_the_markdown_page_out_again_from_the_same_html() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "the file system, syntect")]
+fn markdown_code_blocks_are_highlighted_once_for_every_width_and_reload() {
+    let doc = |changed: usize| -> String {
+        (0..3)
+            .map(|i| {
+                let n = if i == changed { 100 } else { i };
+                format!("## Part {i}\n\nSome words.\n\n```rust\nfn f{i}() -> u32 {{\n    {n}\n}}\n```\n\n")
+            })
+            .collect()
+    };
+    let (mut s, path) = markdown_session("code.md", &doc(usize::MAX), &[]);
+    let md = *s.md_docs.keys().next().unwrap();
+    s.frame();
+    assert_eq!(s.md_docs[&md].highlights.highlights(), 3);
+    // Another width: drawn again, not highlighted again.
+    let widths = s.md_docs[&md].renders.len();
+    split_focused(&mut s, "right");
+    s.frame();
+    assert!(s.md_docs[&md].renders.len() > widths, "drawn at another width");
+    assert_eq!(s.md_docs[&md].highlights.highlights(), 3);
+    // Read again with one block changed: that one only.
+    std::fs::write(&path, doc(1)).unwrap();
+    let later = std::time::SystemTime::now() + Duration::from_secs(5);
+    std::fs::File::options().write(true).open(&path).unwrap().set_modified(later).unwrap();
+    s.md_file_changed(md);
+    assert!(s.md_docs[&md].renders.iter().any(|r| r.drawn.text.contains("100")), "read again");
+    assert_eq!(s.md_docs[&md].highlights.highlights(), 4);
+    assert_eq!(s.md_docs[&md].highlights.len(), 3, "the old block went");
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+#[test]
 #[cfg_attr(miri, ignore = "the file system")]
 fn a_markdown_document_rewritten_drops_the_images_it_no_longer_shows() {
     let remote = "http://127.0.0.1:9/r.png";
