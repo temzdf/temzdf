@@ -5072,6 +5072,52 @@ fn reload_watches_a_text_file_again_and_says_each_time_it_cannot() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Reload a ten-line file whose second and ninth lines changed on disk,
+/// with `opts` after the buffer: whether a mark on the fifth line stayed.
+fn reload_keeps_a_mark_between_changes(name: &str, opts: Option<ScriptValue>) -> bool {
+    let dir = reload_dir(name);
+    let path = dir.join("ten.txt");
+    let old: String = (1..=10).map(|i| format!("line {i}\n")).collect();
+    std::fs::write(&path, &old).unwrap();
+    let (mut s, _rx) = session_with_events();
+    s.start(PaneSpec::File(path.clone()), None).unwrap();
+    let pane = s.focus();
+    let buf = pane_buffer_of(&mut s, pane);
+    let fifth = old.find("line 5").unwrap();
+    let mark = s.texts.get_mut(&buf).unwrap().buf.marks_mut().add(fifth, fifth + 6, Default::default());
+    let new = old.replace("line 2\n", "two\n").replace("line 9\n", "nine\n");
+    std::fs::write(&path, &new).unwrap();
+    let args: Vec<_> = std::iter::once(ScriptValue::Num(buf as f64)).chain(opts).collect();
+    s.run_command("reload", &args, Instant::now()).unwrap();
+    let t = &s.texts[&buf].buf;
+    assert_eq!(t.text().to_string(), new);
+    let at = new.find("line 5").unwrap();
+    let kept = t.marks().get(mark).is_some_and(|m| (m.start, m.end, m.deleted) == (at, at + 6, false));
+    let _ = std::fs::remove_dir_all(&dir);
+    kept
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "the file system")]
+fn reload_diff_timeout_limits_a_texts_diff() {
+    assert!(reload_keeps_a_mark_between_changes("unlimited", None), "no limit: only the changed lines");
+    let empty = ScriptValue::map([("diffTimeout", ScriptValue::Null)]);
+    assert!(reload_keeps_a_mark_between_changes("undefined", Some(empty)), "undefined: no limit");
+    let zero = ScriptValue::map([("diffTimeout", ScriptValue::Num(0.0))]);
+    assert!(!reload_keeps_a_mark_between_changes("zero", Some(zero)), "0 ms: one replacement over the mark");
+}
+
+#[test]
+fn reload_diff_timeout_is_milliseconds_not_less_than_zero() {
+    let (mut s, _rx) = session();
+    let (buf, _) = s.run_command("new-buffer", &[], Instant::now()).unwrap();
+    for bad in [ScriptValue::Num(-1.0), ScriptValue::Num(f64::NAN), ScriptValue::Str("10".into())] {
+        let opts = ScriptValue::map([("diffTimeout", bad.clone())]);
+        let e = s.run_command("reload", &[buf.clone(), opts], Instant::now()).unwrap_err();
+        assert!(e.starts_with("reload: diffTimeout: "), "{bad:?}: {e}");
+    }
+}
+
 #[test]
 #[cfg_attr(miri, ignore = "the file system, libtexprintf")]
 fn reload_reads_a_markdown_file_again_whatever_its_time_and_watches_it_again() {
@@ -5094,8 +5140,10 @@ fn reload_reads_a_markdown_file_again_whatever_its_time_and_watches_it_again() {
     let mtime = std::fs::metadata(&path).unwrap().modified().unwrap();
     std::fs::write(&path, "# Two\n").unwrap();
     std::fs::File::options().write(true).open(&path).unwrap().set_modified(mtime).unwrap();
-    // The focused pane (the viewer's drawing) reloads its document.
-    s.run_command("reload", &[], Instant::now()).unwrap();
+    // The focused pane (the viewer's drawing) reloads its document (a
+    // diff's limit means nothing to it).
+    let opts = ScriptValue::map([("diffTimeout", ScriptValue::Num(0.0))]);
+    s.run_command("reload", &[ScriptValue::Null, opts], Instant::now()).unwrap();
     assert_eq!(top(&mut s), "Two");
     // Watched again: the next change comes.
     write_later(&path, "# Three\n");

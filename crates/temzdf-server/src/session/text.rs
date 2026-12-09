@@ -6,6 +6,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use temzdf_protocol::script::ScriptValue;
 use temzdf_scene::{CursorShape, Frame, TextGrid};
@@ -754,7 +755,8 @@ impl Session {
     /// and cursors outside it stay), then it is the saved state; and watch
     /// it again (`reload()`: a watcher stopped comes back), a failure said
     /// again even when it fails alike (asked for, it is news).
-    pub(super) fn text_reload(&mut self, buf: BufferId) -> Result<(), String> {
+    /// `diff_timeout` limits the diff (see `Buffer::reload`).
+    pub(super) fn text_reload(&mut self, buf: BufferId, diff_timeout: Option<Duration>) -> Result<(), String> {
         let t = self.texts.get(&buf).ok_or_else(|| format!("no text buffer {buf}"))?;
         if t.has("nomodifiable") {
             return Err(NOT_MODIFIABLE.into());
@@ -770,7 +772,7 @@ impl Session {
         let t = self.texts.get_mut(&buf).expect("found");
         let edited = t
             .buf
-            .reload(&text.to_string(), Origin { kind: StepKind::Other, pane, cursor })
+            .reload(&text.to_string(), Origin { kind: StepKind::Other, pane, cursor }, diff_timeout)
             .map_err(|e| e.to_string())?;
         t.buf.line_ending = info.line_ending;
         (t.file, t.disk_seen) = (Some(info), None);

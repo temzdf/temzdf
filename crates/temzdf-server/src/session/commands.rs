@@ -1,7 +1,7 @@
 //! The command registry: every command scripts (`temzdf.action.*`, mapped
 //! functions among them) and `temzdf action` can run, by name.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use temzdf_pdfview::keys::Command;
 use temzdf_protocol::script::ScriptValue;
@@ -55,6 +55,21 @@ fn read_what(args: &[ScriptValue]) -> Result<FloatWhat, String> {
             }
         }
     })
+}
+
+/// `reload`'s `{ diffTimeout }` (milliseconds; left out: no limit,
+/// `Infinity` and what no `Duration` holds too).
+fn diff_timeout(opts: Option<&ScriptValue>) -> Result<Option<Duration>, String> {
+    let v = match opts {
+        None | Some(ScriptValue::Null) => return Ok(None),
+        Some(o @ ScriptValue::Map(_)) => o.get("diffTimeout"),
+        Some(o) => return Err(format!("the options are an object, not {o:?}")),
+    };
+    match v {
+        None | Some(ScriptValue::Null) => Ok(None),
+        Some(ScriptValue::Num(n)) if *n >= 0.0 => Ok(Duration::try_from_secs_f64(n / 1000.0).ok()),
+        Some(v) => Err(format!("diffTimeout: milliseconds (0 or more), not {v:?}")),
+    }
 }
 
 /// The font sizes `font-size` and `o.guifont` keep to, in points (larger
@@ -492,7 +507,8 @@ impl Session {
                     Some(b) => b,
                     None => self.pane_buffer(self.focus()).ok_or("reload: which buffer?")?,
                 };
-                ok(self.reload_buffer(buf, now).map_err(|e| format!("reload: {e}"))?)
+                let timeout = diff_timeout(args.get(1)).map_err(|e| format!("reload: {e}"))?;
+                ok(self.reload_buffer(buf, now, timeout).map_err(|e| format!("reload: {e}"))?)
             }
             "kill-session" => {
                 let force = match args.first() {
@@ -734,15 +750,21 @@ impl Session {
     /// `font-size`: change the sizes in `guifont` and `guifontwide` (a size
     /// sets the first font's and scales the others'; +N adds to each),
     /// remembering the configured fonts for going back.
-    /// `reload(buffer)`: read buffer `buf`'s file again now and watch it
-    /// again, whatever kind of buffer has a file (a text, a PDF, a
-    /// Markdown document; a Markdown viewer's drawing answers for its
-    /// document).
-    fn reload_buffer(&mut self, buf: BufferId, now: Instant) -> Result<Outcome, String> {
+    /// `reload(buffer, opts)`: read buffer `buf`'s file again now and
+    /// watch it again, whatever kind of buffer has a file (a text, a PDF,
+    /// a Markdown document; a Markdown viewer's drawing answers for its
+    /// document). `diff_timeout` limits a text's diff (the others have
+    /// none).
+    fn reload_buffer(
+        &mut self,
+        buf: BufferId,
+        now: Instant,
+        diff_timeout: Option<Duration>,
+    ) -> Result<Outcome, String> {
         if let Some(t) = self.texts.get(&buf) {
             return match t.markdown {
                 Some(md) => self.md_reload_now(md),
-                None => self.text_reload(buf).map(|()| Outcome::Redraw),
+                None => self.text_reload(buf, diff_timeout).map(|()| Outcome::Redraw),
             };
         }
         if self.md_docs.contains_key(&buf) {

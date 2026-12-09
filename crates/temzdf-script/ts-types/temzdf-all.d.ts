@@ -701,8 +701,8 @@ declare module "temzdf" {
     setBufferAttrs(buffer: number, attrs: BufferAttr[]): void;
     /** Write a text buffer (the focused pane's) to its file, or to `path`; a file changed on disk since it was read needs `force` */
     write(opts?: { path?: string; force?: boolean; buffer?: number }): void;
-    /** Read a buffer with a file (a text, a PDF, a Markdown document; the focused pane's) from its file again now, and watch the file again (auto-reload that stopped comes back; a failure to watch is said again). A text's difference is one undoable edit, and the result the saved state; a PDF or Markdown document keeps its panes' places as an auto-reload does. Terminals and web pages have no file: an error */
-    reload(buffer?: number): void;
+    /** Read a buffer with a file (a text, a PDF, a Markdown document; the focused pane's) from its file again now, and watch the file again (auto-reload that stopped comes back; a failure to watch is said again). A text's difference is one undoable edit, and the result the saved state; a PDF or Markdown document keeps its panes' places as an auto-reload does. Terminals and web pages have no file: an error. `diffTimeout`: the milliseconds a text's diff may take (left out: no limit; 0: none at all); past it the part not compared yet is replaced as one piece, marks in it moving to its edge or going. PDF and Markdown reloads ignore it */
+    reload(buffer?: number, opts?: { diffTimeout?: number }): void;
     /** A buffer's, pane's, tab page's or the current workspace's variable (Vim's b:, w:, t:; a workspace's has no counterpart in Vim; the focused one's; tabs by number from 1; "workspace" takes no `id`: only the current one is reached); undefined when unset */
     getVar(scope: "buffer" | "pane" | "tab" | "workspace", name: string, id?: number): unknown;
     /** Set one (JSON values; undefined unsets it). Held by the server: it outlives script host restarts and goes with its owner */

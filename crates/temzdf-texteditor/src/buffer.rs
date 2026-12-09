@@ -1,5 +1,7 @@
 //! A buffer: the text, its marks and its undo tree, changed together.
 
+use std::time::{Duration, Instant};
+
 use crate::cursor::Cursor;
 use crate::edit::{self, Change, TextEdit};
 use crate::marks::Marks;
@@ -145,9 +147,32 @@ impl Buffer {
     /// Make the text `new` (the file as it is on disk now) with the fewest
     /// changed lines, as one undoable step: marks outside what changed
     /// stay. The result is the saved state.
-    pub fn reload(&mut self, new: &str, origin: Origin) -> Result<Edited, EditError> {
+    ///
+    /// `timeout` limits the time the diff may take (`None`: no limit; the
+    /// diff of two texts that differ on almost every line grows with the
+    /// square of their length). Past it, the part not compared yet becomes
+    /// one replacement: the text is still `new`, but marks inside that
+    /// span move to its edge or go, as an edit replacing it would leave
+    /// them. Zero compares nothing but the lines equal at both ends.
+    pub fn reload(&mut self, new: &str, origin: Origin, timeout: Option<Duration>) -> Result<Edited, EditError> {
         let old = self.text.to_string();
-        let diff = similar::TextDiff::from_lines(old.as_str(), new);
+        let diff = match timeout {
+            None => similar::TextDiff::from_lines(old.as_str(), new),
+            Some(t) => {
+                // `similar` gives up once the clock is strictly past the
+                // deadline: a zero timeout takes one already past, so that
+                // it never depends on the clock's resolution.
+                let now = Instant::now();
+                let deadline = match t.is_zero() {
+                    true => now.checked_sub(Duration::from_nanos(1)).unwrap_or(now),
+                    false => now + t,
+                };
+                similar::TextDiff::configure()
+                    .algorithm(similar::Algorithm::Myers)
+                    .deadline(deadline)
+                    .diff_lines(old.as_str(), new)
+            }
+        };
         // Lines to offsets in characters, for both texts.
         let starts = |s: &str| {
             let mut v = vec![0usize];
@@ -282,7 +307,7 @@ mod tests {
     fn a_reload_changes_only_what_differs_and_undoes() {
         let mut b = Buffer::new(Text::from("one\ntwo\nthree\n"), LineEnding::Lf);
         let keep = b.marks_mut().add(0, 3, MarkSpec::default());
-        let e = b.reload("one\n2\nthree\nfour\n", Origin::default()).unwrap();
+        let e = b.reload("one\n2\nthree\nfour\n", Origin::default(), None).unwrap();
         assert_eq!(b.text().to_string(), "one\n2\nthree\nfour\n");
         assert_eq!(e.reported.len(), 2, "the second line and the new last one");
         assert!(!b.modified(), "what was read is the saved state");
@@ -290,6 +315,39 @@ mod tests {
         b.undo().unwrap();
         assert_eq!(b.text().to_string(), "one\ntwo\nthree\n");
         assert!(b.modified());
+    }
+
+    /// Ten lines, the second and the ninth changed, a mark on the fifth.
+    fn reload_two_lines(timeout: Option<Duration>) -> (Buffer, Edited, crate::marks::MarkId) {
+        let old: String = (1..=10).map(|i| format!("line {i}\n")).collect();
+        let new = old.replace("line 2\n", "two\n").replace("line 9\n", "nine\n");
+        let mut b = Buffer::new(Text::from(old.as_str()), LineEnding::Lf);
+        let fifth = old.find("line 5").unwrap();
+        let mark = b.marks_mut().add(fifth, fifth + 6, MarkSpec::default());
+        let e = b.reload(&new, Origin::default(), timeout).unwrap();
+        assert_eq!(b.text().to_string(), new);
+        assert!(!b.modified());
+        (b, e, mark)
+    }
+
+    fn reported_lines(e: &Edited) -> Vec<(usize, usize)> {
+        e.reported.iter().map(|r| (r.range.start.line, r.range.end.line)).collect()
+    }
+
+    #[test]
+    fn a_reload_without_a_limit_replaces_only_the_changed_lines() {
+        let (b, e, mark) = reload_two_lines(None);
+        assert_eq!(reported_lines(&e), [(1, 2), (8, 9)], "the second line and the ninth");
+        let fifth = b.text().to_string().find("line 5").unwrap();
+        assert_eq!(b.marks().get(mark).map(|m| (m.start, m.end, m.deleted)), Some((fifth, fifth + 6, false)));
+    }
+
+    #[test]
+    fn a_reload_out_of_time_replaces_the_span_not_compared() {
+        let (b, e, mark) = reload_two_lines(Some(Duration::ZERO));
+        assert_eq!(reported_lines(&e), [(1, 9)], "one replacement, from the second line to the ninth");
+        let m = b.marks().get(mark);
+        assert!(m.is_none_or(|m| m.deleted), "the mark inside it went: {m:?}");
     }
 
     #[test]

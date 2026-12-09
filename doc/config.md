@@ -653,15 +653,25 @@ cursor and scroll.
   panes can show them.
 - Buffers with a file (PDFs, Markdown documents, text) watch it: a PDF
   or Markdown document reloads as it changes, a text buffer as the hook
-  `FileChangedOnDisk` says (below). `reload(buffer?)` (the focused pane's
-  buffer without one; the Vim mode's `:e` with no file name, in PDF and
-  Markdown panes too) reads the file again now and watches it again: when
-  auto-reload stopped (watching failed, the system's limit of watches, a
-  watch lost, see `doc/dev/known-issues.md`), it brings it back, and a
-  failure is said again. A PDF reloads at once (no `reloaddebounce`),
-  once for all its panes, each keeping its place as an auto-reload does
-  (`reloadanchor`); terminals and web pages have no file (an error). No
-  key of the PDF mode reloads by default: map one to `reload()`.
+  `FileChangedOnDisk` says (below). `reload(buffer?, opts?)` (the focused
+  pane's buffer without one; the Vim mode's `:e` with no file name, in PDF
+  and Markdown panes too) reads the file again now and watches it again:
+  when auto-reload stopped (watching failed, the system's limit of
+  watches, a watch lost, see `doc/dev/known-issues.md`), it brings it
+  back, and a failure is said again. A PDF reloads at once (no
+  `reloaddebounce`), once for all its panes, each keeping its place as an
+  auto-reload does (`reloadanchor`); terminals and web pages have no file
+  (an error). No key of the PDF mode reloads by default: map one to
+  `reload()`.
+- A text buffer's reload changes only the lines that differ (a diff of the
+  two texts), so marks and cursors outside them stay. `opts.diffTimeout`
+  limits, in milliseconds, how long that diff may take (left out: no
+  limit; `0`: no diff at all; negative or not a number: an error): two
+  long texts differing on almost every line take long to compare (about
+  0.3 s at 10,000 lines, half a minute at 100,000), and the session waits
+  meanwhile. Past the limit, the part not compared yet is replaced as one
+  piece: the text is the file's all the same, but marks in that part move
+  to its edge or go. PDF and Markdown reloads have no diff and ignore it.
 - When a shown terminal's program ends, its panes close (unless
   `remainonexit`); a hidden one stays, marked as ended, until it was shown
   and hidden again.
