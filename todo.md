@@ -822,6 +822,13 @@ server on one `Session`). Next and open:
 - e2e on macOS 27.2.1 (2026-11-27, on a Mac's own screen): besides
   kitty's `viewer` zoom (`doc/dev/testing.md`), a few pixels of WezTerm's
   `.cells` differ in `edit`, `markdown` and `resize`. Not looked into.
+- e2e cleanup when the harness is killed (SIGKILL): the guard
+  (`scripts/e2e/guard.ts`, `doc/dev/testing.md`) ends only the process
+  groups the harness started and this run's temzdf. Still left behind:
+  on macOS the terminal (started through `open`, in no group of the
+  harness's) and the clipboard not given back (pbcopy); on Windows the
+  ssh ControlMaster (`ControlPersist`); with `-I`, fcitx5 and mozc_server
+  (started through `logged`, in the harness's own group).
 - The VM lock (`scripts/lib/vm-lease.sh`, "Windows in a VM" in
   `doc/dev/testing.md`) stops only what goes through `scripts/windows-vm.sh`
   and `scripts/macos-vm.sh`: vitro, ssh, QMP or tart used directly pass,
