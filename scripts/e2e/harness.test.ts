@@ -2,16 +2,21 @@
 // becomes PASS, FAIL or SKIP, ImageMagick's "differ" told from its
 // failures, waits ending on the run's signal or on a change of the screen,
 // a key without a Vim notation recorded without one (as scripts/e2e.sh
-// did), and this run's temzdf found in ps's output on macOS.
+// did), this run's temzdf found in ps's output on macOS, and the guard
+// cleaning up after a harness that closed its pipe or was killed.
 
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { type ChildProcess, execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { createInterface } from "node:readline";
 import { test } from "node:test";
+import { pathToFileURL } from "node:url";
+import { startGuard } from "./guard.ts";
 import { helpers } from "./helpers.ts";
-import { psHasTemzdf, temzdfAlive } from "./host.ts";
+import { psTemzdfPids, temzdfAlive, temzdfPids } from "./host.ts";
 import { mark, waitChange } from "./judge.ts";
 import { compareAE, gradient } from "./magick.ts";
 import { Procs, pause } from "./procs.ts";
@@ -146,16 +151,16 @@ test("waitChange: ends once the screen differs from the mark, else FAIL wait_cha
   }
 });
 
-test("psHasTemzdf: a temzdf by its executable's name and this run's state", () => {
+test("psTemzdfPids: a temzdf by its executable's name and this run's state", () => {
   const want = "XDG_STATE_HOME=/r/out/state";
-  // ps -E -o ucomm=,command= on macOS 27: ucomm padded, then the command
-  // line with the environment after it.
-  const ours = "temzdf           target/debug/temzdf standalone pdf a.pdf XDG_STATE_HOME=/r/out/state HOME=/h";
-  const other = "temzdf           target/debug/temzdf standalone pdf a.pdf XDG_STATE_HOME=/r/other/state";
-  const shell = "zsh              zsh -c target/debug/temzdf XDG_STATE_HOME=/r/out/state";
-  assert.equal(psHasTemzdf(`${shell}\n${ours}\n`, want), true);
-  assert.equal(psHasTemzdf(`${shell}\n${other}\n`, want), false);
-  assert.equal(psHasTemzdf("", want), false);
+  // ps -E -o pid=,ucomm=,command= on macOS 27: the PID and ucomm padded,
+  // then the command line with the environment after it.
+  const ours = "  412 temzdf           target/debug/temzdf standalone pdf a.pdf XDG_STATE_HOME=/r/out/state HOME=/h";
+  const other = "  413 temzdf           target/debug/temzdf standalone pdf a.pdf XDG_STATE_HOME=/r/other/state";
+  const shell = "  414 zsh              zsh -c target/debug/temzdf XDG_STATE_HOME=/r/out/state";
+  assert.deepEqual(psTemzdfPids(`${shell}\n${ours}\n`, want), [412]);
+  assert.deepEqual(psTemzdfPids(`${shell}\n${other}\n`, want), []);
+  assert.deepEqual(psTemzdfPids("", want), []);
 });
 
 const hasCc = (() => {
@@ -193,8 +198,114 @@ test("temzdfAlive: finds a temzdf started as target/debug/temzdf", { skip: !unix
     }
     assert.equal(found, true);
     assert.equal(await temzdfAlive(path.join(dir, "other"), procs), false);
+    // What the guard ends: this one, not one of another run's.
+    assert.ok((await temzdfPids(outdir)).includes(child.pid!));
+    assert.deepEqual(await temzdfPids(path.join(dir, "other")), []);
   } finally {
     child.kill();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("killAllSync removes the directory owned", () => {
+  const dir = tmp();
+  writeFileSync(path.join(dir, "sock"), "");
+  const procs = new Procs(new AbortController().signal);
+  procs.ownDir(dir);
+  procs.killAllSync();
+  assert.equal(existsSync(dir), false);
+});
+
+/** Until process PID (not a child of this one) is gone, at most S seconds. */
+async function gone(pid: number, s: number): Promise<boolean> {
+  for (let i = 0; i < s * 20; i++) {
+    try {
+      process.kill(pid, 0);
+    } catch {
+      return true;
+    }
+    await pause(0.05, new AbortController().signal);
+  }
+  return false;
+}
+
+/** Until CHILD (this process's) exits, at most S seconds: whether it did. */
+function exited(child: ChildProcess, s: number): Promise<boolean> {
+  if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve(true);
+  return once(child, "exit", { signal: AbortSignal.timeout(s * 1000) }).then(
+    () => true,
+    () => false,
+  );
+}
+
+// The guard's commands and signals are POSIX.
+const posix = process.platform !== "win32";
+
+test("the guard cleans up after a harness killed with SIGKILL", { skip: !posix }, async () => {
+  const dir = tmp();
+  const owned = path.join(dir, "run");
+  mkdirSync(owned);
+  // A process group of its own, as Procs.start starts them.
+  const sleeper = spawn("sleep", ["60"], { detached: true, stdio: "ignore" });
+  // The harness: starts the guard, tells it the group and the directory,
+  // says so (and the guard's PID), and stays until killed.
+  const code = `
+    import { startGuard } from ${JSON.stringify(pathToFileURL(path.join(import.meta.dirname, "guard.ts")).href)};
+    const [log, group, dir] = process.argv.slice(1);
+    const g = startGuard(log);
+    g.send({ group: Number(group) });
+    g.send({ dir });
+    await g.flushed();
+    console.log("registered " + g.child.pid);
+    setInterval(() => {}, 1000);
+  `;
+  const harness = spawn(
+    process.execPath,
+    ["--input-type=module", "-e", code, path.join(dir, "guard.log"), String(sleeper.pid), owned],
+    { stdio: ["ignore", "pipe", "inherit"] },
+  );
+  try {
+    const [line] = (await once(createInterface({ input: harness.stdout! }), "line", {
+      signal: AbortSignal.timeout(10_000),
+    })) as [string];
+    const guardPid = Number(/^registered ([0-9]+)$/.exec(line)?.[1]);
+    assert.ok(guardPid > 1, line);
+    process.kill(harness.pid!, "SIGKILL");
+    assert.equal(await exited(sleeper, 10), true, "the group ended");
+    assert.equal(await gone(guardPid, 10), true, "the guard ended");
+    assert.equal(existsSync(owned), false);
+    assert.match(readFileSync(path.join(dir, "guard.log"), "utf8"), /cleaning up/);
+  } finally {
+    if (Procs.alive(harness)) process.kill(harness.pid!, "SIGKILL");
+    if (Procs.alive(sleeper)) process.kill(-sleeper.pid!, "SIGKILL");
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("the guard cleans up and ends when the harness closes its pipe", { skip: !posix }, async () => {
+  const dir = tmp();
+  const owned = path.join(dir, "run");
+  mkdirSync(owned);
+  const sleeper = spawn("sleep", ["60"], { detached: true, stdio: "ignore" });
+  const dropped = spawn("sleep", ["60"], { detached: true, stdio: "ignore" });
+  try {
+    const g = startGuard(path.join(dir, "guard.log"));
+    g.send({ group: sleeper.pid! });
+    // A group the harness says it ended is not signalled (its PGID may be
+    // another's by then); this one still runs to show it.
+    g.send({ group: dropped.pid! });
+    g.send({ drop: dropped.pid! });
+    g.send({ dir: owned });
+    assert.equal(await g.close(), true);
+    assert.equal(await exited(sleeper, 10), true, "the group ended");
+    assert.equal(Procs.alive(dropped), true, "the dropped group was left alone");
+    assert.equal(existsSync(owned), false);
+    const log = readFileSync(path.join(dir, "guard.log"), "utf8");
+    assert.match(log, new RegExp(`SIGTERM groups ${sleeper.pid}\n`));
+    assert.match(log, /done/);
+  } finally {
+    if (Procs.alive(sleeper)) process.kill(-sleeper.pid!, "SIGKILL");
+    if (Procs.alive(dropped)) process.kill(-dropped.pid!, "SIGKILL");
     rmSync(dir, { recursive: true, force: true });
   }
 });

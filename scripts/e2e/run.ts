@@ -27,6 +27,7 @@ import * as win from "./backends/windows-start.ts";
 import { x11 } from "./backends/x11.ts";
 import type { Backend } from "./backends/backend.ts";
 import * as command from "./command.ts";
+import { startGuard } from "./guard.ts";
 import { cleanEnv, makeRuntimeDir, openerShim } from "./host.ts";
 import { buttonName, keyNotation, modKeys, typedNotation } from "./keys.ts";
 import { Lines } from "./lines.ts";
@@ -216,8 +217,11 @@ export class Run {
     writeFileSync(this.path("command.txt"), `${this.argv.join("\n")}\n`);
     this.runtimeDir = makeRuntimeDir();
     const runtimeDir = this.runtimeDir;
-    // Removed at the end.
-    this.procs.defer(() => rmSync(runtimeDir, { recursive: true, force: true }));
+    // Whatever ends the harness, the guard cleans up: the groups started
+    // from here on, the directory (removed at the end), this run's temzdf.
+    this.procs.guardedBy(startGuard(this.path("guard.log")));
+    this.procs.ownDir(runtimeDir);
+    this.procs.guard?.send({ marker: this.outdir });
     this.env.XDG_RUNTIME_DIR = runtimeDir;
     if (this.opts.pixels) this.env.TEMZDF_PIXELS = this.opts.pixels;
     this.procs.env = this.env;
@@ -230,7 +234,16 @@ export class Run {
     else throw new StartError(`e2e: unknown display: ${display}`);
     rmSync(this.path("opened.txt"), { force: true });
     this.cleanEnv = cleanEnv(this.outdir, openerShim(runtimeDir, this.outdir), this.env);
+    this.guardSessions();
     await this.launch();
+  }
+
+  /** Tells the guard the session's temzdf, once known (not the Windows
+   * guest's: a path there, run through its PowerShell). */
+  guardSessions(): void {
+    if (this.temzdf !== "" && this.opts.display !== "windows") {
+      this.procs.guard?.send({ temzdf: this.temzdf, env: this.cleanEnv });
+    }
   }
 
   /** Xvfb of the run's own (a free display, -displayfd), and a session bus
@@ -446,6 +459,7 @@ export class Run {
     if (term === "gui" && this.opts.display !== "windows") {
       this.guiBin = this.argv.find((w) => w.endsWith("/temzdf-gui")) ?? "";
       this.temzdf = path.join(path.dirname(this.guiBin), "temzdf");
+      this.guardSessions();
     }
     if (term === "gui" || this.opts.display === "macos") {
       const r = await this.be.windowRect(this.termPid);

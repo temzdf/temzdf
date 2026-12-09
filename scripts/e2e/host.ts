@@ -1,8 +1,10 @@
 // What the e2e harness does differently per host OS (not per display
 // server: those are backends/): finding this run's temzdf among the
-// processes, the run's private runtime directory, the environment the
-// command runs in, and the program links would open with.
+// processes (the harness and its guard, guard.ts), the run's private
+// runtime directory, the environment the command runs in, and the program
+// links would open with.
 
+import { execFile } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -18,31 +20,53 @@ export function makeRuntimeDir(): string {
 /** Whether temzdf of this run still runs (a viewer or a session server):
  * known by its environment (XDG_STATE_HOME=OUTDIR/state). */
 export async function temzdfAlive(outdir: string, procs: Procs): Promise<boolean> {
+  const ps = async (args: string[]) => (await procs.exec("ps", args)).stdout;
+  return (await temzdfPids(outdir, ps)).length > 0;
+}
+
+/** This user's processes of temzdf of this run (a viewer, a client, a
+ * session server), known by their environment (XDG_STATE_HOME=OUTDIR/state).
+ * PS runs ps with the arguments given, on macOS (by default ps itself). */
+export async function temzdfPids(outdir: string, ps: (args: string[]) => Promise<string> = runPs): Promise<number[]> {
   const want = `XDG_STATE_HOME=${outdir}/state`;
   if (process.platform === "linux") {
     const uid = process.getuid?.();
+    const pids: number[] = [];
     for (const p of readdirSync("/proc")) {
       if (!/^[0-9]+$/.test(p)) continue;
       try {
         if (statSync(`/proc/${p}`).uid !== uid) continue;
         if (readFileSync(`/proc/${p}/comm`, "utf8").trim() !== "temzdf") continue;
-        if (readFileSync(`/proc/${p}/environ`, "latin1").split("\0").includes(want)) return true;
+        if (readFileSync(`/proc/${p}/environ`, "latin1").split("\0").includes(want)) pids.push(Number(p));
       } catch {
         // Gone, or not ours to read.
       }
     }
-    return false;
+    return pids;
   }
   // macOS: ps -E adds the environment to the command line.
-  const ps = await procs.exec("ps", ["-Eww", "-U", String(process.getuid?.()), "-o", "ucomm=,command="]);
-  return psHasTemzdf(ps.stdout, want);
+  return psTemzdfPids(await ps(["-Eww", "-U", String(process.getuid?.()), "-o", "pid=,ucomm=,command="]), want);
 }
 
-/** Whether `ps -E -o ucomm=,command=` output has a temzdf with WANT in its
- * environment. ucomm, not comm: macOS 27's comm is argv[0] cut to 16
- * characters (`target/debug/tem`); ucomm is the executable's name. */
-export function psHasTemzdf(stdout: string, want: string): boolean {
-  return stdout.split("\n").some((l) => l.trim().split(/\s+/)[0] === "temzdf" && l.includes(want));
+/** ps's standard output (it exits 1 when it lists nothing). */
+function runPs(args: string[]): Promise<string> {
+  return new Promise((resolve, reject) =>
+    execFile("ps", args, { maxBuffer: 64 << 20, encoding: "utf8" }, (err, stdout) =>
+      err && typeof err.code !== "number" ? reject(err) : resolve(stdout),
+    ),
+  );
+}
+
+/** The PIDs in `ps -E -o pid=,ucomm=,command=` output of the temzdf with
+ * WANT in its environment. ucomm, not comm: macOS 27's comm is argv[0] cut
+ * to 16 characters (`target/debug/tem`); ucomm is the executable's name. */
+export function psTemzdfPids(stdout: string, want: string): number[] {
+  const pids: number[] = [];
+  for (const l of stdout.split("\n")) {
+    const [pid, ucomm] = l.trim().split(/\s+/);
+    if (ucomm === "temzdf" && /^[0-9]+$/.test(pid ?? "") && l.includes(want)) pids.push(Number(pid));
+  }
+  return pids;
 }
 
 /** Variables the command must not inherit: a temzdf session around the

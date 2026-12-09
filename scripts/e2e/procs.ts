@@ -4,12 +4,16 @@
 // process that stays is started in a process group of its own and ended
 // with its group; cleanups registered with `defer` run last first. The
 // scenario wrapper (scenario.ts) runs `cleanup` from the test's `after`;
-// `killAllSync` is for an `exit` handler, the last resort.
+// `killAllSync` is for an `exit` handler. A guard (guard.ts), when given
+// one, is told each group started and the directory owned, and cleans up
+// whatever is left however the harness ends, SIGKILL included; `cleanup`
+// ends with it.
 
 import { type ChildProcess, execFile, type SpawnOptions, spawn } from "node:child_process";
 import { once } from "node:events";
-import { closeSync, openSync } from "node:fs";
+import { closeSync, openSync, rmSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
+import type { Guard } from "./guard.ts";
 
 export interface Result {
   code: number;
@@ -29,6 +33,8 @@ export interface ExecOptions {
 export class Procs {
   readonly #children = new Set<ChildProcess>();
   readonly #cleanups: (() => unknown)[] = [];
+  readonly #dirs: string[] = [];
+  #guard: Guard | undefined;
   #cleaned = false;
 
   readonly signal: AbortSignal;
@@ -123,12 +129,35 @@ export class Procs {
     const child = spawn(cmd, args, { stdio: "ignore", env: this.env, ...opts, detached: true });
     this.#children.add(child);
     child.on("error", () => {});
+    if (child.pid !== undefined) this.#guard?.send({ group: child.pid });
     return child;
   }
 
   /** Something to do at cleanup (after the processes started later are ended). */
   defer(fn: () => unknown): void {
     this.#cleanups.push(fn);
+  }
+
+  /** The directory DIR is the run's: removed at cleanup (as a `defer`
+   * registered now), by `killAllSync`, and by the guard. */
+  ownDir(dir: string): void {
+    this.#dirs.push(dir);
+    this.#guard?.send({ dir });
+    this.defer(() => rmSync(dir, { recursive: true, force: true }));
+  }
+
+  /** GUARD cleans up after this run however it ends: told the groups
+   * started and the directories owned (those so far, and from now on), and
+   * ended at the end of `cleanup`. */
+  guardedBy(guard: Guard): void {
+    this.#guard = guard;
+    for (const c of this.#children) if (c.pid !== undefined && Procs.alive(c)) guard.send({ group: c.pid });
+    for (const dir of this.#dirs) guard.send({ dir });
+  }
+
+  /** The guard, when there is one. */
+  get guard(): Guard | undefined {
+    return this.#guard;
   }
 
   /** Whether a started process is still running. */
@@ -157,6 +186,7 @@ export class Procs {
       await Procs.ended(child, 1);
     }
     this.#children.delete(child);
+    if (child.pid !== undefined) this.#guard?.send({ drop: child.pid });
   }
 
   /** The cleanups (last registered first) interleaved with the processes:
@@ -175,11 +205,19 @@ export class Procs {
       }
     }
     await Promise.all([...this.#children].map((c) => this.stop(c)));
+    // The guard ends what is still left (the run's temzdf).
+    if (this.#guard && !(await this.#guard.close())) console.error("e2e: cleanup: the guard did not end in 10 s");
   }
 
-  /** Kills every process started, now (for an `exit` handler). */
+  /** Kills every process started and removes the directories owned, now
+   * (for an `exit` handler; the guard, when there is one, does the rest). */
   killAllSync(): void {
     for (const c of this.#children) if (c.pid !== undefined && Procs.alive(c)) kill(-c.pid, "SIGKILL");
+    for (const dir of this.#dirs) {
+      try {
+        rmSync(dir, { recursive: true, force: true });
+      } catch {}
+    }
   }
 }
 

@@ -3,7 +3,8 @@
 // (a terminal, a display) becomes a test: the display server and the
 // terminal running the scenario's COMMAND start, BODY drives them with the
 // helpers (all bound to the test's abort signal), the cells are judged, and
-// everything started ends in the test's `after`. Each judgement is a
+// everything started ends in the test's `after` (and through the run's
+// guard, guard.ts, however this process ends). Each judgement is a
 // subtest (a FAIL does not stop the scenario; a SKIP is the judgement's),
 // and a line of OUTDIR/expect.txt as scripts/e2e.sh wrote it. Imported
 // anywhere else, it only returns the definition.

@@ -540,7 +540,16 @@ Scenarios use the helpers only (`keys`, `type`, `click`, `down`/`up`,
 drive the display server through a backend each (`scripts/e2e/backends/`).
 They are handed to the scenario bound to its test's abort signal: after a
 timeout (180 s by default) or Ctrl+C nothing more is sent, and everything
-the run started ends (`scripts/e2e/procs.ts`). `-d x11` (the default): Xvfb, xdotool, `import`, xclip,
+the run started ends (`scripts/e2e/procs.ts`). However the scenario's
+process ends (an exception, a signal, `process.exit`, SIGKILL), a guard
+process watching it through a pipe (`scripts/e2e/guard.ts`, its log in
+`OUTDIR/guard.log`) ends the run's sessions (`temzdf ls`, `kill-session`),
+its temzdf processes (known by `XDG_STATE_HOME=OUTDIR/state`) and the
+process groups the harness started, and removes the run's runtime
+directory; on a normal end the harness's cleanup ends with it. Not covered
+yet: on macOS the terminal started through `open` (not in a group of the
+harness's), on Windows the SSH master connection, with `-I` fcitx5 and
+mozc_server (they daemonize). `-d x11` (the default): Xvfb, xdotool, `import`, xclip,
 xwininfo, xfwm4 for the GUI. `-d wayland`: headless sway
 (`WLR_BACKENDS=headless`, the pixman renderer, one output of the window's
 size, no borders, so the window starts at 0,0), screenshots with grim,
