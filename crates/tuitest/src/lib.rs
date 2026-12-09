@@ -183,21 +183,6 @@ impl Screen {
     }
 
     /// The text of a row from `col` on (cells, so wide characters keep their columns).
-    /// Cells showing an image through a kitty Unicode placeholder (U+10EEEE),
-    /// as `(col, row)`. Their placements are not in
-    /// [`Screen::images`].
-    pub fn placeholder_cells(&self) -> Vec<(u16, u16)> {
-        let mut out = Vec::new();
-        for (y, row) in self.cells.iter().enumerate() {
-            for (x, c) in row.iter().enumerate() {
-                if c.text.starts_with('\u{10EEEE}') {
-                    out.push((x as u16, y as u16));
-                }
-            }
-        }
-        out
-    }
-
     pub fn row_from(&self, row: u16, col: u16) -> String {
         let s: String = self.cells[row as usize][col as usize..]
             .iter()
@@ -1145,15 +1130,6 @@ fn color(c: StyleColor) -> Color {
         StyleColor::None => Color::Default,
         StyleColor::Palette(i) => Color::Palette(i.0),
         StyleColor::Rgb(c) => Color::Rgb(c.r, c.g, c.b),
-    }
-}
-
-/// `s` quoted for `sh`.
-pub fn shell_quote(s: &str) -> String {
-    if !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || "-_./=:,+@%".contains(c)) {
-        s.to_owned()
-    } else {
-        format!("'{}'", s.replace('\'', "'\\''"))
     }
 }
 

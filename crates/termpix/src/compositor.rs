@@ -474,7 +474,6 @@ impl Compositor {
                         cells: Some((c1 - c0, r1 - r0)),
                         offset: (0, 0),
                         z: layer.z,
-                        virtual_placement: false,
                     },
                 )
             } else {

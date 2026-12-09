@@ -400,8 +400,7 @@ gives tests:
   layout, as Ghostty's frontend does), not by the code under test.
 - Output: `copied()` (what the program put on the clipboard with OSC 52),
   `screen()` with `lines()`, `cell(x, y)` (text, colours, attributes),
-  `cursor`, `images` (kitty placements: cell, size, z) and
-  `placeholder_cells()` (images shown through Unicode placeholders).
+  `cursor` and `images` (kitty placements: cell, size, z).
 - Cleanup: dropping a `Term` removes the `/dev/shm/termpix-PID-*` images that
   the program tree left unread; `tui.rs` gives
   each test its own `TMPDIR`, so temp-file transfers go with the test directory.

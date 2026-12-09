@@ -60,8 +60,7 @@ Virtual placement shown wherever cells containing U+10EEEE (with row/column
 diacritics, image id in the foreground colour) are printed. Cell-granular
 only, at most ~297 rows/columns. temzdf's own frames use direct placements
 (until 2026-12-09 a `Placeholders` backend showed composited strips through
-them inside tmux); `crates/termpix/src/placeholder.rs` still writes the
-text. Programs in temzdf's terminal panes may use them
+them inside tmux; the code writing them went too). Programs in temzdf's terminal panes may use them
 (`crates/temzdf-term/src/graphics.rs`). kitty 0.51 and Ghostty 1.4 do not
 delete virtual placements on `a=d,d=A`; delete by id (`d=I`) does
 (`doc/terminals/terminal-compat.md`).

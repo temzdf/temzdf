@@ -199,7 +199,6 @@ panes know nothing about terminals, only frontends draw.
 | `input` | Hand-written parser: bytes -> `Event` (pure, unit-tested). SGR mouse in cell or pixel coordinates, kitty keyboard / CSI u, bracketed paste, focus, in-band resize (2048), APC `_G` replies. crossterm is not used: it does not parse 1016 and mishandles APC replies. |
 | `graphics` | Kitty graphics transport: `t=s` (POSIX shm), `t=t` (temporary file), `t=d` (zlib + base64, 4096-byte chunks). Image id management, re-upload on `ENOENT` (eviction), fences for inline transfers, shm cleanup. |
 | `compositor` | The app submits a list of `Layer { image, src_rect, dst_px, z }` per frame. The compositor diffs against the previous frame and emits placements/deletions/uploads wrapped in synchronized output (2026). Two backends: `Layered` (kitty, Ghostty; images uploaded once, re-placed per frame) and `Composited` (WezTerm; CPU-composite the screen and send it as one image, again only when its pixels changed). Inline (direct) frames are fenced with an `a=q` query so callers can wait for slow links (`is_congested`). |
-| `placeholder` | Unicode placeholder text (`U=1`): the row and column diacritics, writing placeholder cells. |
 | `scroll` (from `termpix-core`) | Kinetic scrolling: wheel ticks are impulses on a target offset, eased with exponential decay; flick acceleration; emits ticks only while animating. |
 | `mock` | Interprets emitted kitty commands and reconstructs the screen as an image, for tests. |
 

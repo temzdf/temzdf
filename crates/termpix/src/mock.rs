@@ -43,14 +43,8 @@ pub struct MockTerminal {
     seq: u64,
     /// Partial escape sequence carried over between `feed` calls.
     buf: Vec<u8>,
-    /// Foreground colour as a 24-bit value (placeholder text encodes image ids).
-    fg_id: u32,
-    /// Screen cell -> (image id, image row, image column) from placeholder text.
-    placeholder_cells: HashMap<(u32, u32), (u32, u32, u32)>,
-    /// Text written to cells (one character each; Unicode placeholders apart).
+    /// Text written to cells (one character each).
     text: HashMap<(u32, u32), char>,
-    /// Virtual placements (`U=1`): image id -> size in cells.
-    virtual_sizes: HashMap<u32, (u32, u32)>,
     blending: Blending,
     /// Text cursor shown (`CSI ?25 h/l`).
     cursor_visible: bool,
@@ -71,10 +65,6 @@ fn utf8_len(first: u8) -> Option<usize> {
     }
 }
 
-fn diacritic_index(c: char) -> Option<u32> {
-    crate::placeholder::DIACRITICS.iter().position(|&d| d == c as u32).map(|n| n as u32)
-}
-
 impl MockTerminal {
     /// Blend translucent images like a particular terminal (kitty: linear).
     pub fn set_blending(&mut self, blending: Blending) {
@@ -92,11 +82,8 @@ impl MockTerminal {
             replies: Vec::new(),
             seq: 0,
             buf: Vec::new(),
-            fg_id: 0,
-            placeholder_cells: HashMap::new(),
             text: HashMap::new(),
             blending: Blending::Srgb,
-            virtual_sizes: HashMap::new(),
             cursor_visible: true,
             synchronized: false,
             shown_cursors: Vec::new(),
@@ -158,7 +145,7 @@ impl MockTerminal {
         while i < buf.len() {
             self.may_draw();
             if buf[i] != 0x1b {
-                // Text: only Unicode placeholders matter (each takes one cell).
+                // Text: each character takes one cell.
                 let Some(len) = utf8_len(buf[i]) else {
                     i += 1;
                     continue;
@@ -168,27 +155,8 @@ impl MockTerminal {
                 }
                 let c = std::str::from_utf8(&buf[i..i + len]).ok().and_then(|s| s.chars().next());
                 i += len;
-                if c == Some(crate::placeholder::PLACEHOLDER) {
-                    // The row and column diacritics follow.
-                    let mut marks = Vec::new();
-                    while marks.len() < 2 {
-                        let Some(l) = buf.get(i).and_then(|&b| utf8_len(b)) else { break };
-                        let next =
-                            buf.get(i..i + l).and_then(|s| std::str::from_utf8(s).ok()).and_then(|s| s.chars().next());
-                        let Some(n) = next.and_then(diacritic_index) else { break };
-                        marks.push(n);
-                        i += l;
-                    }
-                    if let [row, col] = marks[..] {
-                        let cell = (self.cursor.0, self.cursor.1);
-                        self.placeholder_cells.insert(cell, (self.fg_id, row, col));
-                        self.text.remove(&cell);
-                    }
-                    self.cursor.0 += 1;
-                } else if let Some(c) = c.filter(|c| !c.is_control() && diacritic_index(*c).is_none()) {
-                    let cell = (self.cursor.0, self.cursor.1);
-                    self.placeholder_cells.remove(&cell);
-                    self.text.insert(cell, c);
+                if let Some(c) = c.filter(|c| !c.is_control()) {
+                    self.text.insert((self.cursor.0, self.cursor.1), c);
                     self.cursor.0 += 1;
                 }
                 continue;
@@ -201,11 +169,7 @@ impl MockTerminal {
                     match buf[end] {
                         b'H' => self.cursor_position(&buf[i + 2..end]),
                         // Erase the whole display.
-                        b'J' if &buf[i + 2..end] == b"2" => {
-                            self.text.clear();
-                            self.placeholder_cells.clear();
-                        }
-                        b'm' => self.sgr(&buf[i + 2..end]),
+                        b'J' if &buf[i + 2..end] == b"2" => self.text.clear(),
                         b'h' | b'l' => {
                             let on = buf[end] == b'h';
                             match &buf[i + 2..end] {
@@ -234,16 +198,6 @@ impl MockTerminal {
     }
 
     /// SGR: only true-colour foreground (`38;2;r;g;b`) and its reset matter.
-    fn sgr(&mut self, params: &[u8]) {
-        let s = String::from_utf8_lossy(params);
-        let n: Vec<u32> = s.split(';').map(|v| v.parse().unwrap_or(0)).collect();
-        match n.as_slice() {
-            [38, 2, r, g, b] => self.fg_id = (r << 16) | (g << 8) | b,
-            [39] | [0] | [] => self.fg_id = 0,
-            _ => {}
-        }
-    }
-
     fn cursor_position(&mut self, params: &[u8]) {
         let s = String::from_utf8_lossy(params);
         let mut it = s.split(';').map(|v| v.parse::<u32>().unwrap_or(1).max(1));
@@ -361,11 +315,6 @@ impl MockTerminal {
 
     fn place(&mut self, keys: &HashMap<char, String>, image: u32) {
         let num = |k: char| keys.get(&k).and_then(|v| v.parse::<i64>().ok());
-        if num('U') == Some(1) {
-            let (c, r) = (num('c').unwrap_or(1) as u32, num('r').unwrap_or(1) as u32);
-            self.virtual_sizes.insert(image, (c.max(1), r.max(1)));
-            return;
-        }
         let id = num('p').unwrap_or(0) as u32;
         let src = match (num('x'), num('y'), num('w'), num('h')) {
             (None, None, None, None) => None,
@@ -456,15 +405,6 @@ impl MockTerminal {
                 src,
                 self.blending,
             );
-        }
-        // Placeholder cells show one cell of their image's virtual placement.
-        for (&(col, row), &(id, img_row, img_col)) in &self.placeholder_cells {
-            let (Some(img), Some(&(c, r))) = (self.images.get(&id), self.virtual_sizes.get(&id)) else { continue };
-            let (cw, ch) = (img.width / c, img.height / r);
-            let src = Rect::new((img_col * cw) as i32, (img_row * ch) as i32, cw, ch);
-            let dst = Rect::new((col * cell.width) as i32, (row * cell.height) as i32, cell.width, cell.height);
-            let img = RgbaRef { width: img.width, height: img.height, data: &img.data };
-            raster::blit_blended(&mut screen, dst, img, src, self.blending);
         }
         screen
     }
