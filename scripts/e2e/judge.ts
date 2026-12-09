@@ -14,7 +14,6 @@ import { type Geometry, type Run, renameOver, sameBytes } from "./run.ts";
 
 /** The text the terminal shows (kitty, WezTerm); "skip" where it cannot tell. */
 export async function readScreen(r: Run): Promise<{ text: string } | "skip" | "fail"> {
-  if (r.opts.mux) return "skip";
   switch (r.opts.term) {
     case "kitty": {
       const res = await r.procs.exec("kitten", [
@@ -130,9 +129,6 @@ export async function expect(r: Run, name: string, keys?: string): Promise<void>
   } else {
     // Everything sent so far, then the moment of the screenshot.
     const events = readLines(r.rec.events);
-    if (r.opts.mux && events.some((l) => !/^[0-9]+ (key|forward) /.test(l))) {
-      return r.verdict("FAIL", name, `mouse actions are not judged inside ${r.opts.mux}`);
-    }
     // temzdf's own record of what it handled (its clock, the terminal's
     // coordinates), ended as long after its last input as the screenshot
     // came after the last one sent.
@@ -154,7 +150,7 @@ export async function expect(r: Run, name: string, keys?: string): Promise<void>
   r.rec.phase(`expect ${name}`);
   const s = r.standalone!;
   const renderer = process.env.E2E_RENDERER || s.renderer;
-  const linear = (r.opts.term === "kitty" || r.opts.term === "ghostty") && !r.opts.mux ? ["--linear-blending"] : [];
+  const linear = r.opts.term === "kitty" || r.opts.term === "ghostty" ? ["--linear-blending"] : [];
   const res = await r.procs.exec(renderer, [
     "standalone",
     "pdf",
@@ -181,7 +177,7 @@ export async function expect(r: Run, name: string, keys?: string): Promise<void>
   if (res.code !== 0) return r.verdict("FAIL", name, `--render-frame failed (see ${name}.expected.log)`);
   r.rec.phase(`expected ${name}`);
   // Its cells are judged at the end, against this terminal's own drawing.
-  if (!r.opts.mux) r.refs.push({ name, ...g });
+  r.refs.push({ name, ...g });
   await judgeGrid(r, name, g);
 }
 
@@ -189,7 +185,6 @@ export async function expect(r: Run, name: string, keys?: string): Promise<void>
  * render-session` attached to the session now, as a client like the
  * terminal's. */
 async function expectSession(r: Run, name: string): Promise<void> {
-  if (r.opts.mux) return r.verdict("FAIL", name, `sessions are not judged inside ${r.opts.mux}`);
   await shot(r, name);
   const session = process.env.E2E_SESSION || (await firstSession(r));
   // The backend may come with its settings: "Composited { ... } over Direct".

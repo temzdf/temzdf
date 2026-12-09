@@ -101,8 +101,7 @@ export interface Helpers {
    *   since startup, replayed with its timing (--render-frame --events of
    *   what temzdf recorded through TEMZDF_RECORD_INPUT, so the terminal's
    *   own delivery times and coordinates count): mouse actions too. Pause
-   *   before it until animations end. Mouse actions are not judged inside
-   *   multiplexers (they report cells).
+   *   before it until animations end.
    *
    *   Both for COMMAND = temzdf standalone pdf [--page N] [--scale S]
    *   [--config FILE] FILE (the headless side loads that configuration
@@ -113,13 +112,12 @@ export interface Helpers {
    *   (NAME.expected.txt).
    * - In a session (`temzdf --clean -s NAME ...`): against `temzdf
    *   render-session` attached to the session at that moment (its only
-   *   one, or $E2E_SESSION), the images and the text as above. Not inside
-   *   multiplexers.
+   *   one, or $E2E_SESSION), the images and the text as above.
    * - With the GUI (-t gui): the window against `temzdf-gui --render-frame`
    *   attached to the same session at that moment (the window's drawing,
    *   not the session's input handling).
    *
-   * The first two forms and sessions (not inside multiplexers) also write
+   * The first two forms and sessions also write
    * the cells the terminal draws itself as bytes (NAME.ansi) and which of
    * them to judge (NAME.cells.png). After the scenario, temzdf is ended
    * (Esc until the viewer quits; a session's killed) and the shell COMMAND
@@ -144,7 +142,7 @@ export interface Helpers {
    * cells the terminal draws itself. */
   sameScreen(shot: string, ref: string): Promise<boolean>;
   /** Whether the screen shows TEXT ("skip" where the terminal cannot tell:
-   * kitty and WezTerm can, outside multiplexers). */
+   * kitty and WezTerm can). */
   screenContains(text: string): Promise<boolean | "skip">;
   /** The terminal's cell grid, as temzdf last logged it. */
   readGeometry(): Geometry | undefined;

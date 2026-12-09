@@ -8,7 +8,7 @@ use temzdf_scene::{Attrs, Cell, Color, TextGrid, Underline};
 use termpix::compositor::CellRange;
 
 /// What we last wrote to each cell. `None`: nothing of ours (the cell shows
-/// the images below, or tmux placeholder text).
+/// the images below).
 #[derive(Debug, Default)]
 pub struct TextScreen {
     cols: u16,
@@ -37,12 +37,6 @@ impl TextScreen {
     /// from an unknown screen.
     pub fn resize(&mut self, cols: u16, rows: u16) {
         *self = Self::new(cols, rows);
-    }
-
-    /// Forget what was written (something else overwrote the screen, e.g.
-    /// placeholder text): the next render writes every text cell again.
-    pub fn invalidate(&mut self) {
-        self.shown.fill(None);
     }
 
     /// Write the wide characters in `cells` again with the next render (both
@@ -74,8 +68,8 @@ impl TextScreen {
     }
 
     /// The cells `grids` ask for (later grids win where they overlap), built
-    /// once per frame for [`TextScreen::would_clear`],
-    /// [`TextScreen::clear_gone`] and [`TextScreen::render`]. It borrows the
+    /// once per frame for [`TextScreen::clear_gone`] and
+    /// [`TextScreen::render`]. It borrows the
     /// grids' cells: one is cloned only where it changed. Build it after
     /// [`TextScreen::resize`].
     pub fn wanted<'a>(&self, grids: impl IntoIterator<Item = &'a TextGrid>) -> Wanted<'a> {
@@ -97,13 +91,6 @@ impl TextScreen {
             }
         }
         Wanted { cells }
-    }
-
-    /// Whether showing `want` takes text away from cells that had some (the
-    /// images below must show there again).
-    pub fn would_clear(&self, want: &Wanted) -> bool {
-        debug_assert_eq!(want.cells.len(), self.shown.len());
-        self.shown.iter().zip(&want.cells).any(|(s, w)| s.is_some() && w.is_none())
     }
 
     /// Bytes that blank our text where `want` has none (the images below
@@ -288,10 +275,6 @@ mod tests {
             let want = self.wanted(grids);
             self.render(&want)
         }
-
-        fn clears(&self, grids: &[TextGrid]) -> bool {
-            self.would_clear(&self.wanted(grids))
-        }
     }
 
     fn cell(text: &str) -> Cell {
@@ -318,7 +301,6 @@ mod tests {
         assert!(s.contains("p!") && !s.contains("he") && !s.contains("world"), "{s:?}");
         term.feed(&out);
         assert_eq!(term.text_rows(), vec!["  help!", "  world", ""]);
-        assert!(t.clears(&[grid(2, 0, &["help!"])]));
         term.feed(&t.show(&[grid(2, 0, &["help!"])]));
         assert_eq!(term.text_rows(), vec!["  help!", "", ""]);
     }

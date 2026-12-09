@@ -959,9 +959,7 @@ mod tests {
         let area = Rect::new(37, 0, 1263, 800);
         let doc = pdf::open(&pdf::fixture("sample.pdf")).unwrap();
         let bounds = pdf::doc_info(&doc).unwrap().bounds;
-        for backend in
-            [Backend::Layered, Backend::composited(), Backend::composited_strips(2), Backend::placeholders(2)]
-        {
+        for backend in [Backend::Layered, Backend::composited()] {
             let mut v = Viewer::new(bounds.clone(), area.w, area.h);
             v.set_area(area.x, area.w, area.h);
             let mut images = Images::new();

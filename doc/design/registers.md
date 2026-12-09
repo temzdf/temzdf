@@ -61,9 +61,8 @@ terminal pane pipes into it (`temzdf copy`). Decided with the user on
   terminal client asks the terminal with an OSC 52 query (kitty and
   Ghostty may ask the user first; WezTerm does not answer); the GUI reads
   its clipboard. No answer within 10 s is an error, and so is no client
-  attached. Inside tmux the query goes to tmux, not through passthrough
-  (tmux answers it as its `set-clipboard` says). Not yet tried in real
-  terminals (kitty, Ghostty, WezTerm, tmux): see todo.md. Scripts get a Promise
+  attached. Not yet tried in real terminals (kitty, Ghostty, WezTerm): see
+  todo.md. Scripts get a Promise
   (`await ctx.action.readClipboard()` in a dispatched task); it is built
   **(user)**, so the Vim mode's `"+p` reads the real clipboard.
 - What other applications copy is not seen until read; it does not enter

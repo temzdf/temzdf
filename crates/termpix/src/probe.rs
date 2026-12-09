@@ -31,7 +31,8 @@ pub enum TerminalKind {
     Konsole,
     ITerm2,
     Foot,
-    /// Multiplexers answer XTVERSION themselves; the outer terminal is hidden.
+    /// Multiplexers answer XTVERSION themselves; the outer terminal is
+    /// hidden. Graphics through them are not supported.
     Zellij,
     Tmux,
     Other(String),
@@ -82,8 +83,6 @@ pub struct Env {
     pub term_program: Option<String>,
     pub kitty_window: bool,
     pub konsole: bool,
-    pub tmux: bool,
-    pub zellij: bool,
     pub backend_override: Option<String>,
     pub medium_override: Option<String>,
     pub graphics_off: bool,
@@ -101,8 +100,6 @@ impl Env {
             term_program: var("TERM_PROGRAM"),
             kitty_window: var("KITTY_WINDOW_ID").is_some(),
             konsole: var("KONSOLE_VERSION").is_some(),
-            tmux: var("TMUX").is_some(),
-            zellij: var("ZELLIJ").is_some(),
             backend_override: var("TERMPIX_BACKEND"),
             medium_override: var("TERMPIX_MEDIUM"),
             graphics_off: var("TERMPIX_GRAPHICS").is_some_and(|v| v == "off"),
@@ -125,61 +122,10 @@ pub struct Capabilities {
     /// Kitty keyboard protocol flags currently active, if the protocol is supported.
     pub keyboard_flags: Option<u32>,
     pub geometry: Geometry,
-    /// tmux or zellij answered XTVERSION (the environment variables are not
-    /// read: they leak into terminals started from a multiplexer's shell).
-    pub in_tmux: bool,
-    pub in_zellij: bool,
-    /// What tmux reports about itself and the outer terminal, when inside tmux.
-    pub tmux: Option<Tmux>,
     /// `TERMPIX_GRAPHICS=off` turned the graphics off.
     pub graphics_off: bool,
     backend_override: Option<Backend>,
     medium_override: Option<Medium>,
-}
-
-/// tmux settings that decide whether graphics can work through it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Tmux {
-    /// `allow-passthrough` is `on` or `all` (pane value, else global).
-    pub passthrough: bool,
-    /// The outer terminal as tmux sees it (`client_termtype`, else
-    /// `client_termname`).
-    pub outer: String,
-}
-
-impl Tmux {
-    /// Graphics through tmux need passthrough and an outer terminal with
-    /// Unicode placeholder support (kitty, Ghostty; not WezTerm).
-    pub fn outer_supports_placeholders(&self) -> bool {
-        let o = self.outer.to_ascii_lowercase();
-        o.contains("kitty") || o.contains("ghostty")
-    }
-
-    /// From the outputs of `tmux show-options -pv/-gv allow-passthrough` and
-    /// `tmux display -p '#{client_termtype}'` / `'#{client_termname}'`.
-    pub fn from_outputs(pane: &str, global: &str, termtype: &str, termname: &str) -> Self {
-        let value = if pane.trim().is_empty() { global.trim() } else { pane.trim() };
-        let outer = if termtype.trim().is_empty() { termname.trim() } else { termtype.trim() };
-        Self { passthrough: matches!(value, "on" | "all"), outer: outer.to_owned() }
-    }
-
-    /// Ask the tmux server (via the `tmux` command) about this client and pane.
-    pub fn query() -> Option<Self> {
-        let run = |args: &[&str]| {
-            std::process::Command::new("tmux")
-                .args(args)
-                .stderr(std::process::Stdio::null())
-                .output()
-                .ok()
-                .filter(|o| o.status.success())
-                .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-        };
-        let global = run(&["show-options", "-gqv", "allow-passthrough"])?;
-        let pane = run(&["show-options", "-pqv", "allow-passthrough"]).unwrap_or_default();
-        let termtype = run(&["display-message", "-p", "#{client_termtype}"]).unwrap_or_default();
-        let termname = run(&["display-message", "-p", "#{client_termname}"]).unwrap_or_default();
-        Some(Self::from_outputs(&pane, &global, &termtype, &termname))
-    }
 }
 
 impl Capabilities {
@@ -188,19 +134,8 @@ impl Capabilities {
         if let Some(b) = self.backend_override {
             return b;
         }
-        // tmux shows images only through Unicode placeholders, which it keeps
-        // and redraws as ordinary text.
-        if self.in_tmux {
-            return Backend::placeholders(2);
-        }
-        // WezTerm and zellij mishandle placements (moves, z-order, crops).
-        if self.terminal == TerminalKind::WezTerm || self.in_zellij {
-            // zellij forwards every image uncompressed: strips keep updates
-            // small. WezTerm garbles side-by-side images: one whole frame.
-            if self.in_zellij { Backend::composited_strips(2) } else { Backend::composited() }
-        } else {
-            Backend::Layered
-        }
+        // WezTerm mishandles placements (moves, z-order, crops).
+        if self.terminal == TerminalKind::WezTerm { Backend::composited() } else { Backend::Layered }
     }
 
     /// Transmission medium to use.
@@ -314,9 +249,6 @@ pub fn interpret(env: &Env, replies: &[Event], kernel: Option<Geometry>, grid: (
         sync_output: false,
         keyboard_flags: None,
         geometry: Geometry { cols: grid.0.max(1), rows: grid.1.max(1), cell: FALLBACK_CELL },
-        in_tmux: false,
-        in_zellij: false,
-        tmux: None,
         graphics_off: false,
         backend_override: match env.backend_override.as_deref() {
             Some("layered") => Some(Backend::Layered),
@@ -362,11 +294,10 @@ pub fn interpret(env: &Env, replies: &[Event], kernel: Option<Geometry>, grid: (
             _ => {}
         }
     }
-    // A multiplexer answers XTVERSION itself. Graphics through one are not
-    // supported: images are not drawn inside it.
-    caps.in_zellij = caps.terminal == TerminalKind::Zellij;
-    caps.in_tmux = caps.terminal == TerminalKind::Tmux;
-    if caps.in_tmux || caps.in_zellij {
+    // A multiplexer answers XTVERSION itself (the environment variables are
+    // not read: they leak into terminals started from a multiplexer's shell).
+    // Graphics through one are not supported: images are not drawn inside it.
+    if matches!(caps.terminal, TerminalKind::Tmux | TerminalKind::Zellij) {
         caps.kitty_graphics = false;
     }
     // WezTerm answers DECRQM 2026 with "reset" although it implements it.
@@ -432,42 +363,19 @@ mod tests {
     }
 
     #[test]
-    fn tmux_settings() {
-        let t = Tmux::from_outputs("", "on\n", "kitty(0.49.2)\n", "xterm-kitty\n");
-        assert!(t.passthrough && t.outer_supports_placeholders());
-        assert_eq!(t.outer, "kitty(0.49.2)");
-        // The pane value wins over the global one; termname is the fallback.
-        let t = Tmux::from_outputs("off", "all", "", "xterm-ghostty");
-        assert!(!t.passthrough && t.outer_supports_placeholders());
-        assert!(!Tmux::from_outputs("", "on", "WezTerm 2024", "").outer_supports_placeholders());
-    }
-
-    #[test]
     fn no_graphics_inside_tmux() {
         let r = replies(b"\x1bP>|tmux 3.8\x1b\\\x1b_Gi=8257537;OK\x1b\\\x1b[?62;52c");
         let caps = interpret(&Env::default(), &r, None, (80, 24));
         assert_eq!(caps.terminal, TerminalKind::Tmux);
-        assert!(caps.in_tmux && !caps.kitty_graphics);
+        assert!(!caps.kitty_graphics);
     }
 
     #[test]
-    fn multiplexer_variables_alone_change_nothing() {
-        // TMUX and ZELLIJ leak into terminals started from a multiplexer's
-        // shell: only the terminal's answer counts.
-        let r = replies(b"\x1bP>|kitty(0.51.0)\x1b\\\x1b_Gi=8257537;OK\x1b\\\x1b[?62;52c");
-        let caps = interpret(&Env { tmux: true, zellij: true, ..Default::default() }, &r, None, (80, 24));
-        assert_eq!(caps.terminal, TerminalKind::Kitty);
-        assert!(caps.kitty_graphics && !caps.in_tmux && !caps.in_zellij);
-        assert_eq!(caps.backend(), Backend::Layered);
-    }
-
-    #[test]
-    fn zellij_is_recognised_from_xtversion_alone() {
+    fn no_graphics_inside_zellij() {
         let r = replies(b"\x1bP>|Zellij(4501)\x1b\\\x1b_Gi=8257537;OK\x1b\\\x1b[?2026;2$y\x1b[?1u\x1b[?62;52c");
         let caps = interpret(&Env::default(), &r, None, (80, 24));
         assert_eq!(caps.terminal, TerminalKind::Zellij);
-        assert!(caps.in_zellij && !caps.pixel_mouse && !caps.kitty_graphics);
-        assert!(matches!(caps.backend(), Backend::Composited { .. }));
+        assert!(!caps.pixel_mouse && !caps.kitty_graphics);
     }
 
     /// Reads from `chunks` in turn (`None`: a timeout), recording the

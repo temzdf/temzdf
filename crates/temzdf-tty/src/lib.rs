@@ -94,15 +94,8 @@ impl Screen {
             self.size = (g.cols, g.rows);
             self.text.resize(g.cols, g.rows);
             self.out.extend_from_slice(b"\x1b[2J");
-            comp.rewrite_placeholder_text();
         }
-        // Text leaving cells that tmux placeholder text covered before: write
-        // the placeholders again, and the text over them.
         let want = self.text.wanted(&frame.text);
-        if comp.placeholder_text_pending() || (is_placeholders(comp) && self.text.would_clear(&want)) {
-            comp.rewrite_placeholder_text();
-            self.text.invalidate();
-        }
         let before = self.text.clear_gone(&want);
         let text = &mut self.text;
         let (shape, shown) = (&mut self.shape, &mut self.cursor);
@@ -125,17 +118,13 @@ impl Screen {
     /// Like [`Screen::render`], but leaves the images as they are: for a
     /// frame whose images have to wait (the frame-rate cap) while its text
     /// (a shell echoing keys) should not. `None` when text and images must
-    /// change together: a new screen size, or tmux placeholder text to write
-    /// again.
+    /// change together: a new screen size.
     pub fn render_text(&mut self, frame: &Frame, comp: &mut Compositor) -> Option<&[u8]> {
         let g = comp.geometry();
-        if (g.cols, g.rows) != self.size || comp.placeholder_text_pending() {
+        if (g.cols, g.rows) != self.size {
             return None;
         }
         let want = self.text.wanted(&frame.text);
-        if is_placeholders(comp) && self.text.would_clear(&want) {
-            return None;
-        }
         self.out.clear();
         self.title(frame);
         let mut text = self.text.render(&want);
@@ -214,10 +203,6 @@ fn cursor(shape: &mut CursorShape, shown: &mut Option<(u16, u16)>, frame: &Frame
     out
 }
 
-fn is_placeholders(comp: &Compositor) -> bool {
-    matches!(comp.backend(), termpix::compositor::Backend::Placeholders { .. })
-}
-
 /// OSC 22: set the mouse pointer shape.
 pub fn pointer_sequence(pointer: Pointer) -> Vec<u8> {
     let name = match pointer {
@@ -232,19 +217,15 @@ pub fn pointer_sequence(pointer: Pointer) -> Vec<u8> {
     format!("\x1b]22;{name}\x1b\\").into_bytes()
 }
 
-/// OSC 52: put `text` on the clipboard. Inside tmux (default `set-clipboard
-/// external`, which keeps OSC 52 from applications to itself) it is passed
-/// straight through to the terminal.
-pub fn copy_sequence(text: &str, in_tmux: bool) -> Vec<u8> {
+/// OSC 52: put `text` on the clipboard.
+pub fn copy_sequence(text: &str) -> Vec<u8> {
     use base64::Engine;
     let b64 = base64::engine::general_purpose::STANDARD.encode(text.as_bytes());
-    let osc = format!("\x1b]52;c;{b64}\x1b\\").into_bytes();
-    if in_tmux { termpix::placeholder::tmux_passthrough(&osc) } else { osc }
+    format!("\x1b]52;c;{b64}\x1b\\").into_bytes()
 }
 
 /// OSC 52 query: ask the terminal for its clipboard (`primary`: the primary
-/// selection). Not passed through tmux: tmux answers it (from its own
-/// buffer, or by asking the terminal, as `set-clipboard` says).
+/// selection).
 pub fn clipboard_query(primary: bool) -> Vec<u8> {
     format!("\x1b]52;{};?\x1b\\", if primary { 'p' } else { 'c' }).into_bytes()
 }
@@ -453,7 +434,6 @@ mod tests {
         assert_eq!(pointer_sequence(Pointer::Link), b"\x1b]22;pointer\x1b\\");
         assert_eq!(pointer_sequence(Pointer::ResizeRows), b"\x1b]22;ns-resize\x1b\\");
         assert_eq!(pointer_sequence(Pointer::ResizeNesw), b"\x1b]22;nesw-resize\x1b\\");
-        assert_eq!(copy_sequence("hi", false), b"\x1b]52;c;aGk=\x1b\\");
-        assert!(copy_sequence("hi", true).starts_with(b"\x1bPtmux;"));
+        assert_eq!(copy_sequence("hi"), b"\x1b]52;c;aGk=\x1b\\");
     }
 }

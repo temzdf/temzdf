@@ -1,5 +1,7 @@
 # Terminal multiplexer research
 
+Since 2026-12-09 running temzdf inside tmux or zellij is not supported (it is a multiplexer itself; "Multiplexers" in `doc/terminals/terminal-compat.md`); this survey is kept as written.
+
 Question (2026-10-25): if we wrote our own terminal multiplexer (persistent
 sessions with detach/attach, a server process, panes and tabs: a tmux/zellij
 clone) in which temzdf runs comfortably, what could be reused? "Comfortably"

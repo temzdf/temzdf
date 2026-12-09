@@ -285,7 +285,6 @@
                         [
                           ghostty
                           wezterm
-                          zellij
                         ]
                       )
 
@@ -322,8 +321,6 @@
                       pkg-config
                       clang
                       fontconfig
-                      # Tests inside tmux (crates/tuitest, crates/temzdf/tests/tui.rs).
-                      tmux
                       # Type checking the shipped JavaScript configuration against
                       # `temzdf print-types` (crates/temzdf/tests/types.rs).
                       typescript
@@ -458,7 +455,7 @@
                   pkgs.libghostty-vt.dev
                 ];
                 # Tests are cargo xtask check's: they need TeX, the
-                # fixtures, tmux and more than the build's sources.
+                # fixtures and more than the build's sources.
                 doCheck = false;
                 # The dependencies only built, not also checked first (a
                 # build is all the package needs).

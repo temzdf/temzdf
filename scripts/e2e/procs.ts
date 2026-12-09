@@ -41,8 +41,8 @@ export class Procs {
 
   /** What commands end on: the run's signal, and once cleanup began a
    * signal of its own (at most 60 s), as the run's has fired by then after a
-   * timeout or Ctrl+C and the cleanup still has commands to run (tmux
-   * kill-server, the guest's cleanup, the clipboard given back). */
+   * timeout or Ctrl+C and the cleanup still has commands to run (the
+   * guest's cleanup, the clipboard given back). */
   #cleanupSignal: AbortSignal | undefined;
   get #active(): AbortSignal {
     return this.#cleanupSignal ?? this.signal;

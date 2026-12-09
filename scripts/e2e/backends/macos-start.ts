@@ -84,15 +84,7 @@ export async function launchMacos(r: Run, argv: string[]): Promise<number> {
   // the screen: empty, as elsewhere (screenRestored).
   lines.push(`printf '\\033[H\\033[2J'`);
   lines.push(`for ((i = 0; i < 600; i++)); do [[ -e ${q(go)} ]] && break; sleep 0.05; done`);
-  const unset = [
-    "TEMZDF_LOG_DIR",
-    "TEMZDF_SESSION_NAME",
-    "ZELLIJ",
-    "ZELLIJ_SESSION_NAME",
-    "ZELLIJ_PANE_ID",
-    "TMUX",
-    "TMUX_PANE",
-  ];
+  const unset = ["TEMZDF_LOG_DIR", "TEMZDF_SESSION_NAME"];
   const cleanEnv = [
     "env",
     ...unset.flatMap((u) => ["-u", u]),

@@ -1,8 +1,7 @@
 //! A test harness for terminal programs: run one on a pty behind Ghostty's
 //! terminal emulation (`libghostty-vt`, kitty graphics included), drive it with
 //! keys, and read its screen as text, cells, cursor and image placements.
-//! [`Term::inside_tmux`] puts a private tmux between the two, so programs can
-//! also be tested inside tmux. See doc/dev/testing.md.
+//! See doc/dev/testing.md.
 //!
 //! The harness answers the queries a program makes at startup (device
 //! attributes, XTVERSION, cell size, kitty graphics), so programs that probe
@@ -184,8 +183,8 @@ impl Screen {
     }
 
     /// The text of a row from `col` on (cells, so wide characters keep their columns).
-    /// Cells showing an image through a kitty Unicode placeholder (U+10EEEE,
-    /// as inside tmux), as `(col, row)`. Their placements are not in
+    /// Cells showing an image through a kitty Unicode placeholder (U+10EEEE),
+    /// as `(col, row)`. Their placements are not in
     /// [`Screen::images`].
     pub fn placeholder_cells(&self) -> Vec<(u16, u16)> {
         let mut out = Vec::new();
@@ -219,7 +218,7 @@ impl Screen {
     /// differ from it only where an image is scaled, and temzdf draws its
     /// images at their own size), placed at its cell plus its offsets,
     /// blended source-over on sRGB values and clipped to the screen.
-    /// Images through Unicode placeholders (inside tmux) are not drawn.
+    /// Images through Unicode placeholders are not drawn.
     /// The text is drawn as [`draw_text`] says.
     pub fn render(&self) -> RgbaImage {
         let (cw, ch) = self.cell;
@@ -444,40 +443,6 @@ impl Drop for TempDir {
     }
 }
 
-/// A private tmux server (removed on drop, with its configuration file).
-struct Tmux {
-    socket: String,
-    conf: PathBuf,
-}
-
-impl Tmux {
-    fn cmd(&self) -> std::process::Command {
-        let mut c = std::process::Command::new("tmux");
-        c.args(["-L", &self.socket]);
-        c
-    }
-}
-
-impl Drop for Tmux {
-    fn drop(&mut self) {
-        // kill-server leaves the socket file behind: remove it too.
-        let socket = self.cmd().args(["display-message", "-p", "#{socket_path}"]).output().ok();
-        let _ = self.cmd().arg("kill-server").stderr(std::process::Stdio::null()).status();
-        if let Some(out) = socket.filter(|o| o.status.success()) {
-            let path = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-            if !path.is_empty() {
-                let _ = std::fs::remove_file(path);
-            }
-        }
-        let _ = std::fs::remove_file(&self.conf);
-    }
-}
-
-/// Whether `tmux` can be run (tests inside tmux are skipped without it).
-pub fn have_tmux() -> bool {
-    std::process::Command::new("tmux").arg("-V").stdout(std::process::Stdio::null()).status().is_ok_and(|s| s.success())
-}
-
 #[derive(Clone, Copy)]
 enum MouseStep {
     Move,
@@ -507,7 +472,6 @@ pub struct Term {
     /// are not answered until it is.
     held: Vec<u8>,
     size: Rc<RefCell<(u16, u16, u32, u32)>>,
-    tmux: Option<Tmux>,
     /// Text the program copied (OSC 52), oldest first.
     copied: Rc<RefCell<Vec<String>>>,
     /// Images converted to RGBA, by ID, with the generation converted.
@@ -517,41 +481,6 @@ pub struct Term {
 impl Term {
     /// Run `argv` on a new pty.
     pub fn spawn(argv: &[&str], opts: &Options) -> Self {
-        Self::start(argv, opts, None)
-    }
-
-    /// Run `argv` inside a private tmux server (passthrough on, no status
-    /// line, no prefix key: every key reaches `argv`), shown in this
-    /// terminal.
-    pub fn inside_tmux(argv: &[&str], opts: &Options) -> Self {
-        static N: AtomicU32 = AtomicU32::new(0);
-        let socket = format!("tuitest-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed));
-        let conf = std::env::temp_dir().join(format!("{socket}.conf"));
-        // A new file only: the name is predictable in a shared directory,
-        // and an existing one (or a link planted there) is not ours.
-        std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&conf)
-            .and_then(|mut f| {
-                std::io::Write::write_all(
-                    &mut f,
-                    b"set -g allow-passthrough on\nset -g status off\nset -sg escape-time 0\nset -g default-terminal tmux-256color\n\
-                      set -g prefix None\nset -g prefix2 None\nunbind C-b\n",
-                )
-            })
-            .expect("tmux configuration");
-        let mut full: Vec<String> = vec!["tmux".into(), "-L".into(), socket.clone(), "-f".into()];
-        full.push(conf.display().to_string());
-        let tmux = Tmux { socket, conf };
-        full.push("new-session".into());
-        // tmux passes the command to a shell: quote the words.
-        full.push(argv.iter().map(|a| shell_quote(a)).collect::<Vec<_>>().join(" "));
-        let words: Vec<&str> = full.iter().map(String::as_str).collect();
-        Self::start(&words, opts, Some(tmux))
-    }
-
-    fn start(argv: &[&str], opts: &Options, tmux: Option<Tmux>) -> Self {
         let size = PtySize {
             rows: opts.rows,
             cols: opts.cols,
@@ -676,7 +605,6 @@ impl Term {
             received: Vec::new(),
             held: Vec::new(),
             size,
-            tmux,
             copied,
             pixels: HashMap::new(),
         }
@@ -1152,13 +1080,6 @@ impl Term {
             }
         }
     }
-
-    /// The pane as tmux sees it (`capture-pane -p`), for [`Term::inside_tmux`].
-    pub fn capture_pane(&self) -> String {
-        let tmux = self.tmux.as_ref().expect("not inside tmux");
-        let out = tmux.cmd().args(["capture-pane", "-p"]).output().expect("tmux capture-pane");
-        String::from_utf8_lossy(&out.stdout).into_owned()
-    }
 }
 
 impl Drop for Term {
@@ -1166,17 +1087,10 @@ impl Drop for Term {
         // Programs killed (or a test ended) before the terminal read an
         // image leave its shared memory behind: note every process of the
         // tree first, then remove what they made once they are gone.
-        let mut roots: Vec<u32> = self.child.process_id().into_iter().collect();
-        if let Some(tmux) = &self.tmux {
-            // The private tmux server is not below the child (the tmux client).
-            let out = tmux.cmd().args(["display-message", "-p", "#{pid}"]).output().ok();
-            roots.extend(out.and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse::<u32>().ok()));
-        }
+        let roots: Vec<u32> = self.child.process_id().into_iter().collect();
         let pids = process_tree(&roots);
         let _ = self.child.kill();
         let _ = self.child.try_wait();
-        // Kills the tmux server (and the programs in it) now.
-        self.tmux = None;
         remove_image_transfers(&pids);
     }
 }
@@ -1431,26 +1345,5 @@ mod tests {
     fn exit_codes() {
         let mut t = Term::spawn(&helper(&["exit", "3"]), &Options::default());
         assert_eq!(t.wait_exit(), 3);
-    }
-
-    #[test]
-    fn inside_tmux() {
-        if !have_tmux() {
-            eprintln!("SKIPPED: tmux not found");
-            return;
-        }
-        let mut t = Term::inside_tmux(&["sh", "-c", "echo in-tmux; sleep 30"], &Options::default());
-        t.wait_text("in-tmux");
-        assert!(t.capture_pane().contains("in-tmux"));
-        // Nothing is left behind: neither the server's socket nor its
-        // configuration file.
-        let tmux = t.tmux.as_ref().unwrap();
-        let out = tmux.cmd().args(["display-message", "-p", "#{socket_path}"]).output().unwrap();
-        let socket = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
-        let conf = tmux.conf.clone();
-        assert!(socket.exists() && conf.exists());
-        drop(t);
-        assert!(!socket.exists(), "{socket:?} left");
-        assert!(!conf.exists(), "{conf:?} left");
     }
 }

@@ -1,9 +1,9 @@
 //! Cutting what lies under floating panes out of the panes below them.
 //!
-//! Images are always drawn below text, and inside tmux a cell shows one image
-//! only, so stacking order cannot hide a lower pane under a float. Instead the
-//! lower panes' layers are cut into the pieces outside the floats, and their
-//! text cells there are left out (absent, so the float's own images show).
+//! Images are always drawn below text, so stacking order cannot hide a lower
+//! pane under a float. Instead the lower panes' layers are cut into the
+//! pieces outside the floats, and their text cells there are left out
+//! (absent, so the float's own images show).
 
 use temzdf_scene::{Layer, Rect, TextGrid};
 

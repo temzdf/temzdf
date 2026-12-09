@@ -9,9 +9,9 @@ Layers of verification, cheapest first. All of them run without a human.
 | Headless frames | `target/debug/temzdf standalone pdf FILE.pdf --render-frame out.png [--size 100x30] [--cell 10x20] [--page N] [--scale S] [--keys=...]` | What a screen looks like: runs the real `Session` with the shipped default configuration (keys in Vim feedkeys notation, e.g. `jjj<C-b>%`) and compositor, replays the bytes through the mock terminal (images only: `--text FILE` writes the status line's text, `--mask PNG` where it is, `--ansi FILE` its cells as bytes for a terminal to draw, `--cells PNG` which of them a terminal's drawing can be compared in). Read the PNG to check it. `scripts/frames.sh` renders a fixed set, with the `shots` scenes of `tui.rs` (sessions, Markdown, terminal panes, tabs), and compares two sets pixel by pixel (for refactorings). |
 | Script tests | `target/debug/temzdf test [-j N] [--timeout SECS] FILE...` (part of `cargo xtask check` for `crates/temzdf-script/runtime/**/*.test.ts`) | temzdf's behaviour driven from TypeScript (`temzdf/test`, QUnit): keys typed into a session and what the scripting API then sees (buffers, modes, registers). Each file runs in a session of its own in a process of its own, its `XDG_*`, `TEMZDF_LOG_DIR` and `TMPDIR` in a temporary directory; TAP out, a file printing nothing for `--timeout` (30 s) stopped and failed. |
 | Sessions | `Session` unit tests (`crates/temzdf-server`), `tests/e2e/session.ts` | Splitting, focus, composition, shared rendering; detach, list, re-attach, actions from other processes, kill. |
-| Simulated terminal | `crates/temzdf/tests/tui.rs` on `crates/tuitest` (part of `cargo xtask check`) | The real binary behind Ghostty's terminal emulation: what the screen says (text, colours, cursor, image placements), keys in both keyboard modes, session commands end to end (`-s`, detach, `attach`, `ls`, `action`, `kill-session`, exit messages), resizing, and the same inside a private tmux. No X server; about a second for all. |
-| Real terminal | `scripts/e2e.sh [-t kitty\|ghostty\|wezterm] [-d x11\|wayland\|macos] [-m zellij\|tmux] SCENARIO [-- COMMAND]` | Terminal behaviour: probing, transports (shm, inline with `TERMPIX_MEDIUM=direct`), pixel mouse, actual placement semantics, terminal crashes (exit code 3). Screenshots land in `target/e2e/`. |
-| Judged e2e | `expect(NAME, KEYS?)` in a scenario (e.g. `tests/e2e/expect.ts`, `viewer.ts`) | The screen matches what `--render-frame` draws after the same input, keys or a replay of the keys and mouse input temzdf handled (exit code 4 otherwise): placements, crops, strip updates, stale images, terminal-side scaling and blending, wheel, drag, clicks, hover. Not PDF rendering itself (both sides use MuPDF). |
+| Simulated terminal | `crates/temzdf/tests/tui.rs` on `crates/tuitest` (part of `cargo xtask check`) | The real binary behind Ghostty's terminal emulation: what the screen says (text, colours, cursor, image placements), keys in both keyboard modes, session commands end to end (`-s`, detach, `attach`, `ls`, `action`, `kill-session`, exit messages), resizing, and that inside tmux or zellij (as XTVERSION says) no images are drawn and a message says why. No X server; about a second for all. |
+| Real terminal | `scripts/e2e.sh [-t kitty\|ghostty\|wezterm] [-d x11\|wayland\|macos] SCENARIO [-- COMMAND]` | Terminal behaviour: probing, transports (shm, inline with `TERMPIX_MEDIUM=direct`), pixel mouse, actual placement semantics, terminal crashes (exit code 3). Screenshots land in `target/e2e/`. |
+| Judged e2e | `expect(NAME, KEYS?)` in a scenario (e.g. `tests/e2e/expect.ts`, `viewer.ts`) | The screen matches what `--render-frame` draws after the same input, keys or a replay of the keys and mouse input temzdf handled (exit code 4 otherwise): placements, crops, frame updates, stale images, terminal-side scaling and blending, wheel, drag, clicks, hover. Not PDF rendering itself (both sides use MuPDF). |
 | GUI client | `crates/temzdf-gui` unit tests and `--test gpu` (offscreen on lavapipe), `scripts/e2e.sh -t gui [-I]` with `tests/e2e/gui*.ts` | The draw list and key translation; layers and text drawn on a GPU; the window under xfwm4 against `temzdf-gui --render-frame` on the same session; Japanese input through fcitx5 and Mozc; the clipboard. |
 | Real terminal (macOS, by hand) | `scripts/macos-gui.sh launch kitty\|ghostty\|wezterm -- COMMAND`, then `key`, `click`, `shot`, ... | Poking at a terminal step by step (`doc/terminals/macos.md`); `launch app` runs `temzdf-gui`, and `tests/macos/*.sh` are scripted scenarios. `scripts/e2e.sh` runs the scenarios on macOS too. |
 | User | Ghostty / WezTerm on a real desktop | The feel of scrolling and zooming. |
@@ -33,8 +33,8 @@ look at many screenshots at once:
 
 Behaviour visible on screen (terminal panes, sessions, CLI, keys) is best
 tested in `crates/temzdf/tests/tui.rs`: the real binary behind a simulated
-terminal (`crates/tuitest`), checked by text, cells and image placements, also
-inside tmux, without an X server. See "Simulated terminal tests" below.
+terminal (`crates/tuitest`), checked by text, cells and image placements,
+without an X server. See "Simulated terminal tests" below.
 
 End-to-end checks in a real kitty (virtual X server, no display needed):
 
@@ -390,9 +390,8 @@ terminal emulation, kitty graphics included), answers its startup queries
 (device attributes, XTVERSION `ghostty(tuitest)`, cell size, graphics), and
 gives tests:
 
-- `Term::spawn(argv, &Options)`, or `Term::inside_tmux(...)` to put a private
-  tmux server (passthrough on, no status line, no prefix key) in between; `capture_pane()`
-  then shows what tmux itself holds.
+- `Term::spawn(argv, &Options)`; `Options::xtversion` is the terminal's
+  name it answers (`tmux 3.8` makes temzdf think it runs inside tmux).
 - Input: `key("C-h")`, `keys(&["C-b", "%"])`, `click(col, row)`,
   `drag((col, row), (col, row))`,
   `type_text("ls\n")`, `paste`,
@@ -402,10 +401,9 @@ gives tests:
 - Output: `copied()` (what the program put on the clipboard with OSC 52),
   `screen()` with `lines()`, `cell(x, y)` (text, colours, attributes),
   `cursor`, `images` (kitty placements: cell, size, z) and
-  `placeholder_cells()` (images shown through Unicode placeholders, as inside
-  tmux).
+  `placeholder_cells()` (images shown through Unicode placeholders).
 - Cleanup: dropping a `Term` removes the `/dev/shm/termpix-PID-*` images that
-  the program tree (and a private tmux server's) left unread; `tui.rs` gives
+  the program tree left unread; `tui.rs` gives
   each test its own `TMPDIR`, so temp-file transfers go with the test directory.
 - Waiting by condition only: `wait_for(what, |screen| ...)`, `wait_text`,
   `wait_exit`. A failed wait panics with the screen and leaves it, plus the raw
@@ -430,8 +428,7 @@ gives tests:
   `FONTCONFIG_FILE=$TEMZDF_TEST_FONTCONFIG` (`cargo xtask check` sets it):
   CJK has no font there and shows as `.notdef` boxes, and box drawing
   characters are the font's glyphs, not lines drawn as terminals do. The
-  cursor is not drawn, nor images shown through Unicode placeholders
-  (inside tmux). `text_mask()` marks the cells holding text, to leave
+  cursor is not drawn, nor images shown through Unicode placeholders. `text_mask()` marks the cells holding text, to leave
   out of comparisons that should not depend on the fonts.
   `save_render(NAME)` writes both to `target/tuitest/NAME.png` and
   `NAME.mask.png` (`a_pdf_screen_renders_to_pixels`,
@@ -446,7 +443,7 @@ gives tests:
   wait serves screens without images.
 - What the renderer will not add: underlines, strikethrough, the cursor,
   box drawing drawn as lines, ligatures, italics, images shown through
-  tmux's placeholders. It is for comparing a screen before and after a
+  Unicode placeholders. It is for comparing a screen before and after a
   change on the same machine and for people to look at, so it has to be
   the same each time, not look like a real terminal; what a real terminal
   shows is `scripts/e2e.sh`'s.
@@ -533,7 +530,7 @@ fails the test whatever the timing
 (`the_cursor_stays_at_the_prompt_while_a_program_rewrites_the_line_above`).
 
 What stays with `scripts/e2e.sh`: differences between real terminals (kitty,
-Ghostty, WezTerm, zellij), transports and placement semantics as each terminal
+Ghostty, WezTerm), transports and placement semantics as each terminal
 implements them, terminal crashes, and pixels compared against headless
 renders.
 
@@ -585,7 +582,7 @@ every judged scenario (56); kitty all but `viewer`'s zoom (it reports
 three wheel steps per notch, so the zoom is three times as deep and its
 tiles are not there yet after the scenario's pause; they are with a longer
 one); Ghostty all (text checks SKIP); the GUI `gui`. `gui-focus` (X11's and
-Wayland's synthetic presses on focus-in) is not run there; `-I` and multiplexers are not tried there.
+Wayland's synthetic presses on focus-in) is not run there; `-I` is not tried there.
 `scripts/macos-vm.sh` runs the same in a macOS VM, on its own screen, so
 the host's pointer stays free ("Running in a VM" in `doc/terminals/macos.md`).
 
@@ -616,9 +613,7 @@ What makes the runs quick, on every display:
   `complete frame written` once a complete frame has left the writer
   after none or an incomplete one (`incomplete frame shown`; `temzdf-tty`), then the screen must stand still for 150 ms
   and not be of one colour (kitty took up to 2 s to show what temzdf had
-  written: a black screen stood still). The old time is the limit. Inside
-  a multiplexer the fixed wait stays: images that reach tmux before its
-  client is attached show only later.
+  written: a black screen stood still). The old time is the limit.
 - The end waits for the terminal to go (at most half a second).
 - `-R`: `expect`'s headless renders with release builds
   (`E2E_RENDERER`, `E2E_GUI_RENDERER` of `scripts/e2e.sh`; `-R` builds
@@ -943,12 +938,11 @@ Rules for scenarios:
 - A moment that depends on rendering speed (the old tiles scaled right
   after a zoom, before new ones arrive) cannot be judged: the replay waits
   for the workers after each input. Take a plain `shot` there.
-- Keep Esc apart from the next key: with legacy encoding (tmux) ESC followed
+- Keep Esc apart from the next key: with legacy encoding ESC followed
   quickly by another key reads as Alt+key.
 - Works in kitty and Ghostty (both blend in linear light, passed as
   `--linear-blending`; Ghostty without decorations, padding or its
-  clipboard toast), WezTerm, and for keys inside tmux and zellij (mouse
-  input is not judged there: multiplexers report cells).
+  clipboard toast) and WezTerm.
 
 In a session (COMMAND is `temzdf --clean -s NAME ...` rather than the
 standalone viewer, often inside `sh -c`), `expect(NAME)` takes no keys:
@@ -966,15 +960,14 @@ judges the terminal client and the terminal: placements, text positions,
 wide characters, images of programs in terminal panes, tab lines and
 floats as drawn. Both sides see the same session, so what the session
 decides (layout, focus, what a reload keeps) is not judged by it; that is
-for `crates/temzdf/tests/tui.rs` and unit tests. Not inside multiplexers;
-Ghostty's text is judged through `NAME.cells` (below). `tests/e2e/session.ts`,
+for `crates/temzdf/tests/tui.rs` and unit tests. Ghostty's text is judged through `NAME.cells` (below). `tests/e2e/session.ts`,
 `terminal.ts`, `terminal-extras.ts`, `tabs.ts`,
 `floats.ts`, `resize.ts` and `float-wide.ts` (WezTerm's
 wide characters under images, `doc/terminals/terminal-compat.md`) use it.
 
 The cells the terminal draws itself are also judged against the same
 terminal's own drawing of them (`NAME.cells`, since 2026-11-23), for
-both forms of `expect` outside the GUI and multiplexers: their colours and
+both forms of `expect` outside the GUI: their colours and
 attributes (inverse, bold, underline, which the text comparison misses),
 and their text where the terminal cannot report it (Ghostty).
 `--render-frame` and `render-session` write the cells as bytes (`--ansi`,
@@ -1019,10 +1012,10 @@ both and passes: zooming anchored at the top-left instead of the pointer did
 (e.g. `ctrl_wheel_zooms_around_the_pointer` in
 `crates/temzdf-pdfview/src/pane.rs`).
 
-`tests/e2e/expect.ts` passes in kitty, WezTerm, tmux and zellij
-(2026-10-25) and Ghostty (2026-10-28); `search`, `viewer`, `links`,
-`select` and `preview` (mouse input) pass in kitty, WezTerm and Ghostty
-(2026-10-28). Comparing against
+`tests/e2e/expect.ts` passes in kitty and WezTerm (2026-10-25; then also
+inside tmux and zellij, no longer supported since 2026-12-09) and Ghostty
+(2026-10-28); `search`, `viewer`, `links`, `select` and `preview` (mouse
+input) pass in kitty, WezTerm and Ghostty (2026-10-28). Comparing against
 headless renders already found two bugs: kitty darkened the screen edges of the
 stretched 1x1 background image, and Enter pressed before search results
 arrived left no match selected.

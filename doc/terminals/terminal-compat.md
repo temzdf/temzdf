@@ -36,8 +36,8 @@ Known problems:
 - zellij 0.45: native kitty graphics per pane, but rejects `U=1` (#5530), no
   `t=s` (#5626), ignores `x/y` without `c/r` (#5567). Use `t=d` and always pass
   `c,r`.
-- Terminals without kitty graphics (foot, xterm, Terminal.app, ...), tmux
-  without passthrough or with an outer terminal that has no placeholders:
+- Terminals without kitty graphics (foot, xterm, Terminal.app, ...), and
+  since 2026-12-09 tmux and zellij (see "Multiplexers" below):
   temzdf runs as text only (since 2026-11-02; `doc/config.md`, "Terminals
   without graphics"): the frontend writes no graphics commands at all, not
   even the cleanup on exit; the probe's queries are the only ones (answered
@@ -198,9 +198,8 @@ Known problems:
   it off), as in any terminal: sending `C-s` then pauses the pane's output
   until `C-q`.
 - Environment leaks: a terminal started from inside zellij or tmux inherits
-  `ZELLIJ`/`TMUX`, which makes detection think it runs inside a multiplexer.
-  `scripts/e2e.sh` clears them; real users may see this when launching a GUI
-  terminal from a multiplexer shell.
+  `ZELLIJ`/`TMUX`. Detection read them until 2026-12-09 and took such a
+  terminal for a multiplexer; now only the XTVERSION answer counts.
 - macOS 26 on Apple Silicon (2026-10-25, see `doc/terminals/macos.md`):
   - kitty 0.49.2: shm, temp files and direct all work (Layered over shm by
     default); OSC 52 reaches the macOS clipboard. A window covered by other
@@ -274,58 +273,6 @@ Known problems:
     `--pane-id` (it cannot tell the focused pane of a window in the
     background); the GUI's socket is
     `~/.local/share/wezterm/gui-sock-PID`.
-
-## Multiplexers (research 2026-10-25, from zellij main ffb334a and tmux master acee541 sources)
-
-### zellij (latest release 0.45.1; kitty graphics since 0.45.0)
-
-zellij does **not** pass graphics through: it decodes images, keeps RGBA per pane,
-and re-emits its own placements to the host (`a=t,f=32,t=d` once per image, then
-`a=p` with crops and the app's `z`). It answers the app's `a=q` and commands
-itself; host replies never reach the app. Config: `support_kitty_graphics_protocol`
-(default true; enabled only if the host answers zellij's own probe).
-
-| Item | 0.45.1 | main |
-|---|---|---|
-| `t=d/f/t`, `o=z`, `f=24/32/100`, chunking | yes | yes |
-| `t=s` shm | ENOTSUPPORTED (#5626) | same |
-| Source rect `x,y` without `c,r` | ignored (#5567) | still broken (fix PR #5568 open) |
-| Explicit placement ids `p=` with `a=p` | broken (#5573) | fixed |
-| Unicode placeholders `U=1` | ENOTSUPPORTED (#5530) | same |
-| Forwarding to the host | raw RGBA, ~10x bytes (#5596) | compressed (PR #5608) |
-| SGR-pixel mouse 1016 | not supported (cells only) | same |
-| Kitty keyboard | flag 1 only | same |
-| XTVERSION | `Zellij(<ver>)` | same |
-| DA1 | `?62;52c` | same |
-
-Likely cause of "nothing displayed" in the user's test (0.45.1 over SSH):
-Layered placements hit #5573/#5567, and everything is forwarded uncompressed.
-
-### tmux
-
-- 3.8 (2026-09-09): no kitty graphics; only passthrough (`allow-passthrough on`,
-  DCS `ESC P tmux; <ESC doubled> ESC \`). Passthrough images ignore panes/scroll,
-  and outer-terminal replies do not reach the app.
-- master (after 2026-10-16, build with `--enable-images`): native kitty input
-  path. Only `t=d`; `x,y,w,h`, `c,r`, `X,Y` work; **`z` must be 0**; delete only
-  `a/A/i/I`; `U=1` and `I=` unsupported; tmux answers queries itself.
-- No SGR-pixel mouse and no kitty keyboard protocol in tmux (use
-  `extended-keys` with `csi-u`).
-- Unicode placeholders through passthrough (as yazi, ratatui-image do) are the
-  robust path on released tmux; cell-granular only.
-
-### Plan
-
-The plan was a multiplexer profile chosen from XTVERSION (`Zellij(`, `tmux`)
-plus `$ZELLIJ`/`$TMUX`, probing the features relied on (`p=`, crops, `z<0`),
-with Layered on zellij main and native placements on tmux master. As built
-(`Caps::backend` in `crates/termpix/src/probe.rs`), detection is the same,
-but the mouse and keyboard follow what the probe answers rather than a
-profile, and the backend is fixed per multiplexer: inside tmux (any
-version) Unicode placeholders through passthrough (`Placeholders`, strips of
-2 rows); inside zellij `Composited` in strips of 2 rows (only changed strips
-are sent, since zellij forwards images uncompressed); WezTerm whole-frame
-`Composited`; everything else `Layered`.
 - kitty 0.49.2: OSC 52 clipboard writes work (verified with `xclip` in
   `tests/e2e/select.ts`); OSC 22 pointer shapes are accepted.
 - SGR-pixel (1016) coordinates are zero-based in kitty 0.49.2 and Ghostty 1.3.1
@@ -341,20 +288,14 @@ are sent, since zellij forwards images uncompressed); WezTerm whole-frame
   window focused (no window manager on Xvfb) to report mouse events, looks the
   program up only in `PATH`, and pads the text area by default; `scripts/e2e.sh -t
   wezterm` handles all three.
-- zellij 0.45.1 inside kitty 0.49.2 (`scripts/e2e.sh -m zellij`): with the
-  Composited backend (chosen from `$ZELLIJ` or the `Zellij(...)` XTVERSION
-  reply) every scenario works: scrolling, pan, search, selection and copy,
-  links. Detection inside zellij: no shm, temp files work, no SGR-pixel mouse
-  (cell coordinates), keyboard flags 1. zellij keeps some input for itself:
-  Ctrl+wheel never reaches the app (zoom with `+`/`-` instead), and Ctrl-o and
-  Alt+arrows are zellij bindings (temzdf also goes back with Backspace).
 - zellij 0.45.1 over SSH (user report, 2026-10-25): the first page took minutes to
   appear. Cause: every Composited frame was a full-screen image, the first screen
   was sent several times as tiles arrived, and zellij forwards each image
   uncompressed (#5596); fences do not help because zellij answers them itself.
   Now only changed strips are sent, the first frame waits for the visible tiles,
-  and Composited frames are rate-limited; startup inside zellij sends exactly one
-  screen of strips (measured: 15 strips of 900x40 at 900x600).
+  and Composited frames are rate-limited; startup inside zellij sent exactly one
+  screen of strips (measured: 15 strips of 900x40 at 900x600; the strips went
+  with zellij support on 2026-12-09).
 - zellij over SSH (user report, 2026-10-25): `q` did nothing until the screen
   had finished drawing. Writes to `/dev/tty` block while the terminal side
   reads slowly, and the main loop did them itself, so input waited behind each
@@ -388,7 +329,7 @@ are sent, since zellij forwards images uncompressed); WezTerm whole-frame
 - WezTerm nightly garbles Composited output sent as several strip images (black
   gaps, strips from older frames left behind), while one whole-screen image per
   frame works. Probe therefore picks `Backend::composited()` (whole frame) for
-  WezTerm and `Backend::composited_strips(2)` for zellij.
+  WezTerm (the strips, for zellij, went with it on 2026-12-09).
 - WezTerm on Linux (user's machine, 2026-10-26): both the shm and the
   temp-file probes fail, so Composited over direct transfers, which the
   frontend took for a slow link (frames capped at one per 200 ms). The cap
@@ -431,23 +372,74 @@ are sent, since zellij forwards images uncompressed); WezTerm whole-frame
   `NAME.cells` (`doc/dev/testing.md`) failed by 4 to 170 px in `edit`,
   `markdown` and `resize`; `scripts/e2e.sh` turns `calt`, `clig` and
   `liga` off in WezTerm (`harfbuzz_features`), and they pass.
-- tmux 3.8 inside kitty 0.49.2 (`scripts/e2e.sh -m tmux`, passthrough on, mouse
-  on): works with the Placeholders backend. Frames are composited as strips
-  and sent as `U=1` virtual images through passthrough (`ESC P tmux; ...`), and
-  the screen is filled with placeholder text once, which tmux keeps and redraws
-  like any text. Scrolling stays pixel-smooth because pixels are composited by
-  us; only the text-to-image mapping is per cell. Every scenario passes,
-  including Ctrl+wheel zoom (tmux forwards it). Notes:
-  - tmux never returns the outer terminal's graphics replies, so detection asks
-    tmux instead (`show-options allow-passthrough`, `display -p
-    '#{client_termtype}'`/`'#{client_termname}'`) and fences are off.
-  - OSC 52 from applications is dropped with tmux's default
-    `set-clipboard external`; temzdf sends it through passthrough.
-  - SGR-pixel mouse and the kitty keyboard protocol do not exist in tmux: cell
-    mouse coordinates and legacy keys.
-  - The outer terminal must support Unicode placeholders (kitty, Ghostty; not
-    WezTerm).
 - Session prefix: `C-s` (until 2026-10-26) reached temzdf in kitty, WezTerm
   and tmux (raw mode clears IXON, so it is no flow control) but not zellij,
-  which keeps `C-s` for its scroll mode. The default is now `<C-b>`, which is
-  tmux's own prefix: inside tmux map another key (or press it twice).
+  which keeps `C-s` for its scroll mode. The default is now `<C-b>`.
+- kitty 0.51 and Ghostty 1.4 (2026-12-09) do not delete virtual (Unicode
+  placeholder, `U=1`) placements on `a=d,d=A` (delete every placement): the
+  images stay, shown wherever placeholder text for them is. Deleting by id
+  (`a=d,d=I,i=ID`) removes them.
+
+## Multiplexers
+
+Not supported since 2026-12-09: temzdf has sessions (detach, attach),
+panes, tabs and floats of its own, so it is meant to run outside tmux and
+zellij. Inside one (recognised from its XTVERSION answer, `tmux ...` or
+`Zellij(...)`; `TMUX` and `ZELLIJ` are not read) it runs as in a terminal
+without graphics, and a message says why ("inside tmux (temzdf is a
+multiplexer itself: run it outside tmux)"). What decided it, found in kitty
+0.51 and Ghostty 1.4 (2026-12-09): two temzdf in two tmux panes mixed each
+other's pictures (the composited strips had fixed image ids, shared by
+every client of the outer terminal), and the strip images stayed in the
+terminal after exit, since `a=d,d=A` does not delete virtual placements
+(see "Verified in practice" above).
+
+Until then, temzdf showed images inside both: inside tmux (any version)
+Unicode placeholders through passthrough (a `Placeholders` backend,
+composited strips of 2 cell rows sent as `U=1` virtual images, the screen
+filled with placeholder text once, which tmux kept and redrew as text;
+detection asked the `tmux` command about `allow-passthrough` and the outer
+terminal, since tmux never returns the outer terminal's replies; OSC 52
+went through passthrough too, as tmux's default `set-clipboard external`
+drops it), and inside zellij `Composited` in strips of 2 rows (only changed
+strips sent, since zellij 0.45 forwards images uncompressed). Every e2e
+scenario passed in tmux 3.8 and zellij 0.45.1 inside kitty 0.49.2
+(2026-10-25; mouse input as cells, legacy keys). The research behind it
+follows, as written then.
+
+### zellij (research 2026-10-25, zellij main ffb334a; latest release 0.45.1; kitty graphics since 0.45.0)
+
+zellij does **not** pass graphics through: it decodes images, keeps RGBA per pane,
+and re-emits its own placements to the host (`a=t,f=32,t=d` once per image, then
+`a=p` with crops and the app's `z`). It answers the app's `a=q` and commands
+itself; host replies never reach the app. Config: `support_kitty_graphics_protocol`
+(default true; enabled only if the host answers zellij's own probe).
+
+| Item | 0.45.1 | main |
+|---|---|---|
+| `t=d/f/t`, `o=z`, `f=24/32/100`, chunking | yes | yes |
+| `t=s` shm | ENOTSUPPORTED (#5626) | same |
+| Source rect `x,y` without `c,r` | ignored (#5567) | still broken (fix PR #5568 open) |
+| Explicit placement ids `p=` with `a=p` | broken (#5573) | fixed |
+| Unicode placeholders `U=1` | ENOTSUPPORTED (#5530) | same |
+| Forwarding to the host | raw RGBA, ~10x bytes (#5596) | compressed (PR #5608) |
+| SGR-pixel mouse 1016 | not supported (cells only) | same |
+| Kitty keyboard | flag 1 only | same |
+| XTVERSION | `Zellij(<ver>)` | same |
+| DA1 | `?62;52c` | same |
+
+Likely cause of "nothing displayed" in the user's test (0.45.1 over SSH):
+Layered placements hit #5573/#5567, and everything is forwarded uncompressed.
+
+### tmux (research 2026-10-25, tmux master acee541)
+
+- 3.8 (2026-09-09): no kitty graphics; only passthrough (`allow-passthrough on`,
+  DCS `ESC P tmux; <ESC doubled> ESC \`). Passthrough images ignore panes/scroll,
+  and outer-terminal replies do not reach the app.
+- master (after 2026-10-16, build with `--enable-images`): native kitty input
+  path. Only `t=d`; `x,y,w,h`, `c,r`, `X,Y` work; **`z` must be 0**; delete only
+  `a/A/i/I`; `U=1` and `I=` unsupported; tmux answers queries itself.
+- No SGR-pixel mouse and no kitty keyboard protocol in tmux (use
+  `extended-keys` with `csi-u`).
+- Unicode placeholders through passthrough (as yazi, ratatui-image do) are the
+  robust path on released tmux; cell-granular only.

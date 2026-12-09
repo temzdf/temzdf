@@ -3,14 +3,12 @@
 
 export type Term = "kitty" | "ghostty" | "wezterm" | "gui";
 export type Display = "x11" | "wayland" | "macos" | "windows";
-export type Mux = "zellij" | "tmux";
 
 export interface Options {
   /** The scenario's name (its module's file name), for the test's. */
   name?: string;
   term: Term;
   display: Display;
-  mux?: Mux;
   /** -I: Japanese input (fcitx5 with Mozc). */
   ime?: boolean;
   /** -P: how clients take frames' pixels (TEMZDF_PIXELS). */

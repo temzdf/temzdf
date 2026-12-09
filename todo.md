@@ -732,8 +732,8 @@ server on one `Session`). Next and open:
   finder framework for scripts (the user's plan; the design so far:
   `doc/design/completion.md`; what is left to decide: "Completion
   and fuzzy finding" under Deferred). Reading the clipboard
-  (OSC 52 queries) is untried in real terminals and inside tmux: check
-  kitty, Ghostty, WezTerm, tmux and record it in
+  (OSC 52 queries) is untried in real terminals: check
+  kitty, Ghostty and WezTerm and record it in
   doc/terminals/terminal-compat.md. Input after `paste` waits for the
   GUI client's text, but a script's own commands do not: `paste()` then
   `sendText("\r")` in one function can send the Return first (untried; a `paste`
@@ -757,13 +757,6 @@ server on one `Session`). Next and open:
     and `text.edit(..., { force })` (specified 2026-11-19,
     `doc/design/text-editor.md`, section 7, "Editable marks"; for a JS
     REPL and TUI panes' input boxes).
-- zellij delays keyboard input (even its own prefix commands) while it
-  processes a frame, so `q` waits there; sending less data per frame is the
-  only lever we have (user agreed to defer, 2026-10-25).
-- Multiplexers: zellij (Composited strips) and tmux 3.8 (Unicode placeholders
-  through passthrough) work; see `doc/terminals/terminal-compat.md`. Left: zellij over SSH
-  is still slow (zellij 0.45.1 forwards images uncompressed; a half-resolution
-  mode could help), and tmux master's native kitty support (z=0 only) is untested.
 - e2e beyond X11 (Wayland, macOS, maybe Windows) without rewriting the
   scenarios (discussed 2026-10-29). Done: 1. scenarios use helpers
   only, the display server behind a backend each (`scripts/e2e/backends/`);
@@ -834,7 +827,7 @@ server on one `Session`). Next and open:
   and `scripts/macos-vm.sh`: vitro, ssh, QMP or tart used directly pass,
   and an e2e run checks the lock once, at its start.
 - Judged e2e (`expect` in `scripts/e2e/helpers.ts`, `doc/dev/testing.md`) covers keys and
-  mouse input in kitty, WezTerm and Ghostty (keys also in tmux and zellij);
+  mouse input in kitty, WezTerm and Ghostty;
   sessions are judged against `temzdf render-session` (the text too in kitty
   and WezTerm; all pass in both, 2026-10-29), reload against fresh renders,
   SyncTeX with `check`, the GUI's focus and Japanese input with `check`
@@ -850,8 +843,8 @@ server on one `Session`). Next and open:
   `o.forwardflash = "input"` keeps the highlight until the screenshot;
   2026-11-23). Each expect's cells (colours, attributes, and Ghostty's
   text) are judged against the terminal's own drawing of them
-  (`NAME.cells`, 2026-11-23). Left unjudged: IME composing, sessions
-  inside multiplexers, and Ghostty's text outside expects
+  (`NAME.cells`, 2026-11-23). Left unjudged: IME composing and Ghostty's
+  text outside expects
   (`screenContains` SKIPs there).
 - `screenContains(TEXT)` in Ghostty (it cannot report its text): have the
   shell draw TEXT (as `drawLines` does) and look for that row's pixels in

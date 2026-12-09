@@ -146,8 +146,7 @@ Each crate lives in `crates/NAME` (`crates/termpix-core`, `crates/termpix-ui`,
   offscreen, `ls-fonts`; no `termpix`, no server code
   (`doc/design/gui-client.md`).
 - `tuitest`, `wlinput`: test tools, see `doc/dev/testing.md`. `tuitest`
-  runs a program on a pty behind `libghostty-vt` (optionally inside a
-  private tmux), drives it with keys and reads the screen (text, colours,
+  runs a program on a pty behind `libghostty-vt`, drives it with keys and reads the screen (text, colours,
   cursor, image placements); `crates/temzdf/tests/tui.rs` uses it.
   `wlinput` is one virtual keyboard and pointer on a wlroots compositor,
   driven by commands on stdin; `scripts/e2e.sh -d wayland` drives
@@ -199,8 +198,8 @@ panes know nothing about terminals, only frontends draw.
 | `probe` | Kitty graphics support (`a=q` + DA1), shm/file transmission support, XTVERSION, DECRQM for 1016/2026, cell size (`TIOCGWINSZ`, else `CSI 16 t`, else a fallback), env hints, user override. |
 | `input` | Hand-written parser: bytes -> `Event` (pure, unit-tested). SGR mouse in cell or pixel coordinates, kitty keyboard / CSI u, bracketed paste, focus, in-band resize (2048), APC `_G` replies. crossterm is not used: it does not parse 1016 and mishandles APC replies. |
 | `graphics` | Kitty graphics transport: `t=s` (POSIX shm), `t=t` (temporary file), `t=d` (zlib + base64, 4096-byte chunks). Image id management, re-upload on `ENOENT` (eviction), fences for inline transfers, shm cleanup. |
-| `compositor` | The app submits a list of `Layer { image, src_rect, dst_px, z }` per frame. The compositor diffs against the previous frame and emits placements/deletions/uploads wrapped in synchronized output (2026). Two backends: `Layered` (kitty, Ghostty; images uploaded once, re-placed per frame) and `Composited` (WezTerm, zellij; CPU-composite the screen and send it as one image (WezTerm) or as horizontal strips of N cell rows, re-sending only strips whose pixels changed (zellij)). A third backend, `Placeholders` (tmux), composites strips like `Composited` but shows them as `U=1` virtual images through Unicode placeholder text written once, wrapping graphics in tmux passthrough. Inline (direct) frames are fenced with an `a=q` query so callers can wait for slow links (`is_congested`). |
-| `placeholder` | Unicode placeholders (`U=1`) and tmux passthrough wrapping, for the `Placeholders` backend. |
+| `compositor` | The app submits a list of `Layer { image, src_rect, dst_px, z }` per frame. The compositor diffs against the previous frame and emits placements/deletions/uploads wrapped in synchronized output (2026). Two backends: `Layered` (kitty, Ghostty; images uploaded once, re-placed per frame) and `Composited` (WezTerm; CPU-composite the screen and send it as one image, again only when its pixels changed). Inline (direct) frames are fenced with an `a=q` query so callers can wait for slow links (`is_congested`). |
+| `placeholder` | Unicode placeholder text (`U=1`): the row and column diacritics, writing placeholder cells. |
 | `scroll` (from `termpix-core`) | Kinetic scrolling: wheel ticks are impulses on a target offset, eased with exponential decay; flick acceleration; emits ticks only while animating. |
 | `mock` | Interprets emitted kitty commands and reconstructs the screen as an image, for tests. |
 
@@ -248,9 +247,8 @@ typed; we only receive committed text.
   the first frame waits (up to 1.5 s, `FIRST_FRAME_WAIT`) until the visible
   pages are fully rendered, frames wait while inline transfers are
   unacknowledged, and Composited frames are capped (`min_interval`) at
-  ~30 fps, or 5 fps on a slow link (`slow_link`: inside zellij, which
-  forwards every strip uncompressed, or inline transfers over SSH outside
-  tmux). tmux and local inline transfers keep ~30 fps.
+  ~30 fps, or 5 fps on a slow link (`slow_link`: inline transfers over
+  SSH). Local inline transfers keep ~30 fps.
 - Auto-reload: see `doc/design/reload.md`. SyncTeX: vendored `synctex_parser.c` via `cc`,
   forward search over a Unix socket, inverse search via a configurable command.
 - Keys: modes and mappings live in the session

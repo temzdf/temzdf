@@ -216,11 +216,9 @@ export class Run {
     writeFileSync(this.path("command.txt"), `${this.argv.join("\n")}\n`);
     this.runtimeDir = makeRuntimeDir();
     const runtimeDir = this.runtimeDir;
-    // Removed at the end. A multiplexer's server outlives its socket, so
-    // each is ended by name first (see launch).
+    // Removed at the end.
     this.procs.defer(() => rmSync(runtimeDir, { recursive: true, force: true }));
     this.env.XDG_RUNTIME_DIR = runtimeDir;
-    for (const k of ["ZELLIJ", "ZELLIJ_SESSION_NAME", "ZELLIJ_PANE_ID", "TMUX", "TMUX_PANE"]) delete this.env[k];
     if (this.opts.pixels) this.env.TEMZDF_PIXELS = this.opts.pixels;
     this.procs.env = this.env;
     this.kittySocket = path.join(runtimeDir, "kitty.sock");
@@ -315,76 +313,8 @@ export class Run {
 
   /** The terminal (or the GUI) running COMMAND, until its first screen. */
   async launch(): Promise<void> {
-    const { term, mux, width, height } = this.opts;
-    let argv = this.argv;
-    let muxStartup = 0;
-    if (mux === "zellij") {
-      // A single pane running COMMAND, no frames or tips; quit with the app.
-      const kdl = (v: string) => `"${v.replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"`;
-      const zdir = this.path("zellij");
-      mkdirSync(zdir, { recursive: true });
-      writeFileSync(
-        path.join(zdir, "config.kdl"),
-        "pane_frames false\nshow_startup_tips false\nshow_release_notes false\n",
-      );
-      let layout = `layout {\n    pane command=${kdl(argv[0]!)} cwd=${kdl(process.cwd())} close_on_exit=true {\n`;
-      if (argv.length > 1)
-        layout += `        args${argv
-          .slice(1)
-          .map((a) => ` ${kdl(a)}`)
-          .join("")}\n`;
-      layout += "    }\n}\n";
-      writeFileSync(path.join(zdir, "layout.kdl"), layout);
-      // A session of a name no other has (EXITED ones included), deleted at
-      // cleanup: the shell left after COMMAND keeps the pane open, so the
-      // server would stay, and in the user's `zellij ls` as EXITED once it
-      // saved its layout (the cache is the user's).
-      const taken = await this.procs.exec("zellij", ["list-sessions", "--short"], { env: this.env });
-      const names = new Set(taken.stdout.split("\n"));
-      let i = 0;
-      while (names.has(`temzdf-e2e-${process.pid}-${i}`)) i++;
-      const session = `temzdf-e2e-${process.pid}-${i}`;
-      argv = [
-        "zellij",
-        "--config",
-        path.join(zdir, "config.kdl"),
-        "--session",
-        session,
-        "--new-session-with-layout",
-        path.join(zdir, "layout.kdl"),
-      ];
-      muxStartup = 3;
-      this.procs.defer(() => this.procs.exec("zellij", ["delete-session", "--force", session], { env: this.env }));
-    } else if (mux === "tmux") {
-      // A private server, no status line, passthrough and mouse on.
-      const tdir = this.path("tmux");
-      mkdirSync(tdir, { recursive: true });
-      writeFileSync(
-        path.join(tdir, "tmux.conf"),
-        "set -g allow-passthrough on\nset -g mouse on\nset -g status off\nset -g escape-time 0\n",
-      );
-      const server = `e2e-${process.pid}`;
-      argv = [
-        "tmux",
-        "-f",
-        path.join(tdir, "tmux.conf"),
-        "-L",
-        server,
-        "new-session",
-        "-c",
-        process.cwd(),
-        `${argv.map(command.shQuote).join(" ")} `,
-      ];
-      muxStartup = 1;
-      // The server outlives the terminal; kill-server leaves its socket file.
-      this.procs.defer(async () => {
-        const sock = await this.procs.exec("tmux", ["-L", server, "display-message", "-p", "#{socket_path}"], {
-          env: this.env,
-        });
-        await this.procs.exec("tmux", ["-L", server, "kill-server"], { env: this.env });
-        if (sock.code === 0 && sock.stdout.trim()) rmSync(sock.stdout.trim(), { force: true });
-      });
-    }
+    const { term, width, height } = this.opts;
+    const argv = this.argv;
     const log = this.path("terminal.log");
     let startup: number;
     const env = this.cleanEnv;
@@ -504,14 +434,8 @@ export class Run {
           startup = 6;
           break;
       }
-    // Until the first screen is up, at most the time startup used to take;
-    // inside a multiplexer the whole of it.
-    if (mux) {
-      await this.sleep(startup + muxStartup);
-      this.rec.phase("ready");
-    } else {
-      await this.waitReady(startup + muxStartup);
-    }
+    // Until the first screen is up, at most the time startup used to take.
+    await this.waitReady(startup);
     // A command that ends at once (a missing file, a bad option) leaves no
     // window to wait for.
     if (!this.alive()) {

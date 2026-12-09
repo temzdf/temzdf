@@ -172,8 +172,8 @@ All images are drawn below text (every z is below kitty's
 So a float over a terminal pane would show that pane's text through it, and
 a float over a PDF page would show the page through the float's
 transparent (default background) cells. Z order alone cannot fix this, and
-with tmux's Unicode placeholders a cell shows one image only, so z order does
-not exist there.
+with tmux's Unicode placeholders (used inside tmux until 2026-12-09) a cell
+showed one image only, so z order did not exist there.
 
 Proposal: **clip what is under a float**. While composing a frame, the
 session:
@@ -186,8 +186,9 @@ session:
    cells there so the outer terminal clears them),
 3. draws the float (frame, then content) as a tiled pane is drawn.
 
-This works the same in every backend (Layered, Composited, Placeholders)
-and keeps z ranges as they are. The cost is more placements where tiles
+This works the same in every backend (Layered, Composited; Placeholders
+too, until 2026-12-09) and keeps z ranges as they are. The cost is more
+placements where tiles
 cross a float's edge (a few per frame); only those pieces change while a
 float moves. Program images (kitty graphics in a terminal pane under a float)
 are clipped the same way. The message window (notices) stays above floats.
@@ -239,7 +240,7 @@ borders, animations.
   tiles exactly, so `src` rectangles stay integral at scale 1 but need care
   when a layer is scaled (`src` and `dst` sizes differ).
 - More placements while floats move over PDF pages: measure with the frame
-  pacing in place; zellij's Composited strips are the worst case.
+  pacing in place; WezTerm's Composited frames are the worst case.
 - Programs that track the mouse under a float must not get events meant for
   the float (hit testing top down covers it).
 - The last-pane rule and `toggleFloats` interact: hiding floats when the

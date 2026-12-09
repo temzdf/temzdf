@@ -5,7 +5,7 @@
 # header lists the options); this runs it inside the dev shell.
 #
 # Usage: scripts/e2e.sh [-t kitty|ghostty|wezterm|gui] [-d x11|wayland|macos|windows]
-#          [-m zellij|tmux] [-I] [-P shared|socket] [-s WxH] [-o OUTDIR] SCENARIO [-- COMMAND...]
+#          [-I] [-P shared|socket] [-s WxH] [-o OUTDIR] SCENARIO [-- COMMAND...]
 set -euo pipefail
 
 # shellcheck source=SCRIPTDIR/lib/devshell.sh

@@ -47,8 +47,8 @@ ones farthest from the view.
 
 - Opaque images are sent as RGB (`f=24`): 29% fewer bytes without compression,
   about 1% with zlib (it already squeezes the constant alpha).
-- Output is written by a background thread, so a slow terminal (SSH, zellij)
-  never delays input handling; see `doc/terminals/terminal-compat.md`.
+- Output is written by a background thread, so a slow terminal (SSH) never
+  delays input handling; see `doc/terminals/terminal-compat.md`.
 
 ## Session socket
 

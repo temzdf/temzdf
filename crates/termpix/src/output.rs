@@ -1,7 +1,7 @@
 //! Terminal output written by a background thread.
 //!
 //! Writing a frame can block for a long time when the terminal reads slowly
-//! (over SSH, through zellij): a whole-screen image is megabytes. Done on the
+//! (over SSH): a whole-screen image is megabytes. Done on the
 //! main thread, that also delays input handling, so even `q` waits until the
 //! frame is out. Here callers only queue bytes; a writer thread sends them with
 //! non-blocking writes, so it never sits in a write the terminal does not
@@ -43,19 +43,12 @@ enum Seq {
     #[default]
     Ground,
     Esc,
-    /// Inside a string sequence; `nested` is an APC inside a tmux passthrough
-    /// DCS (written with doubled escapes).
+    /// Inside a string sequence (APC, DCS, OSC, ...).
     Str {
         osc: bool,
-        nested: bool,
     },
-    StrEsc {
-        nested: bool,
-    },
-    /// `ESC ESC` inside a DCS: an escaped ESC of the wrapped sequence.
-    StrEscEsc {
-        nested: bool,
-    },
+    /// An ESC inside a string sequence: the start of its terminator.
+    StrEsc,
 }
 
 impl Seq {
@@ -64,19 +57,16 @@ impl Seq {
             *self = match (*self, b) {
                 (Seq::Ground, 0x1b) => Seq::Esc,
                 (Seq::Ground, _) => Seq::Ground,
-                (Seq::Esc, b'_' | b'P' | b'^' | b'X') => Seq::Str { osc: false, nested: false },
-                (Seq::Esc, b']') => Seq::Str { osc: true, nested: false },
+                (Seq::Esc, b'_' | b'P' | b'^' | b'X') => Seq::Str { osc: false },
+                (Seq::Esc, b']') => Seq::Str { osc: true },
                 (Seq::Esc, 0x1b) => Seq::Esc,
                 (Seq::Esc, _) => Seq::Ground,
-                (Seq::Str { osc: true, .. }, 0x07) => Seq::Ground,
-                (Seq::Str { nested, .. }, 0x1b) => Seq::StrEsc { nested },
+                (Seq::Str { osc: true }, 0x07) => Seq::Ground,
+                (Seq::Str { .. }, 0x1b) => Seq::StrEsc,
                 (s @ Seq::Str { .. }, _) => s,
-                (Seq::StrEsc { nested }, 0x1b) => Seq::StrEscEsc { nested },
-                (Seq::StrEsc { .. }, b'\\') => Seq::Ground,
-                (Seq::StrEsc { nested }, _) => Seq::Str { osc: false, nested },
-                (Seq::StrEscEsc { .. }, b'_') => Seq::Str { osc: false, nested: true },
-                (Seq::StrEscEsc { .. }, b'\\') => Seq::Str { osc: false, nested: false },
-                (Seq::StrEscEsc { nested }, _) => Seq::Str { osc: false, nested },
+                (Seq::StrEsc, 0x1b) => Seq::StrEsc,
+                (Seq::StrEsc, b'\\') => Seq::Ground,
+                (Seq::StrEsc, _) => Seq::Str { osc: false },
             };
         }
     }
@@ -87,12 +77,8 @@ impl Seq {
             Seq::Ground => b"",
             // A lone ESC: complete it harmlessly (ESC \ is a no-op ST).
             Seq::Esc => b"\\",
-            Seq::Str { nested: false, .. } => b"\x1b\\",
-            Seq::Str { nested: true, .. } => b"\x1b\x1b\\\x1b\\",
-            Seq::StrEsc { nested: false } => b"\\",
-            Seq::StrEsc { nested: true } => b"\x1b\\\x1b\\",
-            Seq::StrEscEsc { nested: false } => b"\\\x1b\\",
-            Seq::StrEscEsc { nested: true } => b"\\\x1b\\",
+            Seq::Str { .. } => b"\x1b\\",
+            Seq::StrEsc => b"\\",
         }
     }
 }
@@ -371,24 +357,15 @@ mod tests {
     #[test]
     fn tracks_string_sequences() {
         assert_eq!(after(b"\x1b[2J\x1b_Ga=T;AAAA\x1b\\x"), Seq::Ground);
-        assert_eq!(after(b"\x1b_Ga=T;AA"), Seq::Str { osc: false, nested: false });
+        assert_eq!(after(b"\x1b_Ga=T;AA"), Seq::Str { osc: false });
+        assert_eq!(after(b"\x1b]2;title"), Seq::Str { osc: true });
         assert_eq!(after(b"\x1b]2;title\x07"), Seq::Ground);
-        assert_eq!(after(b"\x1bPtmux;\x1b\x1b_Ga=T;AA"), Seq::Str { osc: false, nested: true });
-        assert_eq!(after(b"\x1bPtmux;\x1b\x1b_Ga=T;AA\x1b\x1b\\"), Seq::Str { osc: false, nested: false });
-        assert_eq!(after(b"\x1bPtmux;\x1b\x1b_Ga=T;AA\x1b\x1b\\\x1b\\"), Seq::Ground);
+        assert_eq!(after(b"\x1b_Ga=T;AA\x1b"), Seq::StrEsc);
     }
 
     #[test]
     fn terminators_return_to_ground() {
-        for cut in [
-            &b"\x1b"[..],
-            b"\x1b_Ga=T;AA",
-            b"\x1b_Ga=T;AA\x1b",
-            b"\x1bPtmux;\x1b\x1b_Ga=T;AA",
-            b"\x1bPtmux;\x1b\x1b_Ga=T;AA\x1b",
-            b"\x1bPtmux;\x1b\x1b_Ga=T;AA\x1b\x1b",
-            b"\x1bPtmux;\x1b\x1b",
-        ] {
+        for cut in [&b"\x1b"[..], b"\x1b_Ga=T;AA", b"\x1b_Ga=T;AA\x1b", b"\x1b]2;title", b"\x1bP+q544e\x1b\x1b"] {
             let mut s = after(cut);
             s.feed(s.terminator());
             assert_eq!(s, Seq::Ground, "{cut:?}");

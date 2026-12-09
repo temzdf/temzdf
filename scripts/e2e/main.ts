@@ -5,7 +5,7 @@
 // saves screenshots. scripts/e2e.sh runs this in the dev shell.
 //
 // Usage: scripts/e2e.sh [-t kitty|ghostty|wezterm|gui] [-d x11|wayland|macos|windows]
-//          [-m zellij|tmux] [-I] [-P shared|socket] [-s WxH] [-o OUTDIR] SCENARIO [-- COMMAND...]
+//          [-I] [-P shared|socket] [-s WxH] [-o OUTDIR] SCENARIO [-- COMMAND...]
 //   SCENARIO  a scenario module (tests/e2e/NAME.ts, or NAME)
 //   COMMAND   instead of the scenario's own (its first word made absolute
 //             when it names a file)
@@ -35,11 +35,6 @@
 //             C:/t/target/release/temzdf-gui.exe --clean FILE); arguments
 //             naming files of this host are copied into the guest first.
 //             How it works and why: "Windows in a VM" in doc/dev/testing.md
-//   -m MUX    run COMMAND inside a multiplexer in that terminal (zellij: no
-//             pane frames, a single pane, its config and layout in
-//             OUTDIR/zellij, a session of a new name deleted at the end;
-//             tmux: a private server with passthrough and mouse on, no
-//             status)
 //   -P PATH   how temzdf's clients take frames' pixels from the session:
 //             shared (memory, the default) or socket (inside the messages);
 //             sets TEMZDF_PIXELS for COMMAND
@@ -51,20 +46,17 @@
 // to OUTDIR/events.txt, COMMAND to OUTDIR/command.txt. It waits for the
 // first screen (temzdf's log says a complete frame was written, then the
 // screen stands still for 150 ms; at most 3 s, 6 s for Ghostty and WezTerm,
-// 5 s for the GUI; inside a multiplexer that long, 3 s more in zellij, 1 s
-// in tmux) and sends `q` at the end, waiting up to half a second for the
-// terminal to go. E2E_RENDERER (a temzdf) and E2E_GUI_RENDERER (a
+// 5 s for the GUI) and sends `q` at the end, waiting up to half a second
+// for the terminal to go. E2E_RENDERER (a temzdf) and E2E_GUI_RENDERER (a
 // temzdf-gui) draw `expect`'s headless renders instead of COMMAND's builds
 // (release builds are quicker; scripts/e2e-all.sh -R). E2E_INPUT_LOG names
 // a file for when each command to an input helper went out.
 //
-// COMMAND runs without ZELLIJ/TMUX in its environment, so a multiplexer
-// around the harness does not leak into terminal detection, without
-// TEMZDF_SESSION_NAME (a session around the harness would refuse to show
-// the run's of the same name inside itself), and with its own
-// XDG_RUNTIME_DIR (also for the scenario's commands), so its sessions stay
-// apart from the user's and end with the run; links are not opened, only
-// noted in OUTDIR/opened.txt. A COMMAND that runs temzdf must pass --clean
+// COMMAND runs without TEMZDF_SESSION_NAME (a session around the harness
+// would refuse to show the run's of the same name inside itself), and with
+// its own XDG_RUNTIME_DIR (also for the scenario's commands), so its
+// sessions stay apart from the user's and end with the run; links are not
+// opened, only noted in OUTDIR/opened.txt. A COMMAND that runs temzdf must pass --clean
 // or --config FILE (checked). A run ends after the scenario's timeout (180
 // s by default); everything it started ends with it, also on Ctrl+C.
 //
@@ -78,11 +70,11 @@ import path from "node:path";
 import { run } from "node:test";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
-import { defaultDisplay, type Display, type Mux, type Options, optionsVar, type Term } from "./options.ts";
+import { defaultDisplay, type Display, type Options, optionsVar, type Term } from "./options.ts";
 import type { RunResult, Scenario } from "./scenario.ts";
 
 const usage = `usage: scripts/e2e.sh [-t kitty|ghostty|wezterm|gui] [-d x11|wayland|macos|windows]
-  [-m zellij|tmux] [-I] [-P shared|socket] [-s WxH] [-o OUTDIR] SCENARIO [-- COMMAND...]
+  [-I] [-P shared|socket] [-s WxH] [-o OUTDIR] SCENARIO [-- COMMAND...]
 (scripts/e2e/main.ts says more)`;
 
 function fail(message: string): never {
@@ -107,7 +99,6 @@ async function main(argv: string[]): Promise<number> {
     options: {
       t: { type: "string", default: "kitty" },
       d: { type: "string", default: defaultDisplay() },
-      m: { type: "string" },
       I: { type: "boolean" },
       P: { type: "string" },
       s: { type: "string" },
@@ -128,12 +119,10 @@ async function main(argv: string[]): Promise<number> {
   if (!["x11", "wayland", "macos", "windows"].includes(display)) {
     fail(`unknown display server ${display} (x11, wayland, macos or windows)`);
   }
-  if (values.m && values.m !== "zellij" && values.m !== "tmux") fail(`unknown multiplexer: ${values.m}`);
   if (values.P && values.P !== "shared" && values.P !== "socket") fail("-P shared or socket");
   const ime = values.I ?? def.ime ?? false;
   if (display === "macos" && ime) fail("-I is X11 and Wayland only so far");
-  if (display === "windows" && (term !== "gui" || ime || values.m))
-    fail("-d windows runs -t gui only, without -I or -m");
+  if (display === "windows" && (term !== "gui" || ime)) fail("-d windows runs -t gui only, without -I");
   let width = def.size?.width ?? 900;
   let height = def.size?.height ?? 600;
   if (values.s) {
@@ -148,7 +137,6 @@ async function main(argv: string[]): Promise<number> {
     name: path.basename(file, ".ts"),
     term,
     display,
-    mux: values.m as Mux | undefined,
     ime,
     pixels: values.P as Options["pixels"],
     width,

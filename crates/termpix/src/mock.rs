@@ -218,34 +218,6 @@ impl MockTerminal {
                     }
                     i = end + 1;
                 }
-                // tmux passthrough: `ESC P tmux; <inner with ESC doubled> ESC \`.
-                b'P' if buf[i..].starts_with(b"\x1bPtmux;") => {
-                    let mut j = i + 7;
-                    let mut inner = Vec::new();
-                    let mut done = false;
-                    while j + 1 < buf.len() {
-                        match (buf[j], buf[j + 1]) {
-                            (0x1b, 0x1b) => {
-                                inner.push(0x1b);
-                                j += 2;
-                            }
-                            (0x1b, b'\\') => {
-                                done = true;
-                                j += 2;
-                                break;
-                            }
-                            (c, _) => {
-                                inner.push(c);
-                                j += 1;
-                            }
-                        }
-                    }
-                    if !done {
-                        break;
-                    }
-                    self.feed(&inner);
-                    i = j;
-                }
                 b'_' => {
                     let Some(len) = buf[i + 2..].windows(2).position(|w| w == b"\x1b\\") else { break };
                     let body = buf[i + 2..i + 2 + len].to_vec();

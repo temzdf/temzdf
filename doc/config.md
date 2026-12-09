@@ -530,9 +530,6 @@ panes and the Markdown graphics mode do not fire it.
 | `visual` | `<Esc>` / `q` | drop the selection, else leave / leave |
 | `visual` | `<C-b>` | the normal mode (`<Esc>` there comes back) |
 
-Inside tmux, `<C-b>` is tmux's own prefix: map another key for temzdf (or
-press it twice there).
-
 While a PDF pane's outline has the focus, keys go to it directly (fixed
 keys). The search (`/`) is the shipped configuration's: a function mapped
 in `defaults.ts` opens a prompt (`openPrompt`) below the PDF pane, whose
@@ -1663,9 +1660,11 @@ way (`crates/temzdf-script/runtime/**/*.test.ts`); how to write one is in
 
 ## Terminals without graphics
 
-In a terminal without the kitty graphics protocol (or inside tmux without
-passthrough, or with an outer terminal tmux cannot pass images to, or with
-`TERMPIX_GRAPHICS=off`) the client runs as text only: terminal panes, the
+In a terminal without the kitty graphics protocol, inside tmux or zellij
+(not supported since 2026-12-09: temzdf is a multiplexer itself, so run it
+outside them; detected from the terminal's XTVERSION answer, not from
+`TMUX` or `ZELLIJ`), or with `TERMPIX_GRAPHICS=off`, the client runs as
+text only: terminal panes, the
 status lines, borders and messages work; a PDF pane shows "PDF viewer
 disabled (no kitty graphics protocol support)" in its middle, and a
 message at the start (until the next key) says why. When a pane gets

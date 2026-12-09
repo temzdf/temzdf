@@ -41,7 +41,7 @@ export default scenario(pdf(), async (_t, { pause, expect, keys, type }) => {
   await keys("n");
   await pause(1);
   await expect("next", "jjj++02G/needle<CR>n");
-  // Apart: with legacy key encoding (tmux) ESC followed quickly by Tab reads as Alt+Tab.
+  // Apart: with legacy key encoding ESC followed quickly by Tab reads as Alt+Tab.
   await keys("Escape");
   await pause(0.3);
   await keys("Tab");

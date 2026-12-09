@@ -23,7 +23,7 @@ The host has no `rustc` or `python3` on `PATH` outside the dev shell
 (`python3` is in it for scratch scripts). The default dev shell leaves out
 large tools that are usually installed globally: TeX (`latexmk`,
 `pdflatex`, `synctex`, needed for the fixtures) and the extra
-terminals/multiplexers for e2e (Ghostty, WezTerm, zellij). On the
+terminals for e2e (Ghostty, WezTerm). On the
 maintainer's machine they come from the host profile.
 `nix develop .#alldeps` provides all of them. Every shell has
 cargo-nextest, the gate's test runner ("The gate" in

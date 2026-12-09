@@ -3,11 +3,8 @@
 //! An image transmitted with `U=1` gets a *virtual* placement: it shows wherever
 //! the text contains the placeholder character U+10EEEE with the image id in the
 //! foreground colour and the row and column (within the image, in cells) encoded
-//! as combining diacritics. Because these are ordinary text cells, multiplexers
-//! (tmux) keep, clip and redraw them like any other text. See
+//! as combining diacritics. See
 //! <https://sw.kovidgoyal.net/kitty/graphics-protocol/#unicode-placeholders>.
-//!
-//! Also here: wrapping escape sequences for tmux passthrough.
 
 use std::io::Write;
 
@@ -72,51 +69,13 @@ pub fn write_cells(out: &mut Vec<u8>, id: u32, image_row: u32, row: u32, col: u3
             out.extend_from_slice(PLACEHOLDER.encode_utf8(&mut buf).as_bytes());
             out.extend_from_slice(row_mark.encode_utf8(&mut buf).as_bytes());
             // Past the last column diacritic, none: a cell without one is
-            // the one left of it plus one (wide screens, 4K under tmux).
+            // the one left of it plus one (wide screens).
             if x < MAX_CELLS {
                 out.extend_from_slice(mark(x).encode_utf8(&mut buf).as_bytes());
             }
         }
     }
     out.extend_from_slice(b"\x1b[39m");
-}
-
-/// Wrap one complete escape sequence for tmux passthrough, for sequences tmux
-/// would otherwise swallow or interpret itself (e.g. OSC 52 clipboard writes
-/// with tmux's default `set-clipboard external`).
-pub fn tmux_passthrough(seq: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(seq.len() + 16);
-    out.extend_from_slice(b"\x1bPtmux;");
-    for &c in seq {
-        if c == 0x1b {
-            out.push(0x1b);
-        }
-        out.push(c);
-    }
-    out.extend_from_slice(b"\x1b\\");
-    out
-}
-
-/// Wrap every APC sequence (`ESC _ ... ESC \`, i.e. kitty graphics commands) in
-/// `bytes` into a tmux passthrough DCS (`ESC P tmux; <ESC doubled> ESC \`), so
-/// tmux forwards it to the outer terminal. Needs `set -g allow-passthrough on`.
-/// Everything else (cursor moves, text) is left for tmux to interpret.
-pub fn wrap_for_tmux(bytes: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(bytes.len() + bytes.len() / 64);
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i..].starts_with(b"\x1b_")
-            && let Some(end) = bytes[i + 2..].windows(2).position(|w| w == b"\x1b\\")
-        {
-            let seq = &bytes[i..i + 2 + end + 2];
-            out.extend_from_slice(&tmux_passthrough(seq));
-            i += seq.len();
-            continue;
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    out
 }
 
 #[cfg(test)]
@@ -149,11 +108,5 @@ mod tests {
         let tail: Vec<char> = s["\x1b[38;2;1;2;3m\x1b[5;1H".len()..].chars().take(6).collect();
         assert_eq!(tail, ['\u{10EEEE}', '\u{030D}', '\u{0305}', '\u{10EEEE}', '\u{030D}', '\u{030D}']);
         assert!(s.ends_with("\x1b[39m"));
-    }
-
-    #[test]
-    fn tmux_wrapping_doubles_escapes_and_keeps_other_bytes() {
-        let wrapped = wrap_for_tmux(b"\x1b[H\x1b_Ga=p,i=1\x1b\\x");
-        assert_eq!(wrapped, b"\x1b[H\x1bPtmux;\x1b\x1b_Ga=p,i=1\x1b\x1b\\\x1b\\x".to_vec());
     }
 }

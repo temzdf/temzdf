@@ -246,7 +246,7 @@ fn fixture(name: &str) -> PathBuf {
 /// A shell prompt (`$ `, or `sh-5.3$ ` where PS1 does not get through).
 fn is_prompt(line: &str) -> bool {
     // A floating message may cover the rest of the line.
-    line.trim_end().ends_with('$') || line.split(' ').next().is_some_and(|w| w.ends_with('$'))
+    line.trim_end().ends_with('$') || line.starts_with("$ ")
 }
 
 /// Whether `row` shows a command's `output`: alone, or right after the
@@ -805,29 +805,6 @@ fn a_markdown_shot_is_the_same_each_time() {
     let (_, a) = markdown_shot("markdown-again-1");
     let (_, b) = markdown_shot("markdown-again-2");
     assert_eq!(differing_pixels(&a, &b), 0, "see target/tuitest/markdown-again-*.png");
-}
-
-#[test]
-fn inside_tmux() {
-    if !tuitest::have_tmux() {
-        eprintln!("SKIPPED: tmux not found");
-        return;
-    }
-    let env = Env::new("tmux");
-    let mut t = Term::inside_tmux(&["env", &format!("SHELL={}", "/bin/sh"), bin(), "-s", "x"], &env.options());
-    // Inside tmux no images are drawn, and a message says why.
-    t.wait_text("temzdf is a multiplexer itself");
-    t.wait_for("the prompt", prompt);
-    t.type_text("echo in-$((2*3))\n");
-    t.wait_text("in-6");
-    assert!(t.capture_pane().contains("in-6"), "tmux sees the same:\n{}", t.capture_pane());
-    // The prefix reaches temzdf through tmux.
-    t.keys(&["C-b", "%"]);
-    t.wait_for("a second pane", |s| is_prompt(&s.row_from(0, 50)));
-    let pdf = fixture("sample.pdf");
-    env.run(&["action", "-s", "x", "new-pane", &pdf.display().to_string()]);
-    let s = t.wait_text("PDF viewer disabled");
-    assert!(s.images.is_empty() && s.placeholder_cells().is_empty(), "no images inside tmux: {:?}", s.images);
 }
 
 #[test]
@@ -1399,28 +1376,6 @@ fn a_floating_shell_covers_a_shell_and_a_pdf(pixels: PixelPath) {
 }
 
 #[test]
-fn a_floating_shell_inside_tmux() {
-    if !tuitest::have_tmux() {
-        eprintln!("SKIPPED: tmux not found");
-        return;
-    }
-    let env = Env::new("floats-tmux");
-    let mut t = Term::inside_tmux(&["env", "SHELL=/bin/sh", bin(), "-s", "ft"], &env.options());
-    t.wait_for("the prompt", prompt);
-    t.type_text("clear; for i in $(seq 28); do printf '%098d\\n' 0; done\n");
-    t.wait_for("zeros", |s| s.lines().iter().filter(|l| l.starts_with("0000")).count() >= 25);
-    env.run(&["action", "-s", "ft", "open-float"]);
-    t.wait_for("a prompt in the float", float_prompt);
-    t.type_text("clear\n");
-    let s = t.wait_for("the float cleared", |s| shows_through(s).is_none());
-    // Its frame is text; no image (placeholder) is over it or its content.
-    assert_eq!(s.cells[(FLOAT_FRAME.1 + 5) as usize][FLOAT_FRAME.0 as usize].text, "│", "the frame's left edge");
-    let cells = s.placeholder_cells();
-    let (fx, fy, fw, fh) = FLOAT_FRAME;
-    assert!(!cells.iter().any(|&(x, y)| x >= fx && x < fx + fw && y >= fy && y < fy + fh), "no image over the float");
-}
-
-#[test]
 fn a_float_moves_by_its_title_edge_and_a_click_raises_it() {
     let env = Env::new("float-drag");
     let mut t = Term::spawn(&[bin(), "-s", "fd"], &env.options());
@@ -1633,24 +1588,6 @@ fn tabs_switch_by_keys_and_clicks_and_floats_on_all_tabs_follow(pixels: PixelPat
     t.wait_for("the float over the first tab", |s| {
         s.text().contains("everywhere-6") && s.images.iter().all(|p| p.cols <= 1 || p.row > 2)
     });
-}
-
-#[test]
-fn tabs_inside_tmux() {
-    if !tuitest::have_tmux() {
-        eprintln!("SKIPPED: tmux not found");
-        return;
-    }
-    let env = Env::new("tabs-tmux");
-    let mut t = Term::inside_tmux(&["env", "SHELL=/bin/sh", bin(), "-s", "tt"], &env.options());
-    t.wait_for("the prompt", prompt);
-    t.type_text("echo first-$((1+1))\n");
-    t.wait_text("first-2");
-    env.run(&["action", "-s", "tt", "new-tab", "--", "sh", "-c", "echo second-$((2+2)); sleep 30"]);
-    let s = t.wait_for("the second tab", |s| tab_line(s) && s.text().contains("second-4"));
-    assert!(!s.text().contains("first-2"));
-    t.keys(&["C-b", "g", "T"]);
-    t.wait_for("the first tab", |s| tab_line(s) && s.text().contains("first-2") && !s.text().contains("second-4"));
 }
 
 #[test]
@@ -1985,6 +1922,29 @@ fn the_standalone_viewer_runs_without_graphics() {
     let mut t = Term::spawn(&[bin(), "standalone", "pdf", &pdf], &no_graphics(&env));
     let s = t.wait_for("the line", |s| s.text().contains("PDF viewer disabled"));
     assert!(s.images.is_empty());
+    t.key("q");
+    assert_eq!(t.wait_exit(), 0);
+}
+
+/// Inside tmux or zellij (as the terminal's XTVERSION answer says) no images
+/// are drawn, and a message says why. Their variables alone change nothing:
+/// they leak into terminals started from a multiplexer's shell.
+#[test]
+fn inside_a_multiplexer_no_images_are_drawn_and_a_message_says_why() {
+    let env = Env::new("multiplexer");
+    let pdf = fixture("sample.pdf").display().to_string();
+    for (xtversion, name) in [("tmux 3.8", "tmux"), ("zellij(0.45.1)", "zellij")] {
+        let mut t = Term::spawn(&[bin(), "standalone", "pdf", &pdf], &Options { xtversion, ..env.options() });
+        let s = t.wait_for("the message", |s| s.text().contains(&format!("inside {name} (temzdf is a multiplexer")));
+        assert!(s.images.is_empty(), "{:?}", s.images);
+        t.key("q");
+        assert_eq!(t.wait_exit(), 0);
+    }
+    let mut opts = env.options();
+    opts.env.extend([("TMUX".into(), "/tmp/tmux-1/default,1,0".into()), ("ZELLIJ".into(), "0".into())]);
+    let mut t = Term::spawn(&[bin(), "standalone", "pdf", &pdf], &opts);
+    let s = t.wait_for("the pages", |s| !s.images.is_empty());
+    assert!(!s.text().contains("multiplexer"));
     t.key("q");
     assert_eq!(t.wait_exit(), 0);
 }

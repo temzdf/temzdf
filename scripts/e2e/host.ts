@@ -45,17 +45,11 @@ export function psHasTemzdf(stdout: string, want: string): boolean {
   return stdout.split("\n").some((l) => l.trim().split(/\s+/)[0] === "temzdf" && l.includes(want));
 }
 
-/** Variables the command must not inherit: a multiplexer or a temzdf
- * session around the harness would leak into terminal detection, or make
- * a session refuse to show itself inside. */
+/** Variables the command must not inherit: a temzdf session around the
+ * harness would make a session refuse to show itself inside. */
 const unset = [
   "TEMZDF_LOG_DIR",
   "TEMZDF_SESSION_NAME",
-  "ZELLIJ",
-  "ZELLIJ_SESSION_NAME",
-  "ZELLIJ_PANE_ID",
-  "TMUX",
-  "TMUX_PANE",
   // The harness's own (scripts/e2e/options.ts, node:test's child process).
   "E2E_OPTS",
   "NODE_TEST_CONTEXT",

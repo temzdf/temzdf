@@ -9,7 +9,7 @@
 //!   re-places it (a few dozen bytes); pixels are never re-sent. For kitty and Ghostty.
 //! - [`Backend::Composited`]: layers are blended on the CPU into one screen-sized
 //!   frame that is re-sent whenever it changes. For terminals whose placement
-//!   handling is unreliable (WezTerm, zellij).
+//!   handling is unreliable (WezTerm).
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{self, Write};
@@ -21,8 +21,9 @@ use crate::input::GraphicsReply;
 use crate::raster::{self, RgbaImage, RgbaRef};
 
 const FIRST_IMAGE_ID: u32 = 2;
-/// Image ids for the strips of the composited frame (strip i is `STRIP_IDS + i`).
-const STRIP_IDS: u32 = 0x7e_1000;
+/// The image id of the composited frame (ids from here to the fence ids are
+/// never handed out).
+const FRAME_ID: u32 = 0x7e_1000;
 
 pub const SYNC_BEGIN: &[u8] = b"\x1b[?2026h";
 pub const SYNC_END: &[u8] = b"\x1b[?2026l";
@@ -58,38 +59,17 @@ pub struct Layer {
 impl Backend {
     /// Composited, one whole-screen image per frame (most compatible).
     pub const fn composited() -> Self {
-        Self::Composited { background: [0, 0, 0, 0], strip_rows: 0 }
-    }
-
-    /// Composited strips shown through Unicode placeholders: the screen is
-    /// filled with placeholder text once, and frames only re-send changed strip
-    /// images. Works inside tmux (with passthrough), which keeps the text.
-    pub const fn placeholders(rows: u32) -> Self {
-        Self::Placeholders { background: [0, 0, 0, 0], strip_rows: rows }
-    }
-
-    /// Composited as strips of `rows` cell rows; only changed strips are sent.
-    /// Much less traffic for small updates, but needs a terminal that handles
-    /// many images placed side by side (zellij does; WezTerm does not).
-    pub const fn composited_strips(rows: u32) -> Self {
-        Self::Composited { background: [0, 0, 0, 0], strip_rows: rows }
+        Self::Composited { background: [0, 0, 0, 0] }
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Backend {
     Layered,
-    /// `strip_rows`: send the frame as horizontal strips of this many cell rows,
-    /// re-sending only strips that changed; 0 sends one whole-screen image.
+    /// The screen composited into one image, sent again when its pixels
+    /// change.
     Composited {
         background: [u8; 4],
-        strip_rows: u32,
-    },
-    /// Like `Composited` with strips, but shown through Unicode placeholders
-    /// (`U=1`); see [`Backend::placeholders`].
-    Placeholders {
-        background: [u8; 4],
-        strip_rows: u32,
     },
 }
 
@@ -128,12 +108,6 @@ pub struct Compositor {
     /// replaced or removed since: with neither changed, the frame is the same.
     last_layers: Vec<Layer>,
     changed_images: HashSet<u32>,
-    /// Number of composited strips currently shown.
-    strips: u32,
-    /// The placeholder text for the current geometry is on screen.
-    placeholder_text: bool,
-    /// Wrap graphics commands for tmux passthrough.
-    tmux_passthrough: bool,
     /// Images added but maybe not uploaded yet, oldest first (Layered only).
     not_uploaded: VecDeque<u32>,
     /// Unanswered fence queries (id, when sent); see [`Compositor::is_congested`].
@@ -179,9 +153,6 @@ impl Compositor {
             spare_frame: RgbaImage::new(0, 0, [0; 4]),
             last_layers: Vec::new(),
             changed_images: HashSet::new(),
-            strips: 0,
-            placeholder_text: false,
-            tmux_passthrough: false,
             not_uploaded: VecDeque::new(),
             fences: VecDeque::new(),
             next_fence: FENCE_IDS.start,
@@ -195,13 +166,6 @@ impl Compositor {
 
     pub fn geometry(&self) -> Geometry {
         self.geometry
-    }
-
-    /// Send graphics commands through tmux (passthrough); see
-    /// [`crate::placeholder::wrap_for_tmux`]. Fences are disabled, since tmux
-    /// does not route the terminal's answers back.
-    pub fn set_tmux_passthrough(&mut self, on: bool) {
-        self.tmux_passthrough = on;
     }
 
     pub fn encoder_mut(&mut self) -> &mut Encoder {
@@ -226,7 +190,7 @@ impl Compositor {
         ImageId(id)
     }
 
-    /// The next image id: never one of the ids kept for strips and fences,
+    /// The next image id: never one of the ids kept for the frame and fences,
     /// nor one still in use after the ids went all the way round.
     ///
     /// (After the round, an id removed with its delete still queued for the
@@ -238,7 +202,7 @@ impl Compositor {
         loop {
             let id = self.next_id;
             self.next_id = id.checked_add(1).unwrap_or(FIRST_IMAGE_ID);
-            if !(STRIP_IDS..FENCE_IDS.end).contains(&id) && !self.images.contains_key(&id) {
+            if !(FRAME_ID..FENCE_IDS.end).contains(&id) && !self.images.contains_key(&id) {
                 return id;
             }
         }
@@ -347,26 +311,12 @@ impl Compositor {
 
     /// Forget every placement so the next frame re-places all layers. Use after
     /// the screen was cleared or the terminal was reset.
-    /// Whether the next frame writes the placeholder text (Placeholders
-    /// backend), over whatever text the screen showed.
-    pub fn placeholder_text_pending(&self) -> bool {
-        matches!(self.backend, Backend::Placeholders { .. }) && !self.placeholder_text
-    }
-
-    /// Write the placeholder text again with the next frame (Placeholders
-    /// backend), e.g. after the application's text gave cells back.
-    pub fn rewrite_placeholder_text(&mut self) {
-        self.placeholder_text = false;
-    }
-
     pub fn forget_placements(&mut self) {
         if matches!(self.backend, Backend::Layered) && !self.placed.is_empty() {
             self.encoder.delete(&mut self.pending, Delete::All { free: false });
         }
         self.placed.clear();
         self.forget_last_frame();
-        // The screen may have been cleared or resized: write placeholder text again.
-        self.placeholder_text = false;
     }
 
     /// The next composited frame is sent whole; its buffer is kept for reuse.
@@ -388,11 +338,11 @@ impl Compositor {
     }
 
     /// Whether showing `layers` means compositing and sending pixels again
-    /// (Composited and Placeholders backends): false when only text changes.
+    /// (Composited backend): false when only text changes.
     pub fn would_resend(&self, layers: &[Layer]) -> bool {
         match self.backend {
             Backend::Layered => false,
-            Backend::Composited { .. } | Backend::Placeholders { .. } => {
+            Backend::Composited { .. } => {
                 let layers = &self.within_images(layers);
                 self.last_frame.is_none()
                     || layers != &self.last_layers
@@ -414,9 +364,7 @@ impl Compositor {
     /// draws an image placed over a wide character twice (in both halves),
     /// and drops the image in a cell text is written to. `text` gets the
     /// cells this frame placed images on: WezTerm also drops the wide
-    /// characters there, which then have to be written again. With the
-    /// Placeholders backend, text written over placeholder cells replaces those
-    /// image cells; see [`Compositor::rewrite_placeholder_text`].
+    /// characters there, which then have to be written again.
     pub fn present_with(
         &mut self,
         layers: &[Layer],
@@ -429,15 +377,7 @@ impl Compositor {
         let layers = &self.within_images(layers);
         match self.backend {
             Backend::Layered => self.present_layered(layers, &mut body)?,
-            Backend::Composited { background, strip_rows } => {
-                self.present_composited(layers, background, strip_rows, false, &mut body)?
-            }
-            Backend::Placeholders { background, strip_rows } => {
-                self.present_composited(layers, background, strip_rows.max(1), true, &mut body)?
-            }
-        }
-        if self.tmux_passthrough {
-            body = crate::placeholder::wrap_for_tmux(&body);
+            Backend::Composited { background } => self.present_composited(layers, background, &mut body)?,
         }
         let text = text(&self.placed_cells);
         if !body.is_empty() || !text.is_empty() || !before.is_empty() {
@@ -448,10 +388,7 @@ impl Compositor {
             out.extend_from_slice(SYNC_END);
             // Inline transfers can outpace a slow link (SSH): ask the terminal to
             // acknowledge this frame, so callers can wait (see is_congested).
-            // Through tmux the answer never comes back, so do not wait for one.
-            if !self.tmux_passthrough {
-                self.fence(out)?;
-            }
+            self.fence(out)?;
         }
         // Shared memory of recent frames stays: the terminal may not have read it yet.
         self.encoder.end_frame(KEEP_SHM_FRAMES, KEEP_SHM_FOR);
@@ -597,14 +534,7 @@ impl Compositor {
         self.not_uploaded.len()
     }
 
-    fn present_composited(
-        &mut self,
-        layers: &[Layer],
-        background: [u8; 4],
-        strip_rows: u32,
-        virtual_placements: bool,
-        out: &mut Vec<u8>,
-    ) -> io::Result<()> {
+    fn present_composited(&mut self, layers: &[Layer], background: [u8; 4], out: &mut Vec<u8>) -> io::Result<()> {
         // Blending and comparing a screen of pixels costs milliseconds; text
         // typed into a terminal pane should not pay for it.
         if !self.would_resend(layers) {
@@ -622,60 +552,18 @@ impl Compositor {
             let src = RgbaRef { width: img.width, height: img.height, data: &img.data };
             raster::blit(&mut frame, layer.dst, src, layer.src);
         }
-        // Send the frame as horizontal strips of whole cell rows, and only the
-        // strips that changed since the last frame.
-        let strip_h = if strip_rows == 0 { h } else { strip_rows * self.geometry.cell.height }.max(1);
-        let count = h.div_ceil(strip_h);
-        let row_bytes = w as usize * 4;
-        let mut scratch = Vec::new();
-        for i in 0..count {
-            let y0 = i * strip_h;
-            let y1 = (y0 + strip_h).min(h);
-            let range = y0 as usize * row_bytes..y1 as usize * row_bytes;
-            let unchanged = self.last_frame.as_ref().is_some_and(|last| {
-                i < self.strips && last.data.get(range.clone()) == Some(&frame.data[range.clone()])
-            });
-            if unchanged {
-                continue;
-            }
-            let px = wire_pixels(w, y1 - y0, &frame.data[range], &mut scratch);
-            let place = if virtual_placements {
-                // Shown by the placeholder text, one image cell per screen cell.
-                let rows = (y1 - y0).div_ceil(self.geometry.cell.height.max(1));
-                Placement {
-                    cells: Some((self.geometry.cols as u32, rows)),
-                    virtual_placement: true,
-                    ..Default::default()
-                }
-            } else {
-                write!(out, "\x1b[{};1H", i * strip_h / self.geometry.cell.height.max(1) + 1)?;
-                let ch = self.geometry.cell.height.max(1);
-                self.placed_cells.push(CellRange {
-                    col: 0,
-                    row: y0 / ch,
-                    cols: self.geometry.cols as u32,
-                    rows: (y1 - y0).div_ceil(ch),
-                });
-                // Re-transmitting an id replaces the image and its placement in place.
-                Placement { placement_id: 1, ..Default::default() }
-            };
-            self.encoder.transmit(out, STRIP_IDS + i, px, Some(&place))?;
+        // Sent only when its pixels changed since the last frame.
+        let unchanged = self.last_frame.as_ref().is_some_and(|last| last.data == frame.data);
+        if !unchanged {
+            let mut scratch = Vec::new();
+            let px = wire_pixels(w, h, &frame.data, &mut scratch);
+            out.extend_from_slice(b"\x1b[1;1H");
+            let ch = self.geometry.cell.height.max(1);
+            self.placed_cells.push(CellRange { col: 0, row: 0, cols: self.geometry.cols as u32, rows: h.div_ceil(ch) });
+            // Re-transmitting an id replaces the image and its placement in place.
+            let place = Placement { placement_id: 1, ..Default::default() };
+            self.encoder.transmit(out, FRAME_ID, px, Some(&place))?;
         }
-        // The placeholder text only changes with the screen size.
-        if virtual_placements && !self.placeholder_text {
-            let rows_per_strip = strip_h / self.geometry.cell.height.max(1);
-            for i in 0..count {
-                let row = i * rows_per_strip;
-                let rows = rows_per_strip.min((self.geometry.rows as u32).saturating_sub(row));
-                crate::placeholder::write_cells(out, STRIP_IDS + i, 0, row, 0, rows, self.geometry.cols as u32);
-            }
-            self.placeholder_text = true;
-        }
-        // Strips that no longer exist (the screen got shorter).
-        for i in count..self.strips {
-            self.encoder.delete(out, Delete::Image { id: STRIP_IDS + i, free: true });
-        }
-        self.strips = count;
         if let Some(old) = self.last_frame.replace(frame) {
             self.spare_frame = old;
         }
@@ -900,16 +788,8 @@ mod tests {
             ]
         };
         let mut screens = Vec::new();
-        let backends = [
-            (Backend::Layered, false),
-            (Backend::composited(), false),
-            (Backend::composited_strips(2), false),
-            (Backend::placeholders(2), false),
-            (Backend::placeholders(2), true),
-        ];
-        for (backend, tmux) in backends {
+        for backend in [Backend::Layered, Backend::composited()] {
             let mut c = Compositor::new(backend, Medium::Direct { compress: true }, geometry());
-            c.set_tmux_passthrough(tmux);
             let img = c.add_image(30, 30, test_image());
             let mut out = Vec::new();
             c.present(&layers_for(img), &mut out).unwrap();
@@ -920,31 +800,6 @@ mod tests {
         for (i, s) in screens.iter().enumerate().skip(1) {
             assert!(*s == screens[0], "backend {i} differs from Layered");
         }
-    }
-
-    #[test]
-    fn placeholder_text_is_written_once_and_frames_resend_strips() {
-        let g = geometry();
-        let mut c = Compositor::new(Backend::placeholders(2), Medium::Direct { compress: false }, g);
-        c.set_tmux_passthrough(true);
-        let img = c.add_image(30, 30, test_image());
-        let mut first = Vec::new();
-        c.present(&[layer(img, 0, 0)], &mut first).unwrap();
-        let ph = |out: &[u8]| String::from_utf8_lossy(out).matches(crate::placeholder::PLACEHOLDER).count();
-        assert_eq!(ph(&first), 8 * 4, "one placeholder per cell");
-        assert!(String::from_utf8_lossy(&first).contains("\x1bPtmux;"), "wrapped for tmux");
-        let mut term = MockTerminal::new(g, [0, 0, 0, 255]);
-        term.feed(&first);
-        let mut second = Vec::new();
-        c.present(&[layer(img, 5, 0)], &mut second).unwrap();
-        assert_eq!(ph(&second), 0, "text stays; only images change");
-        term.feed(&second);
-        assert_eq!(term.render().pixel(5, 0), [255, 0, 0, 255]);
-        // A resize writes the text again.
-        c.set_geometry(Geometry { cols: 6, ..g });
-        let mut third = Vec::new();
-        c.present(&[layer(img, 5, 0)], &mut third).unwrap();
-        assert_eq!(ph(&third), 6 * 4);
     }
 
     #[test]
@@ -1051,29 +906,9 @@ mod tests {
     }
 
     #[test]
-    fn composited_sends_only_changed_strips() {
-        let g = geometry(); // 8x4 cells of 10x20 px: two strips of two rows
-        let mut c = Compositor::new(Backend::composited_strips(2), Medium::Direct { compress: false }, g);
-        let img = c.add_image(30, 30, test_image());
-        let count = |out: &[u8]| String::from_utf8_lossy(out).matches("a=T,").count();
-        let mut out = Vec::new();
-        c.present(&[layer(img, 0, 0)], &mut out).unwrap();
-        assert_eq!(count(&out), 2, "first frame sends every strip");
-        let mut term = MockTerminal::new(g, [0, 0, 0, 255]);
-        term.feed(&out);
-        // Move the image within the top strip only (y < 40 px).
-        let mut out2 = Vec::new();
-        c.present(&[layer(img, 5, 0)], &mut out2).unwrap();
-        assert_eq!(count(&out2), 1, "only the top strip changed");
-        term.feed(&out2);
-        assert_eq!(term.render().pixel(5, 0), [255, 0, 0, 255]);
-        assert_eq!(term.render().pixel(4, 0), [0, 0, 0, 255], "uncovered: terminal background");
-    }
-
-    #[test]
     fn composited_frames_reuse_two_buffers() {
         let g = geometry();
-        let mut c = Compositor::new(Backend::composited_strips(2), Medium::Direct { compress: false }, g);
+        let mut c = Compositor::new(Backend::composited(), Medium::Direct { compress: false }, g);
         let img = c.add_image(30, 30, test_image());
         let mut term = MockTerminal::new(g, [0, 0, 0, 255]);
         let mut buffers = HashSet::new();
@@ -1096,9 +931,9 @@ mod tests {
     #[test]
     fn image_ids_skip_the_reserved_ones_and_those_in_use() {
         let mut c = Compositor::new(Backend::Layered, Medium::Direct { compress: false }, geometry());
-        c.next_id = STRIP_IDS - 1;
-        assert_eq!(c.add_image(1, 1, vec![0; 4]).raw(), STRIP_IDS - 1);
-        assert_eq!(c.add_image(1, 1, vec![0; 4]).raw(), FENCE_IDS.end, "past strips and fences");
+        c.next_id = FRAME_ID - 1;
+        assert_eq!(c.add_image(1, 1, vec![0; 4]).raw(), FRAME_ID - 1);
+        assert_eq!(c.add_image(1, 1, vec![0; 4]).raw(), FENCE_IDS.end, "past the frame and fences");
         // All the way round: the first ids are still in use.
         c.next_id = FIRST_IMAGE_ID;
         let a = c.add_image(1, 1, vec![0; 4]).raw();
@@ -1163,7 +998,7 @@ mod tests {
         let mut c = Compositor::new(Backend::composited(), Medium::Direct { compress: false }, geometry());
         let img = c.add_image(30, 30, test_image());
         let whole = [CellRange { col: 0, row: 0, cols: 8, rows: 4 }];
-        assert_eq!(cells(&mut c, &[layer(img, 13, 25)]), whole, "the screen as one strip");
+        assert_eq!(cells(&mut c, &[layer(img, 13, 25)]), whole, "the screen as one image");
         assert_eq!(cells(&mut c, &[layer(img, 13, 25)]), [], "the same frame is not sent again");
     }
 }

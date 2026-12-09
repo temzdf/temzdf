@@ -79,8 +79,7 @@ pub struct TtyFrontend {
     logged_complete: Option<bool>,
     /// When the last frame that sent pixels was shown.
     last_pixels: Option<Instant>,
-    /// Composited frames resend whole strips of the screen; multiplexers
-    /// (zellij 0.45 forwards them uncompressed) and inline links pay for every
+    /// Composited frames resend the whole screen; inline links pay for every
     /// one, so their rate is capped. Layered frames are tiny placement updates.
     min_interval: Duration,
     /// The last present was held or found the terminal busy.
@@ -130,16 +129,10 @@ impl TtyFrontend {
         // render the expected screen headlessly.
         eprintln!("temzdf: {} with {backend:?} over {medium:?}", geometry_line(caps.geometry));
         comp.encoder_mut().set_zlib_level(zlib_level);
-        if caps.in_tmux {
-            comp.set_tmux_passthrough(true);
-            tty.set_tmux_passthrough();
-        }
-        let composited = matches!(backend, Backend::Composited { .. } | Backend::Placeholders { .. });
-        // tmux passes our (compressed) bytes through as they are; zellij
-        // re-encodes every image uncompressed. Inline transfers are slow over
-        // SSH, but local terminals without shm or temp files (WezTerm on
-        // Linux) take them fast.
-        let slow_link = caps.in_zellij || (!caps.in_tmux && matches!(medium, Medium::Direct { .. }) && over_ssh());
+        let composited = matches!(backend, Backend::Composited { .. });
+        // Inline transfers are slow over SSH, but local terminals without shm
+        // or temp files (WezTerm on Linux) take them fast.
+        let slow_link = matches!(medium, Medium::Direct { .. }) && over_ssh();
         let min_interval = match (composited, slow_link) {
             (false, _) => Duration::ZERO,
             (true, false) => Duration::from_millis(33),
@@ -256,7 +249,7 @@ impl TtyFrontend {
         }
         let bytes = self.screen.render(frame, &self.presenter, &mut self.comp)?;
         // Images placed or sent (see `idle`).
-        if self.caps.sync_output && !self.caps.in_tmux && bytes.windows(3).any(|w| w == b"\x1b_G") {
+        if self.caps.sync_output && bytes.windows(3).any(|w| w == b"\x1b_G") {
             self.redraw_nudge = Some(Instant::now() + REDRAW_NUDGE);
         }
         if !bytes.is_empty() {
@@ -412,10 +405,10 @@ impl TtyFrontend {
     /// later, from another thread).
     pub fn perform(&mut self, effect: Effect, on_failure: impl Fn(String) + Send + 'static) -> Result<()> {
         match effect {
-            Effect::Copy(text) => self.tty.write_all(&copy_sequence(&text, self.caps.in_tmux))?,
+            Effect::Copy(text) => self.tty.write_all(&copy_sequence(&text))?,
             Effect::OpenUri { uri, command } => temzdf_client::open_uri(command, &uri, on_failure),
             // Only the session sees these; a copy all the same.
-            Effect::Copied { text, .. } => self.tty.write_all(&copy_sequence(&text, self.caps.in_tmux))?,
+            Effect::Copied { text, .. } => self.tty.write_all(&copy_sequence(&text))?,
             Effect::ReadClipboard { ticket, primary } => {
                 self.drop_old_reads();
                 self.clipboard_reads.push_back((ticket, Instant::now()));
@@ -450,7 +443,7 @@ fn no_graphics_reason(caps: &Capabilities) -> String {
 }
 
 /// Whether this process runs in an SSH session (sshd sets these for the
-/// login shell; children inherit them, so do tmux panes started there).
+/// login shell; children inherit them).
 fn over_ssh() -> bool {
     ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"].iter().any(|v| std::env::var_os(v).is_some())
 }
