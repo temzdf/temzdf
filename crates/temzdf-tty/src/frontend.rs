@@ -13,7 +13,7 @@ use termpix::compositor::{Backend, Compositor};
 use termpix::geom::Geometry;
 use termpix::graphics::Medium;
 use termpix::input::{Event, KeyEvent, MouseEvent, Reply};
-use termpix::probe::Capabilities;
+use termpix::probe::{Capabilities, TerminalKind};
 use termpix::tty::{self, Modes, TermEvent, Tty};
 
 use crate::{Presenter, Screen, copy_sequence, pointer_sequence};
@@ -442,16 +442,10 @@ fn no_graphics_reason(caps: &Capabilities) -> String {
     if caps.graphics_off {
         return "graphics are turned off (TERMPIX_GRAPHICS=off)".into();
     }
-    match &caps.tmux {
-        Some(t) if !t.passthrough => {
-            "inside tmux, graphics need passthrough (`tmux set -g allow-passthrough on`)".into()
-        }
-        Some(t) => format!(
-            "inside tmux, graphics need an outer terminal with Unicode placeholder support (kitty, Ghostty); tmux reports {:?}",
-            t.outer
-        ),
-        None if caps.in_tmux => "inside tmux, but the `tmux` command could not be queried".into(),
-        None => "this terminal does not support the kitty graphics protocol".into(),
+    match caps.terminal {
+        TerminalKind::Tmux => "inside tmux (temzdf is a multiplexer itself: run it outside tmux)".into(),
+        TerminalKind::Zellij => "inside zellij (temzdf is a multiplexer itself: run it outside zellij)".into(),
+        _ => "this terminal does not support the kitty graphics protocol".into(),
     }
 }
 
@@ -508,5 +502,22 @@ mod tests {
         let bare = tty::Winsize { width_px: 0, height_px: 0, ..kernel };
         assert_eq!(resized(None, Some(bare), false, cell), Some(report));
         assert_eq!(resized(None, Some(tty::Winsize { rows: 0, ..kernel }), true, cell), None);
+    }
+
+    #[test]
+    fn inside_a_multiplexer_a_message_says_why_there_are_no_images() {
+        use termpix::input::Parser;
+        use termpix::probe::{Env, interpret};
+        let probe = |xtversion: &str| {
+            let replies = format!("\x1bP>|{xtversion}\x1b\\\x1b_Gi=8257537;OK\x1b\\\x1b[?62;52c");
+            interpret(&Env::default(), &Parser::new().feed(replies.as_bytes()), None, (80, 24))
+        };
+        let caps = probe("tmux 3.8");
+        assert!(!caps.kitty_graphics);
+        assert_eq!(no_graphics_reason(&caps), "inside tmux (temzdf is a multiplexer itself: run it outside tmux)");
+        let caps = probe("zellij(0.43.1)");
+        assert!(!caps.kitty_graphics);
+        assert_eq!(no_graphics_reason(&caps), "inside zellij (temzdf is a multiplexer itself: run it outside zellij)");
+        assert!(probe("ghostty 1.4.0").kitty_graphics);
     }
 }

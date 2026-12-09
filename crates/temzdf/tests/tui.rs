@@ -246,7 +246,7 @@ fn fixture(name: &str) -> PathBuf {
 /// A shell prompt (`$ `, or `sh-5.3$ ` where PS1 does not get through).
 fn is_prompt(line: &str) -> bool {
     // A floating message may cover the rest of the line.
-    line.trim_end().ends_with('$') || line.starts_with("$ ")
+    line.trim_end().ends_with('$') || line.split(' ').next().is_some_and(|w| w.ends_with('$'))
 }
 
 /// Whether `row` shows a command's `output`: alone, or right after the
@@ -815,6 +815,8 @@ fn inside_tmux() {
     }
     let env = Env::new("tmux");
     let mut t = Term::inside_tmux(&["env", &format!("SHELL={}", "/bin/sh"), bin(), "-s", "x"], &env.options());
+    // Inside tmux no images are drawn, and a message says why.
+    t.wait_text("temzdf is a multiplexer itself");
     t.wait_for("the prompt", prompt);
     t.type_text("echo in-$((2*3))\n");
     t.wait_text("in-6");
@@ -824,9 +826,8 @@ fn inside_tmux() {
     t.wait_for("a second pane", |s| is_prompt(&s.row_from(0, 50)));
     let pdf = fixture("sample.pdf");
     env.run(&["action", "-s", "x", "new-pane", &pdf.display().to_string()]);
-    // tmux shows images only through Unicode placeholder cells.
-    let s = t.wait_for("pages (through Unicode placeholders)", |s| s.placeholder_cells().iter().any(|(x, _)| *x >= 76));
-    assert!(s.images.is_empty(), "no direct placements inside tmux: {:?}", s.images);
+    let s = t.wait_text("PDF viewer disabled");
+    assert!(s.images.is_empty() && s.placeholder_cells().is_empty(), "no images inside tmux: {:?}", s.images);
 }
 
 #[test]
