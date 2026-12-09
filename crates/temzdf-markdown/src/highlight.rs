@@ -45,17 +45,29 @@ const GROUPS: &[(&str, &str)] = &[
     ("variable.language", "Constant"),
 ];
 
-fn group(stack: &ScopeStack) -> Option<&'static str> {
-    // The innermost scope that has a group.
-    stack.as_slice().iter().rev().find_map(|s: &Scope| {
-        let name = s.build_string();
-        GROUPS.iter().find(|(prefix, _)| name == *prefix || name.starts_with(&format!("{prefix}."))).map(|(_, g)| *g)
-    })
+/// The group scope `s` shows as, if any: the first of [`GROUPS`] that is
+/// its name or a prefix of it ending at a dot.
+fn scope_group(s: &Scope) -> Option<&'static str> {
+    let name = s.build_string();
+    GROUPS.iter().find(|(prefix, _)| name == *prefix || name.starts_with(&format!("{prefix}."))).map(|(_, g)| *g)
+}
+
+/// The group of the innermost scope of `stack` that has one; each scope's
+/// group looked up once in `known` (a block has few scopes, used by
+/// every token).
+fn group(stack: &ScopeStack, known: &mut HashMap<Scope, Option<&'static str>>) -> Option<&'static str> {
+    stack.as_slice().iter().rev().find_map(|s| *known.entry(*s).or_insert_with(|| scope_group(s)))
 }
 
 /// `code` in `lang` (a fence's info word: a name or an extension) as lines
 /// of pieces and their groups; plain lines when the language is unknown.
 pub fn highlight(lang: &str, code: &str) -> Highlighted {
+    let mut known = HashMap::new();
+    highlight_with(lang, code, |stack| group(stack, &mut known))
+}
+
+/// [`highlight`] with `group` telling a scope stack's group.
+fn highlight_with(lang: &str, code: &str, mut group: impl FnMut(&ScopeStack) -> Option<&'static str>) -> Highlighted {
     let plain = || code.split('\n').map(|l| vec![(l.to_owned(), None)]).collect();
     if lang.is_empty() {
         return plain();
@@ -162,6 +174,39 @@ impl HighlightCache {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg_attr(miri, ignore = "slow under Miri (loading the syntaxes)")]
+    fn groups_looked_up_by_scope_are_those_of_the_scope_names() {
+        // The groups as they were found before: every scope of the stack
+        // by its name, at every token.
+        let by_name = |stack: &ScopeStack| stack.as_slice().iter().rev().find_map(scope_group);
+        let code = [
+            (
+                "rust",
+                "use std::fmt;\n/// Doc.\n#[derive(Debug)]\npub struct S<'a> { x: &'a str, n: u32 }\nimpl S<'_> {\n    pub fn f(&self) -> Option<String> { let v = vec![1, 2.5e3]; Some(format!(\"{}\\n\", self.x)) } // c\n}\nenum E { A }\ntrait T {}\nmod m {}\ntype U = u8;\nconst C: char = '\\'';",
+            ),
+            (
+                // syntect's syntaxes have no TypeScript: JavaScript.
+                "js",
+                "import { a } from \"./a\";\nexport class C extends B {\n  #x = 0x1f;\n  async f(y = null) { return this.g(`t ${y}`); } // c\n}\nfunction g(...r) { return typeof r === \"object\" && !undefined; }\nconst re = /a+b/g;\nlet n = new Map([[1, 'b']]);",
+            ),
+            (
+                "python",
+                "import os\n@decorator\nclass C(Base):\n    \"\"\"Doc.\"\"\"\n    def f(self, x: int = 3) -> str:\n        return f\"{x!r} {self}\" if x else None  # c\nlambda y: y ** 2\nprint(True, 1.5e-3, b'\\x00')",
+            ),
+            (
+                "sh",
+                "#!/bin/sh\nset -eu\nfor f in *.md; do\n  if [ -n \"$f\" ]; then echo \"${f%.md}\" | tr a-z A-Z > /dev/null 2>&1; fi\ndone\nf() { local x=$(( 1 + 2 )); return $x; } # c\ncase $1 in a) exit 0 ;; esac",
+            ),
+        ];
+        for (lang, code) in code {
+            let cached = highlight(lang, code);
+            assert_eq!(cached, highlight_with(lang, code, by_name), "{lang}");
+            let groups: std::collections::BTreeSet<_> = cached.iter().flatten().filter_map(|p| p.1).collect();
+            assert!(groups.len() >= 4, "{lang}: {groups:?}");
+        }
+    }
 
     #[test]
     #[cfg_attr(miri, ignore = "slow under Miri (loading the syntaxes)")]
