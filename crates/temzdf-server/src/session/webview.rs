@@ -84,7 +84,7 @@ fn placement(view: View, from: View, zoom: f64) -> (f64, (f64, f64)) {
 /// show `to`: `None` when the magnification stays.
 fn pinch_anchor(from: View, to: View, zoom: f64) -> Option<(f64, f64)> {
     let d = 1.0 / from.scale - 1.0 / to.scale;
-    (d.abs() > 1e-9).then(|| ((to.x - from.x) * zoom / d, (to.y - from.y) * zoom / d))
+    (d.abs() > 1e-9).then_some(((to.x - from.x) * zoom / d, (to.y - from.y) * zoom / d))
 }
 
 /// A web page's buffer.
