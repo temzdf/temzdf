@@ -271,6 +271,8 @@ declare module "temzdf" {
     scrollstep: number;
     /** Milliseconds of the scrolling animation's easing. */
     scrollsmoothness: number;
+    /** Whether keys that scroll (lines, pages, the first and last page, back and forward) ease as the wheel does; false: they move at once, without speeding up. */
+    keyscrollsmooth: boolean;
     /** The command opening external links (the URI appended); undefined: the system's. */
     linkopener: string[] | undefined;
     /** Preview internal links when the pointer rests on one. */

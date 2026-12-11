@@ -171,17 +171,18 @@ impl MdPane {
         self.viewport.set_sizes((w, h), (w * m, f64::from(page.height()) * m));
     }
 
-    /// Scroll by `dy` pixels, animated.
+    /// Scroll by `dy` pixels for a key: animated unless the scroll
+    /// configuration says keys do not (`ScrollConfig::animate_keys`).
     pub fn scroll_by(&mut self, page: &Page, dy: f64, now: Instant) {
         self.clamp(page);
-        self.viewport.y.scroll_by(dy, now);
+        self.viewport.y.key_scroll_by(dy, now);
     }
 
-    /// Go to `y`, animated (`f64::MAX`: the bottom).
+    /// Go to `y` for a key, as `scroll_by` (`f64::MAX`: the bottom).
     pub fn glide_to(&mut self, page: &Page, y: f64, now: Instant) {
         self.clamp(page);
         let from = self.viewport.y.target();
-        self.viewport.y.scroll_by(self.magnified(y) - from, now);
+        self.viewport.y.key_scroll_by(self.magnified(y) - from, now);
     }
 
     /// Show `y` at the top at once.
@@ -190,7 +191,8 @@ impl MdPane {
         self.viewport.y.jump_to(self.magnified(y));
     }
 
-    /// A screenful less a little (`n` of them, up when negative), animated.
+    /// A screenful less a little (`n` of them, up when negative), as
+    /// `scroll_by`.
     pub fn page_by(&mut self, page: &Page, n: f64, now: Instant) {
         let step = (f64::from(self.height) * 0.9).max(1.0);
         self.scroll_by(page, step * n, now);

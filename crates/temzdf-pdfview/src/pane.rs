@@ -841,8 +841,9 @@ impl PdfPane {
         let v = &mut self.viewer;
         let b = v.layout.pages[pos.page.min(v.page_count() - 1)];
         let y = (b.y + pos.y.unwrap_or(0.0)) * v.view.scale;
-        v.viewport.y.scroll_by(y as f64 - v.viewport.y.target(), now);
         v.viewport.x.jump_to(sx as f64);
+        let dy = y as f64 - v.viewport.y.target();
+        key_scroll(v, dy, now);
     }
 
     fn follow(&mut self, target: LinkTarget, now: Instant) {
@@ -1399,23 +1400,25 @@ impl PdfPane {
                 self.copy();
             }
             Command::ToggleSidebar => self.toggle_sidebar(),
-            Command::ScrollDown => wheel_n(v, 1.0, count, now),
-            Command::ScrollUp => wheel_n(v, -1.0, count, now),
-            Command::ScrollRight => (0..n).for_each(|_| v.viewport.x.wheel(1.0, now)),
-            Command::ScrollLeft => (0..n).for_each(|_| v.viewport.x.wheel(-1.0, now)),
-            Command::PageDown => v.viewport.y.scroll_by(page, now),
-            Command::PageUp => v.viewport.y.scroll_by(-page, now),
-            Command::HalfPageDown => v.viewport.y.scroll_by(half, now),
-            Command::HalfPageUp => v.viewport.y.scroll_by(-half, now),
+            Command::ScrollDown => key_steps(v, false, 1.0, n, now),
+            Command::ScrollUp => key_steps(v, false, -1.0, n, now),
+            Command::ScrollRight => key_steps(v, true, 1.0, n, now),
+            Command::ScrollLeft => key_steps(v, true, -1.0, n, now),
+            Command::PageDown => key_scroll(v, page, now),
+            Command::PageUp => key_scroll(v, -page, now),
+            Command::HalfPageDown => key_scroll(v, half, now),
+            Command::HalfPageUp => key_scroll(v, -half, now),
             Command::FirstPage => {
                 self.push_history();
-                self.viewer.goto_page(count.map_or(0, |c| c.saturating_sub(1)), true, now);
+                let animate = self.viewer.viewport.y.config.animate_keys;
+                self.viewer.goto_page(count.map_or(0, |c| c.saturating_sub(1)), animate, now);
             }
             Command::LastPage => {
                 self.push_history();
+                let animate = self.viewer.viewport.y.config.animate_keys;
                 match count {
-                    Some(c) => self.viewer.goto_page(c.saturating_sub(1), true, now),
-                    None => self.viewer.viewport.y.scroll_by(f64::INFINITY, now),
+                    Some(c) => self.viewer.goto_page(c.saturating_sub(1), animate, now),
+                    None => key_scroll(&mut self.viewer, f64::INFINITY, now),
                 }
             }
             Command::Back => (0..n).for_each(|_| self.history(true, now)),
@@ -1636,10 +1639,20 @@ fn page_area(g: Geometry) -> (u32, u32) {
     (g.width_px(), g.height_px().max(1))
 }
 
-fn wheel_n(v: &mut Viewer, dir: f64, count: Option<usize>, now: Instant) {
-    for _ in 0..count.unwrap_or(1).min(100) {
-        v.viewport.y.wheel(dir, now);
+/// `n` line steps from keys (`ScrollConfig::animate_keys` says whether they
+/// animate), sideways or down (`dir` 1.0) or up.
+fn key_steps(v: &mut Viewer, sideways: bool, dir: f64, n: usize, now: Instant) {
+    let axis = if sideways { &mut v.viewport.x } else { &mut v.viewport.y };
+    for _ in 0..n {
+        axis.key_step(dir, now);
     }
+    v.sync_view();
+}
+
+/// Scroll down by `dy` pixels (up when negative) for a key.
+fn key_scroll(v: &mut Viewer, dy: f64, now: Instant) {
+    v.viewport.y.key_scroll_by(dy, now);
+    v.sync_view();
 }
 
 #[cfg(test)]
@@ -1648,6 +1661,7 @@ mod tests {
     use crate::pdf;
     use termpix_core::geom::CellSize;
     use termpix_core::input::{CoordUnit, MouseEvent, MouseEventKind};
+    use termpix_core::scroll::ScrollConfig;
 
     /// A session on the fixture with every page loaded, at 900x600 pixels.
     fn session() -> PdfPane {
@@ -2041,6 +2055,41 @@ mod tests {
         assert_eq!((s.back.len(), s.forward.len()), (back - 2, 2), "two entries back");
         s.command(Command::Forward, Some(2), now);
         assert_eq!((s.back.len(), s.forward.len()), (back, 0));
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "Miri cannot spawn processes (fixtures, programs)")]
+    #[cfg_attr(not(unix), ignore = "the fixtures need TeX (none on Windows yet)")]
+    fn scrolling_keys_move_at_once_when_they_do_not_animate() {
+        let mut s = session();
+        let config = ScrollConfig { animate_keys: false, ..Default::default() };
+        s.viewer.viewport.set_config(config);
+        let t0 = Instant::now();
+        let y = |s: &PdfPane| {
+            assert!(!s.viewer.is_animating());
+            s.viewer.view.scroll_y
+        };
+        // Held down (key repeat, quicker than a flick): the same step each time.
+        for i in 1..=10 {
+            s.command(Command::ScrollDown, None, t0 + Duration::from_millis(20 * i));
+            assert_eq!(y(&s), config.step as f32 * i as f32);
+        }
+        let half = s.viewer.view.screen_h * 0.5;
+        s.command(Command::HalfPageUp, None, t0);
+        // (Inside the first page: the jump history keeps places on pages.)
+        assert_eq!(y(&s), 10.0 * config.step as f32 - half);
+        let before = y(&s);
+        s.command(Command::LastPage, None, t0);
+        assert!(y(&s) > before);
+        s.command(Command::FirstPage, None, t0);
+        assert_eq!(y(&s), 0.0);
+        s.command(Command::Back, None, t0);
+        assert!(y(&s) > before, "back at the bottom");
+        s.command(Command::Back, None, t0);
+        assert!((y(&s) - before).abs() < 0.01, "{} vs {before}", y(&s));
+        // The wheel still eases.
+        mouse(&mut s, MouseEventKind::Scroll(ScrollDirection::Down), (450.0, 300.0));
+        assert!(s.viewer.is_animating());
     }
 
     #[test]

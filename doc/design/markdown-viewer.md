@@ -195,11 +195,12 @@ would fail the link rather than go unnoticed.
 - Scrolling goes through `termpix_core::viewport::Viewport`, as the PDF
   pane's does: wheel steps of `o.scrollstep` ease (`o.scrollsmoothness`)
   and speed up when flicked, fingers' pixels are followed exactly, keys
-  that scroll and page ease too; jumps (links, headings, search, places
-  kept) do not. The viewport is the part of the views worth sharing:
-  zoom means different things (a PDF scales, a page lays out again) and
-  stays each pane's, and a webview's engine scrolls by itself. Sharing
-  the painting schedule (prefetch, workers) is in `todo.md`.
+  that scroll and page ease too (unless `o.keyscrollsmooth` is false);
+  jumps (links, headings, search, places kept) do not. The viewport is
+  the part of the views worth sharing: zoom means different things (a
+  PDF scales, a page lays out again) and stays each pane's, and a
+  webview's engine scrolls by itself. Sharing the painting schedule
+  (prefetch, workers) is in `todo.md`.
 - Differences from the plan, decided while building it: layout runs on
   the session's thread (a page of `tests/fixtures/sample.md` lays out in about 4 ms, 50
   copies of it 33 ms; a worker thread is in `todo.md`), painting on

@@ -20,6 +20,9 @@ pub struct ScrollConfig {
     pub acceleration: f64,
     /// Cap on the multiplier.
     pub max_multiplier: f64,
+    /// Whether moves from keys (`key_step`, `key_scroll_by`) animate; when
+    /// not, they land at once and steps do not accelerate.
+    pub animate_keys: bool,
 }
 
 impl Default for ScrollConfig {
@@ -30,6 +33,7 @@ impl Default for ScrollConfig {
             flick_window: Duration::from_millis(80),
             acceleration: 0.2,
             max_multiplier: 4.0,
+            animate_keys: true,
         }
     }
 }
@@ -105,6 +109,26 @@ impl KineticScroll {
         self.target = (self.target + delta).clamp(self.min, self.max);
     }
 
+    /// One step from a key (a line), `direction` as in `wheel`: a wheel step
+    /// when keys animate, else one unaccelerated step at once.
+    pub fn key_step(&mut self, direction: f64, now: Instant) {
+        if self.config.animate_keys {
+            self.wheel(direction, now);
+        } else {
+            self.key_scroll_by(direction * self.config.step, now);
+        }
+    }
+
+    /// Move by `delta` pixels for a key: animated when keys animate, else at
+    /// once, from where a move under way was heading.
+    pub fn key_scroll_by(&mut self, delta: f64, now: Instant) {
+        if self.config.animate_keys {
+            self.scroll_by(delta, now);
+        } else {
+            self.jump_to(self.target + delta);
+        }
+    }
+
     /// Move immediately, without animation (dragging, jumps).
     pub fn jump_to(&mut self, offset: f64) {
         self.offset = offset.clamp(self.min, self.max);
@@ -178,6 +202,35 @@ mod tests {
         let here = s.offset();
         s.wheel(-1.0, ms(t0, 130));
         assert!((s.target() - (here - 60.0)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn keys_land_at_once_without_acceleration_when_they_do_not_animate() {
+        let t0 = Instant::now();
+        let mut s = KineticScroll::new(ScrollConfig { animate_keys: false, ..Default::default() });
+        s.set_bounds(0.0, 1000.0);
+        // Key repeat: closer together than the flick window.
+        for i in 0..5 {
+            s.key_step(1.0, ms(t0, i * 20));
+            assert_eq!(s.offset(), 60.0 * (i + 1) as f64);
+            assert!(!s.is_animating());
+        }
+        s.key_scroll_by(f64::INFINITY, ms(t0, 120));
+        assert_eq!(s.offset(), 1000.0);
+        // From where a wheel step under way was heading.
+        s.jump_to(0.0);
+        s.wheel(1.0, ms(t0, 200));
+        s.key_scroll_by(100.0, ms(t0, 210));
+        assert_eq!(s.offset(), 160.0);
+    }
+
+    #[test]
+    fn keys_animate_as_the_wheel_by_default() {
+        let t0 = Instant::now();
+        let mut s = KineticScroll::default();
+        s.key_step(1.0, t0);
+        s.key_scroll_by(100.0, t0);
+        assert_eq!((s.offset(), s.target()), (0.0, 160.0));
     }
 
     #[test]

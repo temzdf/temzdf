@@ -432,8 +432,8 @@ with the plan.
   starting with `<C-c>` throws.
 - Options (global for now, Vim-style names): `timeoutlen`, `splitbelow`,
   `splitright`, `modehistory` (100), `scrollstep` (60), `scrollsmoothness`
-  (60), `linkopener`, `linkpreview`, `linkpreviewdelay` (300),
-  `reloaddebounce` (200), `reloadanchor`, `synctexeditor` (gone since
+  (60), `keyscrollsmooth`, `linkopener`, `linkpreview`, `linkpreviewdelay`
+  (300), `reloaddebounce` (200), `reloadanchor`, `synctexeditor` (gone since
   2026-11-25: the `SynctexInverse` event), `forwardflash`
   (1500, or `"input"`: until a key, click, wheel step or drag, not a
   pointer move; 2026-11-23).

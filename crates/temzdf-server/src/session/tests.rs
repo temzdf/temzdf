@@ -3642,8 +3642,17 @@ fn the_markdown_graphics_mode_scrolls_zooms_searches_and_switches_back_in_place(
     run(&mut s, "markdown.top", &[]).unwrap();
     settle(&mut s);
     assert_eq!(top(&mut s), 0);
-    // The wheel: steps of o.scrollstep (set before the pane was), eased;
-    // Ctrl zooms in place.
+    // With o.keyscrollsmooth off, keys move at once.
+    s.options.keyscrollsmooth = false;
+    s.apply_options();
+    run(&mut s, "markdown.scroll", &[ScriptValue::Num(2.0)]).unwrap();
+    assert!(!s.is_animating());
+    assert_eq!(s.md_graphics(s.focus()).unwrap().0.scroll(), 40.0);
+    run(&mut s, "markdown.top", &[]).unwrap();
+    assert!(!s.is_animating());
+    assert_eq!(s.md_graphics(s.focus()).unwrap().0.scroll(), 0.0);
+    // The wheel (which still eases when keys do not): steps of
+    // o.scrollstep (set before the pane was); Ctrl zooms in place.
     let wheel = |s: &mut Session, dir, modifiers| {
         let kind = MouseEventKind::Scroll(dir);
         s.mouse(&MouseEvent { kind, x: 300, y: 300, unit: CoordUnit::Pixel, modifiers }, Instant::now());

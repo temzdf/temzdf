@@ -604,6 +604,7 @@ unsets it.
 | `clipboard` | `"all"` | what goes to the client's clipboard as well: copies and deletes (`"all"`, Vim's `clipboard=unnamedplus`), `"copies"`, or `"none"`; a copy to a named register never does |
 | `scrollstep` | `60` | pixels per wheel step, before flick acceleration (PDF panes, the Markdown viewer's graphics mode) |
 | `scrollsmoothness` | `60` | easing time constant in milliseconds (smaller is snappier; the same panes) |
+| `keyscrollsmooth` | `true` | keys that scroll (lines, pages and half pages, the first and last page, back and forward) ease as the wheel does; `false`: they move at once, and holding a line key does not speed up (the same panes; the wheel still eases) |
 | `linkopener` | unset | command opening external links, the URI appended (`["firefox"]`); unset: `xdg-open` / `open`. Runs in the client; a failure shows as a message. Only `http`, `https`, `mailto` and `ftp` links open, and `file` links to existing documents: regular files, not executable, not of a kind openers launch (`.desktop`, `.command`, scripts, ...): documents and programs are not trusted. On Windows (opener unset: `url.dll`'s handler) a `file` link opens when it names a document by its extension (`pdf`, `txt`, `md`, `html`, pictures, ...); another file or a folder is shown in Explorer instead, and paths on other computers (UNC, network drives) are not followed |
 | `linkpreview` | `true` | preview internal links (references, citations, the outline) when the pointer rests on one |
 | `linkpreviewdelay` | `300` | milliseconds before the preview |

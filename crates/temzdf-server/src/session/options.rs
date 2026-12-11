@@ -80,6 +80,9 @@ pub struct Options {
     /// Pixels per wheel step, and the easing's time constant.
     pub scrollstep: f64,
     pub scrollsmoothness: Duration,
+    /// Scrolling keys (lines, pages, the first and last page, back and
+    /// forward) ease as the wheel does; else they move at once.
+    pub keyscrollsmooth: bool,
     /// The command opening external links (the URI appended); the system
     /// handler when `None`.
     pub linkopener: Option<Vec<String>>,
@@ -163,6 +166,7 @@ impl Default for Options {
             modehistory: 100,
             scrollstep: scroll.step,
             scrollsmoothness: scroll.tau,
+            keyscrollsmooth: scroll.animate_keys,
             linkopener: None,
             linkpreview: true,
             linkpreviewdelay: temzdf_pdfview::pane::DEFAULT_PREVIEW_DELAY,
@@ -193,6 +197,7 @@ impl Options {
         ScrollConfig {
             step: self.scrollstep.max(1.0),
             tau: self.scrollsmoothness.max(Duration::from_millis(1)),
+            animate_keys: self.keyscrollsmooth,
             ..Default::default()
         }
     }
@@ -234,6 +239,7 @@ impl Session {
             }
             "scrollstep" => o.scrollstep = num()?,
             "scrollsmoothness" => o.scrollsmoothness = ms()?,
+            "keyscrollsmooth" => o.keyscrollsmooth = flag()?,
             "linkopener" => {
                 o.linkopener = match value {
                     ScriptValue::Null => None,
@@ -368,6 +374,7 @@ impl Session {
             "clipboard" => ScriptValue::Str(o.clipboard.name().into()),
             "scrollstep" => ScriptValue::Num(o.scrollstep),
             "scrollsmoothness" => ms(o.scrollsmoothness),
+            "keyscrollsmooth" => ScriptValue::Bool(o.keyscrollsmooth),
             "linkopener" => o.linkopener.as_ref().map_or(ScriptValue::Null, |l| {
                 ScriptValue::List(l.iter().map(|w| ScriptValue::Str(w.clone())).collect())
             }),
